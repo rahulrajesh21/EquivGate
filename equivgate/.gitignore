@@ -1,0 +1,6 @@
+data/*.db
+data/clones/
+.venv/
+.env
+__pycache__/
+frontend/node_modules/

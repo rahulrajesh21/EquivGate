@@ -1,0 +1,18 @@
+[project]
+name = "equivgate"
+version = "0.1.0"
+description = "EquivGate: Legacy-to-Modern Behavioral Equivalence Engine"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "agno[sqlite,os]",
+    "openai",
+    "pyjwt",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
