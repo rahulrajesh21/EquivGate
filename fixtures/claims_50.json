@@ -1,0 +1,1130 @@
+[
+  {
+    "claim_id": "CLM-0001",
+    "policy_id": "POL-001",
+    "state": "FL",
+    "storm_tier": "H2",
+    "filing_lag_days": 1,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1234.57",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "811.33",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0002",
+    "policy_id": "POL-002",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 2,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1271.70",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "830.40",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0003",
+    "policy_id": "POL-003",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 3,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1308.83",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "849.47",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0004",
+    "policy_id": "POL-004",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 4,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1345.96",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "868.54",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0005",
+    "policy_id": "POL-005",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 5,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1383.09",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "887.61",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0006",
+    "policy_id": "POL-006",
+    "state": "FL",
+    "storm_tier": "NONE",
+    "filing_lag_days": 6,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1420.22",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "906.68",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0007",
+    "policy_id": "POL-007",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 7,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1457.35",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "925.75",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0008",
+    "policy_id": "POL-008",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 8,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1494.48",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "944.82",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0009",
+    "policy_id": "POL-009",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 9,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1531.61",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "963.89",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0010",
+    "policy_id": "POL-010",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 10,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1568.74",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "982.96",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0011",
+    "policy_id": "POL-011",
+    "state": "FL",
+    "storm_tier": "H2",
+    "filing_lag_days": 11,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1605.87",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1002.03",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0012",
+    "policy_id": "POL-012",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 12,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1643.00",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1021.10",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0013",
+    "policy_id": "POL-013",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 18,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1680.13",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1040.17",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0014",
+    "policy_id": "POL-014",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 14,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1717.26",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1059.24",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0015",
+    "policy_id": "POL-015",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 1,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1754.39",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1078.31",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0016",
+    "policy_id": "POL-001",
+    "state": "FL",
+    "storm_tier": "NONE",
+    "filing_lag_days": 2,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1791.52",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1097.38",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0017",
+    "policy_id": "POL-002",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 3,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1828.65",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1116.45",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0018",
+    "policy_id": "POL-003",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 4,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1865.78",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1135.52",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0019",
+    "policy_id": "POL-004",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 5,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1902.91",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1154.59",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0020",
+    "policy_id": "POL-005",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 35,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1940.04",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1173.66",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0021",
+    "policy_id": "POL-006",
+    "state": "FL",
+    "storm_tier": "H2",
+    "filing_lag_days": 7,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "1977.17",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1192.73",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0022",
+    "policy_id": "POL-007",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 8,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2014.30",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1211.80",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0023",
+    "policy_id": "POL-008",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 9,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2051.43",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1230.87",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0024",
+    "policy_id": "POL-009",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 10,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2088.56",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1249.94",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0025",
+    "policy_id": "POL-010",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 11,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2125.69",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1269.01",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0026",
+    "policy_id": "POL-011",
+    "state": "FL",
+    "storm_tier": "NONE",
+    "filing_lag_days": 12,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2162.82",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1288.08",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0027",
+    "policy_id": "POL-012",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 13,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2199.95",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1307.15",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0028",
+    "policy_id": "POL-013",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 22,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2237.08",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1326.22",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0029",
+    "policy_id": "POL-014",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 1,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2274.21",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1345.29",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0030",
+    "policy_id": "POL-015",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 2,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2311.34",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1364.36",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0031",
+    "policy_id": "POL-001",
+    "state": "FL",
+    "storm_tier": "H2",
+    "filing_lag_days": 3,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2348.47",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1383.43",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0032",
+    "policy_id": "POL-002",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 4,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2385.60",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1402.50",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0033",
+    "policy_id": "POL-003",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 5,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2422.73",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1421.57",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0034",
+    "policy_id": "POL-004",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 6,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2459.86",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1440.64",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0035",
+    "policy_id": "POL-005",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 7,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2496.99",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1459.71",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0036",
+    "policy_id": "POL-006",
+    "state": "FL",
+    "storm_tier": "NONE",
+    "filing_lag_days": 8,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2534.12",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1478.78",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0037",
+    "policy_id": "POL-007",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 9,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2571.25",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1497.85",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0038",
+    "policy_id": "POL-008",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 10,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2608.38",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1516.92",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0039",
+    "policy_id": "POL-009",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 11,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2645.51",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1535.99",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0040",
+    "policy_id": "POL-010",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 12,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2682.64",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1555.06",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0041",
+    "policy_id": "POL-011",
+    "state": "FL",
+    "storm_tier": "H2",
+    "filing_lag_days": 13,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2719.77",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1574.13",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0042",
+    "policy_id": "POL-012",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 30,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2756.90",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1593.20",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0043",
+    "policy_id": "POL-013",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 1,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2794.03",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1612.27",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0044",
+    "policy_id": "POL-014",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 2,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2831.16",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1631.34",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0045",
+    "policy_id": "POL-015",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 45,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2868.29",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1650.41",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0046",
+    "policy_id": "POL-001",
+    "state": "FL",
+    "storm_tier": "NONE",
+    "filing_lag_days": 4,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2905.42",
+        "age_years": 1,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1669.48",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0047",
+    "policy_id": "POL-002",
+    "state": "TX",
+    "storm_tier": "H1",
+    "filing_lag_days": 5,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2942.55",
+        "age_years": 2,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1688.55",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0048",
+    "policy_id": "POL-003",
+    "state": "LA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 6,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "2979.68",
+        "age_years": 3,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1707.62",
+        "age_years": 3,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0049",
+    "policy_id": "POL-004",
+    "state": "NC",
+    "storm_tier": "NONE",
+    "filing_lag_days": 7,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "3016.81",
+        "age_years": 4,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1726.69",
+        "age_years": 1,
+        "depreciation_rate": "0.05"
+      },
+      {
+        "name": "hvac_condenser",
+        "rcv": "1455.99",
+        "age_years": 2,
+        "depreciation_rate": "0.11"
+      }
+    ]
+  },
+  {
+    "claim_id": "CLM-0050",
+    "policy_id": "POL-005",
+    "state": "GA",
+    "storm_tier": "NONE",
+    "filing_lag_days": 8,
+    "items": [
+      {
+        "name": "roof_shingles",
+        "rcv": "3053.94",
+        "age_years": 5,
+        "depreciation_rate": "0.07"
+      },
+      {
+        "name": "interior_drywall",
+        "rcv": "1745.76",
+        "age_years": 2,
+        "depreciation_rate": "0.05"
+      }
+    ]
+  }
+]
