@@ -31,7 +31,7 @@ from engine.audit_store import AuditStore
 from engine.coverage import coverage_report
 from engine.inputs import load_cases, pinned_inputs
 from engine.project import load_project
-from plugins.insurance_claims.legacy.entrypoint import adjudicate_legacy_claim, run_legacy_batch
+from plugins.insurance_claims.legacy.entrypoint import adjudicate_legacy_claim
 from scripts.reset_demo import reset_demo_state
 from tests.fakes import ENGINE_15D, certify_run, generator, latest_replay
 
@@ -59,7 +59,7 @@ def hard_coded_candidate(tmp_path: Path) -> str:
     shutil.copyfile(load_project().baseline_path, baseline)
     table: dict[str, Any] = {}
     for claim in load_project().inputs.cases("train"):
-        result = run_legacy_batch([claim], str(baseline))[0]
+        result = adjudicate_legacy_claim(claim, str(baseline))
         conn = sqlite3.connect(baseline)
         conn.row_factory = sqlite3.Row
         acc = dict(conn.execute("SELECT * FROM policy_accumulators WHERE policy_id = ?", (claim["policy_id"],)).fetchone())

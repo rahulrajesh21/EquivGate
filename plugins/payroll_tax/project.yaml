@@ -19,6 +19,13 @@ systems:
     filename: modern_payroll_engine.py
     entrypoint: calculate_modern_paystub
     signature: calculate_modern_paystub(stub, db_path)
+    layout:                         # suggested legacy -> modern modules (guidance for the generator)
+      - { legacy: payroll_calc.py, modern: modern_payroll_engine.py }
+      - { legacy: federal.py, modern: modern_payroll/federal.py }
+      - { legacy: state_tax.py, modern: modern_payroll/state_tax.py }
+      - { legacy: rates.py, modern: modern_payroll/rates.py }
+      - { legacy: ytd_store.py, modern: modern_payroll/ytd_store.py }
+      - { legacy: money.py, modern: modern_payroll/money.py }
 
 state:
   type: sqlite_file
@@ -64,16 +71,17 @@ coverage:
 rules_dir: plugins/payroll_tax/rules
 
 generator:
-  legacy_files: [payroll_calc.py]
+  # legacy_files: omitted, so the generator reads every module in systems.legacy.code_dir
   documents: [plugins/payroll_tax/docs/revenue_notice_2026_07.md]
   discovery_brief: >-
-    Document every withholding rule: the Social Security wage base and its YTD carry-over, Medicare
-    and Additional Medicare above 200,000.00 YTD, per-period allowances rounded down, the senior
-    exemption with its annual cap, the two state brackets with half-to-even rounding, rejected stubs,
-    and the exact updates to employee_ytd and paystub_ledger.
+    Document every withholding rule across the legacy modules: the Social Security wage base and its
+    YTD carry-over, Medicare and Additional Medicare above 200,000.00 YTD (federal.py), per-period
+    allowances rounded down, the senior exemption with its annual cap and the two state brackets with
+    half-to-even rounding (state_tax.py), the tables (rates.py), rejected stubs (payroll_calc.py), and
+    the exact updates to employee_ytd and paystub_ledger (ytd_store.py).
   audit_brief: >-
     Compare Revenue Notice 2026-07 Section 3 (senior exemption from age 65) with the legacy senior
-    exemption age of 67 in payroll_calc.py, and list which paystubs it changes.
+    exemption age of 67 (payroll_calc.py, applied in state_tax.py), and list which paystubs it changes.
   build_brief: >-
     Preserve exact Decimal arithmetic and each component's rounding mode (half up for FICA, half to
     even for state tax, down for allowances and brackets), the YTD carry-over, and the exact updates

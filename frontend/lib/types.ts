@@ -94,7 +94,7 @@ export interface ReplayReport {
 export interface CoverageSummary {
   cases: number;
   legacy_lines_percent: number;
-  legacy_lines_uncovered: number[];
+  legacy_lines_uncovered: (number | string)[]; // line numbers, or "path:line" for several legacy files
   outcomes: Record<string, number>;
   boundary_cases_complete: boolean;
   boundary_cases_missing: Record<string, number[]>;
@@ -102,7 +102,7 @@ export interface CoverageSummary {
 
 export interface CoverageReport {
   cases: number;
-  legacy_lines: { covered: number; total: number; percent: number; uncovered: number[] };
+  legacy_lines: { covered: number; total: number; percent: number; uncovered: (number | string)[] };
   outcomes: Record<string, number>;
   partitions: Record<string, Record<string, number>>;
   required_boundary_cases: Record<string, { required: number[]; missing: number[] }>;

@@ -20,6 +20,14 @@ systems:
     entrypoint: adjudicate_modern_claim
     signature: adjudicate_modern_claim(claim, db_path)
     template: plugins/insurance_claims/workspace/modern_claims_engine.py
+    layout:                         # suggested legacy -> modern modules (guidance for the generator)
+      - { legacy: entrypoint.py, modern: modern_claims_engine.py }
+      - { legacy: intake_router.py, modern: modern_claims/intake.py }
+      - { legacy: depreciation.py, modern: modern_claims/depreciation.py }
+      - { legacy: deductibles.py, modern: modern_claims/deductibles.py }
+      - { legacy: settlement.py, modern: modern_claims/settlement.py }
+      - { legacy: policy_store.py, modern: modern_claims/store.py }
+      - { legacy: money.py, modern: modern_claims/money.py }
 
 state:
   type: sqlite_file
@@ -61,12 +69,13 @@ coverage:
 rules_dir: plugins/insurance_claims/rules
 
 generator:
-  legacy_files: [entrypoint.py, intake_router.py]
+  # legacy_files: omitted, so the generator reads every module in systems.legacy.code_dir
   documents: [plugins/insurance_claims/docs/bulletin_2026_04.md]
   discovery_brief: >-
-    Document every business rule: per-item ROUND_DOWN depreciation, the FL H2 50% hurricane deductible
-    waiver, annual payout caps, the 15-day filing cutoff, and the exact SQLite updates to
-    policy_accumulators and claim_ledger.
+    Document every business rule across the legacy modules: per-item ROUND_DOWN depreciation
+    (depreciation.py), the FL H2 50% hurricane deductible waiver (deductibles.py), annual payout caps
+    and reason codes (settlement.py), the 15-day filing cutoff (intake_router.py), and the exact
+    SQLite updates to policy_accumulators and claim_ledger (policy_store.py).
   audit_brief: >-
     Identify conflicts between Bulletin 2026-04 Sec 4.2 (30-day filing window) and the legacy
     15-day cutoff (LATE_FILING_15D) in legacy/intake_router.py.

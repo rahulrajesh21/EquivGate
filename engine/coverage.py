@@ -1,7 +1,8 @@
 """Coverage report for a replay: how much of the legacy logic and the input space the cases exercised.
 
-* legacy_lines: lines of the legacy decision function executed while computing expected outputs
-  (traced in-process, so it measures the reference behaviour the candidate is compared against).
+* legacy_lines: lines of the legacy decision logic executed while computing expected outputs
+  (traced, so it measures the reference behaviour the candidate is compared against). A legacy
+  system of one file reports line numbers; one of several files reports "path:line" labels.
 * outcomes: how often each value of the project's outcome field occurred in the expected outputs.
 * partitions: case counts per configured input partition (numeric ranges) and categorical field.
 * required_boundary_cases: values the rule requires, and any missing. A holdout replay with a
@@ -10,12 +11,16 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 import types
 from collections import Counter
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping
+
+LineId = int | str  # a line number, or "relative/path:line" for a legacy system of several files
 
 
 
@@ -55,6 +60,59 @@ def trace_lines(func: Callable[..., Any]) -> Iterator[set[int]]:
         sys.settrace(previous)
 
 
+def _function_lines(code: types.CodeType) -> Iterator[int]:
+    """Lines of every function (and method) defined in a module, without their def lines."""
+    stack = [code]
+    while stack:
+        co = stack.pop()
+        if co.co_flags & inspect.CO_NEWLOCALS:  # a function body (not the module or a class body)
+            yield from (ln for _, _, ln in co.co_lines() if ln is not None and ln != co.co_firstlineno)
+        stack.extend(c for c in co.co_consts if isinstance(c, types.CodeType))
+
+
+def executable_lines_in_files(files: Mapping[str, Path]) -> set[LineId]:
+    """Executable lines of every function in these files, labelled "label:line" ({label: path})."""
+    lines: set[LineId] = set()
+    for label, path in files.items():
+        code = compile(path.read_text(encoding="utf-8"), os.path.realpath(path), "exec")
+        lines.update(f"{label}:{ln}" for ln in _function_lines(code))
+    return lines
+
+
+@contextmanager
+def trace_files(files: Mapping[str, Path]) -> Iterator[set[LineId]]:
+    """Collect executed "label:line" ids in any of these files while the block runs (current thread only)."""
+    targets = {os.path.realpath(path): label for label, path in files.items()}
+    hits: set[LineId] = set()
+
+    def tracer_for(label: str) -> Callable[..., Any]:
+        def local(frame: types.FrameType, event: str, arg: Any) -> Any:
+            if event == "line":
+                hits.add(f"{label}:{frame.f_lineno}")
+            return local
+        return local
+
+    locals_by_file = {path: tracer_for(label) for path, label in targets.items()}
+
+    def global_(frame: types.FrameType, event: str, arg: Any) -> Any:
+        filename = frame.f_code.co_filename
+        return locals_by_file.get(filename) or locals_by_file.get(os.path.realpath(filename))
+
+    previous = sys.gettrace()
+    sys.settrace(global_)
+    try:
+        yield hits
+    finally:
+        sys.settrace(previous)
+
+
+def line_sort_key(line: LineId) -> tuple[str, int]:
+    if isinstance(line, int):
+        return ("", line)
+    path, _, number = str(line).rpartition(":")
+    return (path, int(number) if number.isdigit() else 0)
+
+
 def _bucket(value: float, buckets: list[dict[str, Any]]) -> str:
     for bucket in buckets:
         low, high = bucket.get("min"), bucket.get("max")
@@ -66,8 +124,8 @@ def _bucket(value: float, buckets: list[dict[str, Any]]) -> str:
 def coverage_report(
     cases: list[dict[str, Any]],
     expected_results: list[dict[str, Any]],
-    legacy_func: Callable[..., Any] | set[int] | frozenset[int],
-    legacy_hits: set[int],
+    legacy_func: Callable[..., Any] | set[LineId] | frozenset[LineId],
+    legacy_hits: set[LineId],
     required_boundary_cases: dict[str, list[Any]],
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -92,7 +150,7 @@ def coverage_report(
             "covered": len(covered),
             "total": len(total_lines),
             "percent": round(100.0 * len(covered) / len(total_lines), 1) if total_lines else 100.0,
-            "uncovered": sorted(total_lines - covered),
+            "uncovered": sorted(total_lines - covered, key=line_sort_key),
         },
         "outcome_field": outcome_field,
         "outcomes": dict(sorted(Counter(str(r.get(outcome_field)) for r in expected_results).items()))

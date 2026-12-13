@@ -127,16 +127,25 @@ class PythonFunctionSystem:
 
     def run_batch_with_coverage(
         self, cases: Sequence[Case], state: StateHandle
-    ) -> tuple[list[Observation], set[int], set[int]]:
-        from engine.coverage import executable_lines, trace_lines
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
+        """Outputs plus executable and executed legacy lines. A legacy system of several files is
+        traced across all of them ("path:line"); one file reports plain line numbers."""
+        from engine.coverage import executable_lines, executable_lines_in_files, trace_files, trace_lines
 
         fn = self.callable
-        with trace_lines(fn) as hits:
+        files = {name: path for name, path in self.hash_entries()}
+        total = executable_lines_in_files(files) if files else set()
+        if len({str(t).rpartition(":")[0] for t in total}) <= 1:
+            with trace_lines(fn) as hits:
+                results = self.run_batch(cases, state)
+            return results, executable_lines(fn), hits
+        with trace_files(files) as file_hits:
             results = self.run_batch(cases, state)
-        return results, executable_lines(fn), hits
+        return results, total, file_hits
 
 
 _JAVA_COMPILE_LOCK = threading.Lock()
+JAVA_MULTI_FILE_STRIDE = 100_000  # must match JdiLineTracer.MULTI_FILE_STRIDE
 
 
 @dataclass
@@ -249,7 +258,7 @@ class JavaMethodSystem:
 
     def _invoke(
         self, cases: Sequence[Case], state: StateHandle, *, trace_coverage: bool
-    ) -> tuple[list[Observation], set[int], set[int]]:
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
         java_bin = shutil.which("java")
         if java_bin is None:
             raise SystemRunError("Java runtime (java) is required to run Java legacy systems")
@@ -324,7 +333,17 @@ class JavaMethodSystem:
             if not trace_coverage:
                 return results, set(), set()
             cov = json.loads(cov_path.read_text(encoding="utf-8"))
-            return results, set(int(x) for x in cov.get("total") or []), set(int(x) for x in cov.get("covered") or [])
+            total = {int(x) for x in cov.get("total") or []}
+            covered = {int(x) for x in cov.get("covered") or []}
+            if len(legacy_sources) > 1:
+                # The tracer numbers lines (file index + 1) * stride + line, files in sorted order.
+                ordered = sorted(legacy_sources)
+
+                def label(line_id: int) -> str:
+                    return f"{ordered[line_id // JAVA_MULTI_FILE_STRIDE - 1]}:{line_id % JAVA_MULTI_FILE_STRIDE}"
+
+                return results, {label(x) for x in total}, {label(x) for x in covered}
+            return results, total, covered
 
     def run(self, case: Case, state: StateHandle) -> Observation:
         return self.run_batch([case], state)[0]
@@ -334,7 +353,7 @@ class JavaMethodSystem:
 
     def run_batch_with_coverage(
         self, cases: Sequence[Case], state: StateHandle
-    ) -> tuple[list[Observation], set[int], set[int]]:
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
         return self._invoke(cases, state, trace_coverage=True)
 
 
@@ -422,7 +441,7 @@ class LegacyWithParamsOracle:
 
     def expected_with_coverage(
         self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle
-    ) -> tuple[list[Observation], set[int], set[int]]:
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
         params: dict[str, Any] = {}
         for rule in rules:
             if rule.oracle != "legacy_with_params":
