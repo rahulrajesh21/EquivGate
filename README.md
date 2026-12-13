@@ -107,12 +107,26 @@ The core has no insurance terms in it: everything about claims lives in `plugins
 
 Approving a rule can move expected outputs beyond the cases its condition names: in the training set, approving the 30-day window lets two claims on `POL-013` pay out, which uses up its deductible, so a later 1-day claim on that policy is expected to pay $1,000 more.
 
+## A second domain (migration Phase 6)
+`plugins/payroll_tax/` verifies a payroll withholding engine on the same core, with no core changes: `EQUIVGATE_PROJECT=plugins/payroll_tax/project.yaml` is the only switch. The UI, API, queue, gates, certificate and release flow are the same.
+
+| Piece | Payroll plug-in |
+|---|---|
+| Legacy system | `legacy/payroll_calc.py`: Social Security up to the wage base (YTD carry-over), Medicare and Additional Medicare above 200,000.00 YTD, state withholding with per-period allowances, a senior exemption with an annual cap, two brackets and half-to-even rounding |
+| State | `data/payroll_master.db` (built by `fixtures/seed_data.py`): `employee_ytd` (16 employees at mid-year, some near the wage base or the Medicare threshold) and `paystub_ledger` |
+| Inputs | 40 training paystubs (`fixtures/paystubs_40.json`); a hidden holdout of about 44 per run (`holdout.py`) with exact-threshold edge cases (wage base reached and one cent over, Medicare threshold, zero taxable wages, a half-cent state tax, senior exemption exhausted, rejected stubs), boundary ages and random stubs |
+| Rule | `rules/dor-2026-07-s3.yaml`: a fictional Revenue Notice lowers the senior exemption age from 67 to 65 (`65 <= age < 67`, code `SENIOR_67` becomes `SENIOR_65`, boundary ages 64-67) |
+
+In `tests/test_phase6_payroll.py` a payroll run goes through the API and worker to a signed certificate and a production release. A candidate that rounds state tax half up instead of half to even passes training but fails the holdout's half-cent case. The core-terms test now rejects payroll words and identifiers as well as insurance ones.
+
+One limit the second domain showed: the `legacy_with_params` oracle applies a rule's parameters to every case in the batch, so it does not honour `effective_from` for cases dated before it. Both plug-ins' inputs are all dated after their rule takes effect. A rule that splits a batch by date needs an oracle that does.
+
 ## Connecting `os.agno.com`
 1. Ensure the backend is running on `http://localhost:7777` (`GET /health` and `GET /config` return `200 OK`).
 2. Open `https://os.agno.com/?endpoint=http%3A%2F%2Flocalhost%3A7777` (or click the `os.agno.com (localhost:7777)` badge in the dashboard top bar) to inspect live AgentOS traces, agents, and workflow runs. Inspection is read-only: running agents or workflows from there is blocked unless `EQUIVGATE_EXPOSE_AGENTOS_RUNS=1` in dev.
 
 ## 5-Minute Demo Checklist
-1. **Reset & Verify**: Run `.venv/bin/python scripts/reset_demo.py` and open `http://localhost:3000`.
+1. **Reset & Verify**: Set `EQUIVGATE_PROJECT=plugins/insurance_claims/project.yaml` in `.env` (required now that two plug-ins are installed), run `.venv/bin/python scripts/reset_demo.py` and open `http://localhost:3000`.
 2. **Role & Mode**: Confirm Top Bar shows `Engineer` role (`workflows:run, agents:run, replay:read`) and `SHADOW` mode.
 3. **Run Proof (Loop 1)**: Click `Run Modernization & Equivalence Proof` (the run is queued and picked up by a worker). Watch Loop 1 converge migration bugs to `0` (`47/50`), leaving 3 claims (16-30 day lag) awaiting rule `BULLETIN-2026-04-S4.2`.
 4. **Test RBAC Gate (`403` -> `200`)**:

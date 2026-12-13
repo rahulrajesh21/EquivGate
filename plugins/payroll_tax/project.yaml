@@ -1,0 +1,84 @@
+# EquivGate project: payroll withholding, legacy Python engine -> modern candidate.
+# A second domain that runs on the same core as insurance-claims: only this file and this package.
+id: payroll-tax
+title: Payroll withholding (federal FICA and state income tax)
+case:
+  id_field: stub_id
+  noun: paystub
+  noun_plural: paystubs
+
+systems:
+  legacy:
+    type: python_function
+    module: plugins.payroll_tax.legacy.payroll_calc
+    function: calculate_legacy_paystub
+    params: { senior_exemption_age: 67 }
+    code_dir: plugins/payroll_tax/legacy
+  candidate:
+    type: sandboxed_python
+    filename: modern_payroll_engine.py
+    entrypoint: calculate_modern_paystub
+    signature: calculate_modern_paystub(stub, db_path)
+
+state:
+  type: sqlite_file
+  baseline: data/payroll_master.db
+  seed: plugins.payroll_tax.fixtures.seed_data:seed_baseline
+  tables:
+    employee_ytd:
+      key: employee_id
+      columns: [employee_id, ytd_gross, ytd_ss_wages, ytd_senior_exempt, ytd_state_tax, stub_count, last_stub_id]
+    paystub_ledger:
+      key: stub_id
+      case_key: stub_id
+      columns: [stub_id, employee_id, pay_date, status, gross_pay, social_security_tax, medicare_tax,
+                additional_medicare_tax, state_tax, net_pay, exemption_code]
+
+inputs:
+  train: plugins/payroll_tax/fixtures/paystubs_40.json
+  holdout_generator: plugins.payroll_tax.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      status: exact
+      exemption_code: exact
+      social_security_tax: decimal(places=2)
+      medicare_tax: decimal(places=2)
+      additional_medicare_tax: decimal(places=2)
+      state_tax: decimal(places=2)
+      net_pay: decimal(places=2)
+    drift_field: net_pay
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: exemption_code
+  partitions:
+    age:
+      - { label: "under 65", max: 64 }
+      - { label: "65-66", min: 65, max: 66 }
+      - { label: "67+", min: 67 }
+  categorical: [pay_frequency, filing_status]
+
+rules_dir: plugins/payroll_tax/rules
+
+generator:
+  legacy_files: [payroll_calc.py]
+  documents: [plugins/payroll_tax/docs/revenue_notice_2026_07.md]
+  discovery_brief: >-
+    Document every withholding rule: the Social Security wage base and its YTD carry-over, Medicare
+    and Additional Medicare above 200,000.00 YTD, per-period allowances rounded down, the senior
+    exemption with its annual cap, the two state brackets with half-to-even rounding, rejected stubs,
+    and the exact updates to employee_ytd and paystub_ledger.
+  audit_brief: >-
+    Compare Revenue Notice 2026-07 Section 3 (senior exemption from age 65) with the legacy senior
+    exemption age of 67 in payroll_calc.py, and list which paystubs it changes.
+  build_brief: >-
+    Preserve exact Decimal arithmetic and each component's rounding mode (half up for FICA, half to
+    even for state tax, down for allowances and brackets), the YTD carry-over, and the exact updates
+    to employee_ytd and paystub_ledger. Keep the senior exemption age at 67 unless a rule approval
+    says otherwise.
+
+approvals:
+  approver_label: Payroll Tax Compliance

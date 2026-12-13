@@ -1,0 +1,21 @@
+id: DOR-2026-07-S3
+title: Lower the senior withholding exemption age from 67 to 65
+source: plugins/payroll_tax/docs/revenue_notice_2026_07.md#section-3--senior-exemption-age
+effective_from: 2026-07-01        # compared with each paystub's pay_date
+effective_date_field: pay_date
+applies_when: "65 <= age < 67"
+expected_change:
+  oracle: legacy_with_params
+  params: { senior_exemption_age: 65 }
+also_changes:
+  - when: "age >= 67"
+    field: exemption_code
+    from: SENIOR_67
+    to: SENIOR_65
+required_boundary_cases:
+  field: age
+  values: [64, 65, 66, 67]
+approver_role: compliance_officer
+generator_hint: >-
+  Apply the senior exemption from age 65 instead of 67, without environment variables: employees
+  aged 65 and over get the exemption, and its exemption_code becomes SENIOR_65 instead of SENIOR_67.
