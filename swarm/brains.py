@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -88,6 +89,10 @@ class ReferencePortBrain:
         task = order.task
         if task.kind != "module":
             raise NotImplementedError("The reference port needs a Python legacy system split into modules")
+        if task.contract.get("language", "python") != "python":
+            raise NotImplementedError(
+                f"The reference port copies Python modules; this legacy system is {task.contract['language']}. "
+                "Use EQUIVGATE_SWARM_BRAIN=llm to translate it.")
         # Rules whose oracle is "the legacy system run with these parameters" enter through the entry point.
         params: dict[str, Any] = {}
         for rule in order.rules:
@@ -130,9 +135,27 @@ def render_order(order: WorkOrder) -> str:
              f"You own exactly these files: {list(task.owned_files)}. Write each with write_module(path, python_code)."]
     if task.is_entry:
         parts.append(f"Entry point: {contract['signature']}. {contract.get('note', '')}")
+    if contract.get("app"):
+        app = contract["app"]
+        parts.append(
+            f"This task connects the frontend to the Python backend. {contract['note']}\n"
+            f"The verifier sends these browser requests to handle_request and compares status, Content-Type, body "
+            f"and the database rows after each with the legacy server: {', '.join(app['routes_checked'])}.")
+    language = contract.get("language", "python")
+    if language != "python" and not contract.get("app"):
+        parts.append(
+            f"The legacy code is {language}; you write its Python translation. Translate values like this: "
+            "BigDecimal or a decimal string -> decimal.Decimal with the same scale (quantize where the legacy code "
+            "sets a scale); int/long -> int; double -> float; String -> str; null/undefined -> None; Map or a plain "
+            "object -> dict with the same keys; List/array -> list; the database handle -> the sqlite3.Connection "
+            "you are given (same SQL, same rows written). Where the legacy code throws, raise an exception. "
+            "Call other modules with the same arguments, in the same order, as the legacy code does: the verifier "
+            "checks every call one module makes into another.")
     if contract.get("functions") and not task.is_entry:
         parts.append("Keep this interface (same names, parameters, return types, Decimal scale and exceptions):\n"
                      + "\n".join(f"- {f['signature']}" + (f" -> {f['returns']}" if f.get("returns") else "")
+                                 + (f"   (legacy: {f['legacy_signature']})"
+                                    if f.get("legacy_signature") and f["legacy_signature"] != f["signature"] else "")
                                  for f in contract["functions"]))
     if contract.get("constants"):
         parts.append(f"Keep these constants with the same values: {contract['constants']}.")
@@ -145,7 +168,8 @@ def render_order(order: WorkOrder) -> str:
         parts.append(f"Module map (import other modules ONLY by their modern name; {naming}):\n"
                      + "\n".join(f"- legacy {e['legacy']} -> `{e['module']}` ({e['modern']})" for e in contract["module_map"]))
     for rel, source in order.legacy_sources.items():
-        parts.append(f"### Legacy source: {rel}\n```\n{source}\n```")
+        fence = {"java": "java", "javascript": "javascript"}.get(language, "python")
+        parts.append(f"### Legacy source: {rel}\n```{fence}\n{source}\n```")
     if order.rules:
         parts.append(
             "## Approved rule change (compliance approved it for this run)\n"
@@ -180,12 +204,42 @@ WORKER_INSTRUCTIONS = [
 ]
 
 
+DEFAULT_WORKER_TIMEOUT = 600.0  # seconds per model call: porting a large module means writing ~10 KB of code
+
+
+class WorkerModelError(RuntimeError):
+    """The worker's model call failed (e.g. timed out); the board shows this instead of stale code."""
+
+
+def worker_timeout() -> float:
+    raw = os.getenv("EQUIVGATE_SWARM_MODEL_TIMEOUT")
+    try:
+        return max(30.0, float(raw)) if raw else DEFAULT_WORKER_TIMEOUT
+    except ValueError as exc:
+        raise ValueError(f"EQUIVGATE_SWARM_MODEL_TIMEOUT must be a number of seconds, not {raw!r}") from exc
+
+
+def _worker_model() -> Any:
+    from agno_core.agents import get_tokenharbor_model
+
+    model = get_tokenharbor_model()
+    model.timeout = worker_timeout()
+    return model
+
+
+def _run_failed(response: Any) -> str | None:
+    """The error text when an agent run ended in an error (Agno reports it on the run, not as an exception)."""
+    from agno.run.base import RunStatus
+
+    if response is not None and getattr(response, "status", None) == RunStatus.error:
+        return str(getattr(response, "content", "") or "model call failed")[:300]
+    return None
+
+
 class LLMWorkerBrain:
     def __init__(self, worker: str, run_id: str, model_factory: Callable[[], Any] | None = None) -> None:
         from agno.agent import Agent
         from agno.db.in_memory import InMemoryDb
-
-        from agno_core.agents import get_tokenharbor_model
 
         self._owned: set[str] = set()
         self._staged: dict[str, str] = {}
@@ -212,7 +266,7 @@ class LLMWorkerBrain:
             id=f"swarm-{worker.lower()}",
             name=worker,
             role="Ports legacy modules to modern Python for the migration swarm",
-            model=(model_factory or get_tokenharbor_model)(),
+            model=(model_factory or _worker_model)(),
             db=InMemoryDb(),  # this worker's own history; nothing is shared with other agents
             tools=[write_module],
             instructions=WORKER_INSTRUCTIONS,
@@ -226,8 +280,19 @@ class LLMWorkerBrain:
     def implement(self, order: WorkOrder) -> dict[str, str]:
         self._owned = set(order.task.owned_files)
         self._staged = {}
-        self.agent.run(render_order(order), session_id=self.session_id)
-        missing = [f for f in order.task.owned_files if f not in self._staged and f not in order.previous]
+        brief = render_order(order)
+        error = _run_failed(self.agent.run(brief, session_id=self.session_id))
+        missing = [f for f in order.task.owned_files if f not in self._staged]
         if missing:
-            self.agent.run(f"You have not written {missing}. Call write_module for each now.", session_id=self.session_id)
+            # A failed run is not in the history, so a bare reminder would reach the model without the task:
+            # send the whole brief again. After a run that worked, a reminder is enough.
+            retry = (f"Your last reply did not reach us ({error}). Here is the task again.\n\n{brief}" if error
+                     else f"You have not written {missing} for task {order.task.id}. Call write_module for each now, "
+                          f"porting the legacy source given in the task.")
+            error = _run_failed(self.agent.run(retry, session_id=self.session_id))
+        missing = [f for f in order.task.owned_files if f not in self._staged]
+        if missing and error:
+            raise WorkerModelError(f"the model call failed twice ({error}); nothing new was written for {missing}")
+        if missing and order.previous:
+            raise WorkerModelError(f"the model did not call write_module for {missing}; nothing new was written")
         return {**{k: v for k, v in order.previous.items() if k in self._owned}, **self._staged}

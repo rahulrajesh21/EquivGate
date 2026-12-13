@@ -118,6 +118,7 @@ flowchart LR
    - **Deterministic Module Verification**:
      - *Python legacy*: Checks static contracts, replays recorded legacy calls with exact `Decimal` scale, swaps each modern module into a copy of the legacy system for training replay, and uses a model reviewer to probe uncovered legacy branches with literal-argument test calls verified in the sandbox.
      - *Java & Node.js legacy*: Records cross-file legacy calls, constants, and before/after SQLite snapshots once during training execution into tagged JSON, then verifies each Python module independently in the sandbox with every sibling module stubbed to return its recorded legacy answers.
+     - *Legacy web apps* (`app:` in `project.yaml`): One more task ports the legacy web server to Python (`handle_request` plus a standard-library `serve()`). The legacy server answers a script of browser requests once, and each response and the database rows after it are recorded. The Python server must give the same status, Content-Type, JSON and rows, with the engine stubbed from that recording. The frontend files are carried into the candidate unchanged under `web/`, so the run's workspace holds the whole app.
    - **Swarm Loop 2**: Re-records the legacy reference with approved rule parameters, triages all completed modules in parallel, reopens only the affected module(s) from their verified versions, and merges the updated branches.
 
 ```mermaid
@@ -200,10 +201,16 @@ cd frontend && npm run dev
 node plugins/notion_workspace/legacy/server.js   # http://127.0.0.1:4100
 ```
 
+*Migrated Notion web app* (after a swarm run; the same frontend on the Python backend):
+```bash
+NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/modern_notion_app.py   # http://127.0.0.1:4101
+```
+
 ### Useful Environment Variables
 - `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, or `plugins/notion_workspace/project.yaml`).
 - `EQUIVGATE_SWARM_MAX_WORKERS`: default `4` (max `8`).
 - `EQUIVGATE_SWARM_BRAIN`: `llm` (default) or `reference` (deterministic Python port for offline demos).
+- `EQUIVGATE_SWARM_MODEL_TIMEOUT`: seconds a swarm worker waits for one model call (default `600`; writing a large module can take several minutes).
 - `EQUIVGATE_SWARM_REVIEWER`: `probe` (default), `advisory`, or `off`.
 
 ---

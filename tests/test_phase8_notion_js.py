@@ -643,8 +643,10 @@ def test_node_coverage_traces_all_js_modules_and_swarm_module_plan(tmp_path: Pat
     # Swarm planner splits NodeFunctionSystem into one bridged module task per legacy JS file.
     project = load_project(ROOT_DIR / NOTION_PROJECT)
     plan = plan_migration(project)
-    assert plan.mode == "module" and plan.language == "javascript" and len(plan.tasks) == 6
-    entry = plan.tasks[-1]
+    # ...plus one task porting the web server that serves the frontend.
+    assert plan.mode == "module" and plan.language == "javascript" and len(plan.tasks) == 7
+    assert plan.tasks[-1].owned_files == ("modern_notion_app.py",) and plan.tasks[-1].contract["app"]
+    entry = plan.tasks[-2]
     assert entry.is_entry and entry.contract["legacy_entrypoint"] == "executeNotionAction"
     assert entry.owned_files == ("modern_notion_engine.py",)
 

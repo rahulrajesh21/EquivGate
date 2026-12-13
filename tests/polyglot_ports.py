@@ -406,7 +406,8 @@ def _reject_outcome(db, event, workspace_id, page_id, role, reason_code):
     return outcome
 
 
-def execute_modern_notion_action(event, db_path):
+def execute_modern_notion_action(event, db_path, trash_retention_days=TRASH_RETENTION_DAYS):
+    retention_days = int(trash_retention_days)
     event_id = str(event["event_id"])
     page_id = str(event["page_id"])
     action = str(event["action"])
@@ -444,7 +445,7 @@ def execute_modern_notion_action(event, db_path):
             return outcome
 
         if action == "RESTORE_PAGE":
-            check = evaluate_restore(page, TRASH_RETENTION_DAYS)
+            check = evaluate_restore(page, retention_days)
             if not check["allowed"]:
                 return _reject_outcome(db, event, workspace_id, page_id, auth["role"], check["reason"])
             update_page_state(
@@ -549,4 +550,205 @@ def execute_modern_notion_action(event, db_path):
         db.close()
 ''',
 }
+NOTION_PORT["modern_notion_app.py"] = '''
+"""The workspace web app on the Python engine: serves the unchanged frontend (web/) and its JSON API."""
+import json
+import os
+import sqlite3
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from modern_notion_engine import execute_modern_notion_action
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+DEFAULT_DB = Path.cwd() / "data" / "notion_master.db"
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
+
+
+def _truthy(value):
+    return value not in (None, False, 0, "") and value == value
+
+
+def _number(value):
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value) if float(value).is_integer() else value
+    number = float(str(value).strip() or 0)
+    return int(number) if number.is_integer() else number
+
+
+def _json(status, data):
+    return status, "application/json; charset=utf-8", json.dumps(
+        data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def load_snapshot(db_path):
+    db = sqlite3.connect(db_path)
+    db.row_factory = sqlite3.Row
+    try:
+        def rows(sql):
+            return [dict(r) for r in db.execute(sql).fetchall()]
+        return {
+            "workspaces": rows("SELECT * FROM workspaces ORDER BY workspace_id"),
+            "pages": rows("SELECT p.*, m.icon, m.cover, m.is_favorite, m.owner_email, m.status_label "
+                          "FROM pages p LEFT JOIN page_ui_meta m ON p.page_id = m.page_id ORDER BY p.page_id"),
+            "blocks": rows("SELECT * FROM page_blocks ORDER BY page_id, sort_order, block_id"),
+            "permissions": rows("SELECT * FROM page_permissions ORDER BY page_id, permission_id"),
+            "events": rows("SELECT * FROM activity_ledger ORDER BY rowid DESC LIMIT 30"),
+        }
+    finally:
+        db.close()
+
+
+def _read_body(body):
+    raw = body.decode("utf-8") if body else ""
+    return json.loads(raw) if raw else {}
+
+
+def _action(body, db_path):
+    event_id = body.get("event_id") or f"WEB-{_now_ms()}"
+    retention_days = _number(body.get("trash_retention_days") or 15)
+    event = {
+        "event_id": event_id,
+        "page_id": body.get("page_id"),
+        "action": body.get("action"),
+        "actor_role": body.get("actor_role") or "OWNER",
+        "principal": body.get("principal") or "owner@acme.io",
+        "block_delta": body.get("block_delta"),
+        "content_bytes": body.get("content_bytes"),
+        "target_principal": body.get("target_principal"),
+        "target_role": body.get("target_role"),
+        "is_guest": body.get("is_guest"),
+        "public_access": body.get("public_access"),
+        "lock_page": body.get("lock_page"),
+    }
+    outcome = execute_modern_notion_action(event, db_path, trash_retention_days=retention_days)
+    if outcome["status"] == "APPLIED":
+        db = sqlite3.connect(db_path)
+        try:
+            if body.get("action") == "CREATE_BLOCK" and _truthy(body.get("block")):
+                b = body["block"]
+                db.execute(
+                    "INSERT INTO page_blocks (block_id, page_id, sort_order, kind, content, checked, props_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (b.get("block_id") or f"BLK-{_now_ms()}", body.get("page_id"),
+                     _number(b.get("sort_order") or 999), str(b.get("kind") or "paragraph"),
+                     str(b.get("content") or ""), 1 if _truthy(b.get("checked")) else 0,
+                     json.dumps(b.get("props") or {}, separators=(",", ":"), ensure_ascii=False)),
+                )
+            elif body.get("action") == "UPDATE_PAGE":
+                if isinstance(body.get("title"), str):
+                    db.execute("UPDATE pages SET title = ? WHERE page_id = ?", (body["title"], body.get("page_id")))
+                if _truthy(body.get("ui_meta")):
+                    m = body["ui_meta"]
+                    db.execute(
+                        "UPDATE page_ui_meta SET icon = COALESCE(?, icon), cover = COALESCE(?, cover), "
+                        "is_favorite = COALESCE(?, is_favorite) WHERE page_id = ?",
+                        (m.get("icon"), m.get("cover"), m.get("is_favorite"), body.get("page_id")),
+                    )
+                if _truthy(body.get("update_block")):
+                    u = body["update_block"]
+                    db.execute(
+                        "UPDATE page_blocks SET kind = COALESCE(?, kind), content = COALESCE(?, content), "
+                        "checked = COALESCE(?, checked), props_json = COALESCE(?, props_json) WHERE block_id = ?",
+                        (u.get("kind"), u.get("content"),
+                         None if "checked" not in u else (1 if _truthy(u["checked"]) else 0),
+                         json.dumps(u["props"], separators=(",", ":"), ensure_ascii=False)
+                         if _truthy(u.get("props")) else None,
+                         u.get("block_id")),
+                    )
+            db.commit()
+        finally:
+            db.close()
+    return _json(200, {"outcome": outcome, "snapshot": load_snapshot(db_path)})
+
+
+def _create_page(body, db_path):
+    page_id = f"PG-{str(_now_ms())[-5:]}"
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute(
+            "INSERT INTO pages (page_id, workspace_id, parent_page_id, title, is_trashed, days_in_trash, "
+            "is_locked, public_access, block_count, revision) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 1, 1)",
+            (page_id, body.get("workspace_id") or "WS-101", body.get("parent_page_id") or "",
+             body.get("title") or "Untitled"),
+        )
+        db.execute(
+            "INSERT INTO page_ui_meta (page_id, icon, cover, is_favorite, owner_email, status_label) "
+            "VALUES (?, ?, ?, 0, ?, ?)",
+            (page_id, body.get("icon") or "\U0001f4c4", body.get("cover") or "gradient-amber",
+             body.get("owner_email") or "owner@acme.io", "Draft"),
+        )
+        db.execute(
+            "INSERT INTO page_blocks (block_id, page_id, sort_order, kind, content, checked, props_json) "
+            "VALUES (?, ?, 1, 'paragraph', '', 0, '{}')",
+            (f"BLK-{_now_ms()}", page_id),
+        )
+        db.commit()
+    finally:
+        db.close()
+    return _json(200, {"page_id": page_id, "snapshot": load_snapshot(db_path)})
+
+
+def handle_request(method, path, body, db_path, web_dir):
+    pathname = urlsplit(path).path
+    try:
+        if method == "GET" and pathname == "/api/workspace":
+            return _json(200, load_snapshot(db_path))
+        if method == "POST" and pathname == "/api/action":
+            return _action(_read_body(body), db_path)
+        if method == "POST" and pathname == "/api/pages/create":
+            return _create_page(_read_body(body), db_path)
+        if method == "GET":
+            web = Path(web_dir).resolve()
+            rel = "index.html" if pathname == "/" else pathname.lstrip("/")
+            target = (web / rel).resolve()
+            if not str(target).startswith(str(web) + os.sep) or not target.is_file():
+                return 404, "", b"Not found"
+            return 200, MIME.get(target.suffix, "application/octet-stream"), target.read_bytes()
+        return 405, "", b"Method not allowed"
+    except Exception as exc:
+        return _json(500, {"error": str(exc)})
+
+
+def serve(port=4101, db_path=None, web_dir=None):
+    port = int(os.environ.get("NOTION_PORT", port))
+    db_path = str(Path(db_path or os.environ.get("NOTION_DB_PATH") or DEFAULT_DB).resolve())
+    web_dir = str(web_dir or WEB_DIR)
+
+    class Handler(BaseHTTPRequestHandler):
+        def _handle(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            status, content_type, payload = handle_request(
+                self.command, self.path, self.rfile.read(length) if length else b"", db_path, web_dir)
+            self.send_response(status)
+            if content_type:
+                self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _handle
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"Python workspace web app running at http://127.0.0.1:{port} (DB: {db_path})")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    serve()
+'''
 NOTION_PORT = {path: source.lstrip("\n") for path, source in NOTION_PORT.items()}

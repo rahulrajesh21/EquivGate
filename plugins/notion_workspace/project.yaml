@@ -26,6 +26,16 @@ systems:
       - { legacy: quota.js, modern: modern_notion/quota.py }
       - { legacy: page_store.js, modern: modern_notion/page_store.py }
 
+# The legacy web app: server.js serves the browser frontend (web/) and its JSON API over the engine.
+# The swarm ports the server to Python too, so the same frontend runs on the Python backend.
+app:
+  server: plugins/notion_workspace/legacy/server.js   # exports createServer(dbPath)
+  web_dir: plugins/notion_workspace/legacy/web        # the frontend, served unchanged
+  modern: modern_notion_app.py
+  requests: plugins/notion_workspace/fixtures/web_requests.json
+  generated_ids: ["PG-\\d{5}", "BLK-\\d{13}", "WEB-\\d{13}"]   # ids the server makes up (time-based)
+  port: 4101
+
 state:
   type: sqlite_file
   baseline: data/notion_master.db

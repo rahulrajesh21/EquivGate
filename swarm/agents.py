@@ -245,9 +245,14 @@ class Verifier(AgentRuntime):
             review = verdict.summary.get("review") or {}
             reviewed = (f" Reviewer: {review['calls']} proposed call(s) behave identically."
                         if review.get("calls") else "")
-            replay_note = ("full replay deferred to integration" if replay.get("deferred")
+            replay_note = (f"{replay.get('matched')}/{replay.get('requests')} browser requests answered like the legacy "
+                           f"server (same status, headers, JSON and rows; {replay.get('engine_calls', 0)} engine calls "
+                           f"stubbed), frontend served from {len(task.contract.get('app', {}).get('assets', []))} files"
+                           if replay.get("requests") is not None
+                           else "full replay deferred to integration" if replay.get("deferred")
                            else f"{replay.get('matched')}/{replay.get('cases')} training cases equal"
-                                + (" (stubbed modules)" if replay.get("stubbed")
+                                + (f" (stubbed modules{', incl. ' + str(replay['web_calls']) + ' web server calls' if replay.get('web_calls') else ''})"
+                                   if replay.get("stubbed")
                                    else f", {replay.get('db_row_diffs', 0)} state row differences"))
             self.post(
                 f"{tid} DONE: {', '.join(task.owned_files)} behaves like legacy {', '.join(task.legacy_files[:3])}"

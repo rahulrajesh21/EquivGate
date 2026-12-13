@@ -30,6 +30,7 @@ from control.candidates import CandidateRejected, module_name, normalize_path
 from engine.plugins import PythonFunctionSystem
 from engine.project import Project
 from swarm import protocol as p
+from swarm import webapp
 from swarm.polyglot import LegacyCodebase, describe, language_of, module_file_name, python_name
 
 
@@ -200,6 +201,18 @@ def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_
         module_map.append({"legacy": rel, "modern": modern_of[rel], "module": module_name(modern_of[rel]),
                            "names": required})
     allowed_packages = sorted({module_name(m).split(".")[0] for m in modern_of.values()})
+    params = dict(getattr(legacy, "params", {}) or {})
+    entry_signature = contract.signature
+    if params:  # the legacy options become keyword arguments with the legacy defaults
+        extra = ", ".join(f"{python_name(k)}={v!r}" for k, v in params.items())
+        entry_signature = f"{contract.signature[:-1]}, {extra})" if contract.signature.endswith(")") else contract.signature
+    app = webapp.AppSpec.from_project(project)
+    if app is not None:
+        _check_path(app.modern)
+        if app.modern in modern_of.values():
+            raise PlanError(f"The web server module {app.modern} is also a ported engine module")
+        module_map.append({"legacy": app.legacy_key, "modern": app.modern, "module": module_name(app.modern),
+                           "names": ["handle_request", "serve"]})
 
     ordered = [rel for rel in layout if rel in sources] + sorted(r for r in sources if r not in layout)
     ordered = [r for r in ordered if r != entry_rel] + [entry_rel]  # the entry module last: it ties the rest together
@@ -290,6 +303,18 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
         module_map.append({"legacy": rel, "modern": modern_of[rel], "module": module_name(modern_of[rel]),
                            "names": required})
     allowed_packages = sorted({module_name(m).split(".")[0] for m in modern_of.values()})
+    params = dict(getattr(legacy, "params", {}) or {})
+    entry_signature = contract.signature
+    if params:  # the legacy options become keyword arguments with the legacy defaults
+        extra = ", ".join(f"{python_name(k)}={v!r}" for k, v in params.items())
+        entry_signature = f"{contract.signature[:-1]}, {extra})" if contract.signature.endswith(")") else contract.signature
+    app = webapp.AppSpec.from_project(project)
+    if app is not None:
+        _check_path(app.modern)
+        if app.modern in modern_of.values():
+            raise PlanError(f"The web server module {app.modern} is also a ported engine module")
+        module_map.append({"legacy": app.legacy_key, "modern": app.modern, "module": module_name(app.modern),
+                           "names": ["handle_request", "serve"]})
 
     ordered = [rel for rel in layout if rel in code.sources] + sorted(r for r in code.sources if r not in layout)
     ordered = [r for r in ordered if r != code.entry_rel] + [code.entry_rel]
@@ -312,11 +337,14 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
         if is_entry:
             task_contract.update(
                 entrypoint=contract.entrypoint,
-                signature=contract.signature,
+                signature=entry_signature,
                 legacy_entrypoint=code.entry_function,
-                legacy_params=dict(getattr(legacy, "params", {}) or {}),
-                note=(f"{contract.signature} must behave exactly like the legacy {code.entry_function} called with "
-                      f"{dict(getattr(legacy, 'params', {}) or {}) or 'no extra parameters'}. Open the database at "
+                legacy_params=params,
+                note=(f"{entry_signature} must behave exactly like the legacy {code.entry_function} called with "
+                      f"{params or 'no extra parameters'}"
+                      + (" (the legacy options become keyword arguments with those defaults; callers such as the "
+                         "web server pass them explicitly, and the verifier checks both ways)" if params else "")
+                      + ". Open the database at "
                       f"the state path with sqlite3 (using sqlite3.Row for dict-like rows, or call the store module's "
                       f"opener if the legacy code does) and pass the connection where the legacy code passes its "
                       f"database handle."),
@@ -325,6 +353,21 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
             id=ids[rel], title=f"Port {rel} -> {modern_of[rel]}", legacy_files=(rel,), owned_files=(modern_of[rel],),
             kind="module", is_entry=is_entry, contract=task_contract, worker=p.worker_name(worker_n),
             verifier=p.verifier_name(p.paired_verifier(worker_n)), legacy_lines=len(code.sources[rel].splitlines()),
+        ))
+    if app is not None:
+        server_lines = len(app.server.read_text(encoding="utf-8").splitlines())
+        load = {w: 0 for w in range(1, n_workers + 1)}
+        for t in tasks:
+            load[int(t.worker.rsplit("-", 1)[1])] += t.legacy_lines
+        worker_n = min(load, key=lambda w: (load[w], w))
+        tasks.append(p.Task(
+            id=f"T{len(tasks) + 1}", title=f"Port {app.legacy_key} -> {app.modern} (serves the frontend)",
+            legacy_files=(app.legacy_key,), owned_files=(app.modern,), kind="module", is_entry=False,
+            contract={"language": code.language, "module_map": module_map, "name_map": {},
+                      **webapp.task_contract(app, module_name(contract.filename), contract.entrypoint,
+                                             entry_signature, code.entry_function)},
+            worker=p.worker_name(worker_n), verifier=p.verifier_name(p.paired_verifier(worker_n)),
+            legacy_lines=server_lines,
         ))
     assert_disjoint(tasks)
     workers = [p.worker_name(i) for i in range(1, n_workers + 1)]
@@ -336,6 +379,10 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
         f"alone against the calls the legacy system made into that file, with every other module stubbed by its "
         f"recorded answers. {n_workers} worker(s) (cap {max_workers}), balanced by legacy size; "
         f"{len(verifiers)} verifier(s), one per two workers."
+        + (f" The web server {app.legacy_key} is ported too ({app.modern}); it is checked on "
+           f"{len(app.requests)} browser requests against the legacy server, and the frontend "
+           f"({len(app.assets())} files) is carried into the workspace under {app.static}/ unchanged."
+           if app is not None else "")
     )
     return Plan(tasks, workers, verifiers, "module", max_workers, module_map, rationale, code.language)
 

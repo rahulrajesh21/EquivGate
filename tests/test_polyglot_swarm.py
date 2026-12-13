@@ -199,8 +199,14 @@ def test_notion_node_verifier_catches_constant_row_and_entry_bugs_and_passes_cle
     ref = mv.prepare()
     assert ref["language"] == "javascript" and ref["cases"] == 40
     assert ref["probes"] > 200 and ref["stateful_probes"] > 100 and ref["entry_cases"] == 40
+    assert ref["web_requests"] == 25 and ref["web_engine_calls"] >= 10
 
-    # All 6 tasks pass cleanly on NOTION_PORT.
+    # 7 tasks: one per engine file, plus the web server that serves the frontend.
+    app_task = plan.tasks[-1]
+    assert app_task.owned_files == ("modern_notion_app.py",) and app_task.legacy_files == ("server.js",)
+    assert app_task.contract["app"]["assets"] == ["web/app.js", "web/index.html", "web/styles.css"]
+
+    # All 7 tasks pass cleanly on NOTION_PORT.
     for task in plan.tasks:
         path = task.owned_files[0]
         verdict = mv.verify(task, {path: NOTION_PORT[path]}, 1)
@@ -233,7 +239,25 @@ def test_notion_node_verifier_catches_constant_row_and_entry_bugs_and_passes_cle
     assert not v_entry.ok and v_entry.critique is not None
     assert v_entry.critique.check == "replay" and "round_half_even_kb" in v_entry.critique.observed_divergence
 
-    # 4. Training never lands on .xx5 KB, so HALF_UP passes deterministic training checks (holdout catches it).
+    # 4. The web server: a missing charset, a dropped option and an unsaved block are each caught.
+    app_src = NOTION_PORT["modern_notion_app.py"]
+    for old, new, expect in [
+        ('".css": "text/css; charset=utf-8"', '".css": "text/css"', "text/css"),
+        ("trash_retention_days=retention_days)", "trash_retention_days=15)", "keyword arguments"),
+        ('str(b.get("content") or "")', '""', ".snapshot.blocks"),
+    ]:
+        v_app = mv.verify(app_task, {"modern_notion_app.py": app_src.replace(old, new, 1)}, 1)
+        assert not v_app.ok and v_app.critique is not None and v_app.critique.function == "handle_request"
+        assert expect in v_app.critique.observed_divergence, v_app.critique
+
+    # 5. The entry point must honour the options the web server passes (retention picked in the browser).
+    ignores_option = NOTION_PORT["modern_notion_engine.py"].replace(
+        "evaluate_restore(page, retention_days)", "evaluate_restore(page, TRASH_RETENTION_DAYS)", 1)
+    v_opt = mv.verify(entry_task, {"modern_notion_engine.py": ignores_option}, 1)
+    assert not v_opt.ok and v_opt.critique is not None
+    assert v_opt.critique.evidence.get("keyword_arguments") == {"trash_retention_days": 30}
+
+    # 6. Training never lands on .xx5 KB, so HALF_UP passes deterministic training checks (holdout catches it).
     math_task = next(t for t in plan.tasks if t.owned_files == ("modern_notion/storage_math.py",))
     half_up_math = NOTION_PORT["modern_notion/storage_math.py"].replace(
         "if rem > 5 or (rem == 5 and hundredths % 2 != 0):", "if rem >= 5:", 1
@@ -256,11 +280,16 @@ def test_notion_node_swarm_certifies_and_releases_through_loop1_and_loop2(monkey
             NOTION_PORT, {"modern_notion_engine.py": ("TRASH_RETENTION_DAYS = 15", "TRASH_RETENTION_DAYS = 30")})),
     })
 
-    # Loop 1: critique on FREE_BLOCK_LIMIT is fixed on attempt 2, all 6 modules merge -> AWAITING_APPROVAL.
+    # Loop 1: critique on FREE_BLOCK_LIMIT is fixed on attempt 2, all 7 modules merge with the frontend
+    # -> AWAITING_APPROVAL.
     assert worker.run_once()
     assert RunStore().get(run_id)["state"] == rs.AWAITING_APPROVAL, RunStore().get(run_id)["error"]
     first = CandidateRegistry().latest(run_id)
-    assert first["source"] == "swarm" and first["file_count"] == 6
+    assert first["source"] == "swarm" and first["file_count"] == 10
+    workspace = CandidateRegistry().workspace_root / run_id
+    assert (workspace / "modern_notion_app.py").is_file()
+    assert (workspace / "web" / "index.html").read_text(encoding="utf-8") == (
+        Path("plugins/notion_workspace/legacy/web/index.html").read_text(encoding="utf-8"))
 
     board = read_board(run_id)
     ref_msg = next(m for m in board if m["kind"] == "reference")
@@ -316,3 +345,61 @@ def test_notion_holdout_catches_half_up_kb_trap_after_swarm_passes_training(monk
     assert worker.run_once()
     run = RunStore().get(run_id)
     assert run["state"] == rs.FAILED and "Holdout replay failed" in run["error"]
+
+
+def test_worker_brief_translates_java_and_reference_brain_refuses_non_python() -> None:
+    from swarm.brains import ReferencePortBrain, render_order
+
+    project = load_project("plugins/loan_origination/project.yaml")
+    plan = plan_migration(project, 4)
+    task = next(t for t in plan.tasks if not t.is_entry and t.contract["functions"])
+    rel = task.legacy_files[0]
+    order = WorkOrder(worker=task.worker, task=task, attempt=1, max_attempts=3,
+                      legacy_sources={rel: "final class Legacy {}"})
+    brief = render_order(order)
+    assert "The legacy code is java" in brief and "decimal.Decimal" in brief
+    assert "```java" in brief and "(legacy: " in brief
+    with pytest.raises(NotImplementedError, match="java"):
+        ReferencePortBrain().implement(order)
+
+
+def test_worker_resends_the_brief_after_a_model_timeout_and_never_resubmits_stale_code(monkeypatch) -> None:
+    """A timed-out model call is not in the agent's history: a bare "you have not written X" reminder made the
+    model invent an unrelated module from the file name, and later attempts resubmitted that code unchanged."""
+    from agno.models.openai import OpenAIChat
+    from agno.run.agent import RunOutput
+    from agno.run.base import RunStatus
+
+    from swarm import brains
+
+    task = plan_migration(load_project("plugins/notion_workspace/project.yaml")).tasks[-2]
+    owned = task.owned_files[0]
+    brain = brains.LLMWorkerBrain(task.worker, "t", model_factory=lambda: OpenAIChat(id="m", api_key="k"))
+    sent: list[str] = []
+
+    def run(message, session_id=None, outcomes=None):
+        sent.append(message)
+        ok, write = outcomes.pop(0)
+        if write:
+            brain._staged[owned] = "def execute_modern_notion_action(event, db_path, trash_retention_days=15):\n    pass\n"
+        return RunOutput(status=RunStatus.completed if ok else RunStatus.error,
+                         content="done" if ok else "Request timed out.")
+
+    order = WorkOrder(task.worker, task, {"entrypoint.js": "function executeNotionAction() {}"}, 1, 3)
+    plan = [(False, False), (True, True)]
+    monkeypatch.setattr(brain.agent, "run", lambda m, session_id=None: run(m, session_id, plan))
+    assert brain.implement(order) == {owned: brain._staged[owned]}
+    assert "Request timed out" in sent[1] and "executeNotionAction" in sent[1]  # the whole task again
+
+    stale = WorkOrder(task.worker, task, order.legacy_sources, 2, 3, {owned: "OLD = 1\n"})
+    plan[:] = [(False, False), (False, False)]
+    with pytest.raises(brains.WorkerModelError, match="failed twice"):
+        brain.implement(stale)
+    plan[:] = [(True, False), (True, False)]
+    with pytest.raises(brains.WorkerModelError, match="did not call write_module"):
+        brain.implement(stale)
+
+    monkeypatch.setenv("EQUIVGATE_SWARM_MODEL_TIMEOUT", "900")
+    assert brains.worker_timeout() == 900.0
+    monkeypatch.delenv("EQUIVGATE_SWARM_MODEL_TIMEOUT")
+    assert brains.worker_timeout() == brains.DEFAULT_WORKER_TIMEOUT

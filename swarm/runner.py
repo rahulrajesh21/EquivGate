@@ -27,7 +27,7 @@ from control.verification import CLONES_ROOT, replay_latest_candidate
 from engine.audit_store import AuditStore
 from engine.inputs import baseline_path, load_cases, pinned_inputs
 from engine.project import load_project
-from swarm import protocol as p
+from swarm import protocol as p, webapp
 from swarm.agents import Coordinator, Verifier, Worker
 from swarm.board import Board, read_board
 from swarm.brains import LLMWorkerBrain, ReferencePortBrain, WorkerBrain
@@ -106,8 +106,12 @@ def _review_setup(reviewer_factory: ReviewerFactory | None, review: str | None) 
 
 def _legacy_sources(project: Any) -> dict[str, str]:
     code_dir = getattr(project.legacy, "code_dir", None)
-    return ({path.relative_to(code_dir).as_posix(): path.read_text(encoding="utf-8")
-             for path in project.legacy.source_files()} if code_dir else {})
+    sources = ({path.relative_to(code_dir).as_posix(): path.read_text(encoding="utf-8")
+                for path in project.legacy.source_files()} if code_dir else {})
+    app = webapp.AppSpec.from_project(project)
+    if app is not None:
+        sources[app.legacy_key] = app.server.read_text(encoding="utf-8")
+    return sources
 
 
 def _board(run_id: str, engine: Engine, plan: Plan, max_attempts: int) -> tuple[Board, MentionRouter]:
@@ -196,6 +200,10 @@ def run_swarm(
         + (f", {reference['probes']} recorded legacy calls across {len(reference['functions_probed'])} functions"
            + (f", {reference['uncovered_lines']} legacy lines the training cases never run"
               if reference.get("uncovered_lines") is not None else "")
+           + (f" ({reference.get('stateful_probes', 0)} with database state), recorded from the "
+              f"{plan.language} system; the entry replays {reference.get('entry_cases', 0)} cases with every "
+              f"other module stubbed from the recording"
+              if plan.language != "python" else "")
            + "."
            if plan.mode == "module" else ".")
         + (f" Reviewers ({mode}): each passing module is also checked with calls a model proposes."
@@ -231,14 +239,20 @@ def _integrate(outcome: SwarmOutcome, run_id: str, store: AuditStore, progress: 
     """Merge the task branches, submit the bundle as the next candidate and replay it on the training cases."""
     plan, engine = outcome.plan, store.engine
     bundle = merge_branches(plan, outcome.done)
+    app = webapp.AppSpec.from_project(load_project())
+    assets = app.assets() if app is not None and any(app.modern in t.owned_files for t in plan.tasks) else {}
+    bundle.update(assets)  # the frontend, unchanged, next to the ported server
     progress("Swarm: integrating", p.COORDINATOR)
     info = CandidateRegistry(engine).submit(run_id, bundle, source="swarm")
     outcome.candidate = info
     board = Board(run_id, engine)
     board.register(p.COORDINATOR)
     board.post(p.COORDINATOR,
-               f"{intro} Merged {len(bundle)} module(s) from {len(plan.tasks)} task branches "
-               f"without conflicts and submitted candidate #{info['seq']} ({info['sha256'][:12]}). Running the "
+               f"{intro} Merged {len(bundle) - len(assets)} module(s) from {len(plan.tasks)} task branches "
+               f"without conflicts"
+               + (f", added the frontend ({len(assets)} files under {app.static}/, served by {app.modern})"
+                  if assets and app is not None else "")
+               + f" and submitted candidate #{info['seq']} ({info['sha256'][:12]}). Running the "
                f"training replay of the integrated candidate{' with the approved rules' if apply_rules else ''}.",
                kind="integration", payload={"candidate": info})
     progress("Post-Approval Replay" if apply_rules else "Forked Replay Verification", "Deterministic Replay Engine")

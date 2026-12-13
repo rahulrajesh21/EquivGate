@@ -416,8 +416,10 @@ def swarm_bridge(item, db_path):
     if item["kind"] == "constant":
         return {"result": tag(fn)}
     conn = None
+    kwargs = {}
     if item["kind"] == "entry":
         args = [wire(item["case"]), db_path]
+        kwargs = {k: wire(v) for k, v in (item.get("kwargs") or {}).items()}
     else:
         if _has_state(item["args"]):
             conn = _sqlite3.connect(db_path)
@@ -425,7 +427,7 @@ def swarm_bridge(item, db_path):
         args = wire(item["args"], conn)
     out = None
     try:
-        out = fn(*args)
+        out = fn(*args, **kwargs)
     except StubMiss:
         result = {"stub_miss": _CTX["misses"][-1]}
     except Exception as exc:

@@ -38,6 +38,8 @@ DRAFTS_ROOT = ROOT_DIR / "workspace" / "drafts"
 MAX_CANDIDATE_BYTES = 512 * 1024  # per file
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_FILES = 64
+# Text files of a web frontend that a candidate may carry next to its modules (served, never imported).
+ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".map", ".webmanifest"})
 MANIFEST_FORMAT = "equivgate-candidate/1"
 ACCEPTS_CANDIDATES = {CREATED, GENERATING, APPROVED, VERIFYING}
 
@@ -53,12 +55,16 @@ def run_workspace(run_id: str, root: Path | None = None) -> Path:
 
 
 def normalize_path(path: str) -> str:
-    """A bundle path: relative, forward slashes, importable parts, ending in .py."""
+    """A bundle path: relative, forward slashes; a module (.py, importable parts) or a frontend asset."""
     if not isinstance(path, str) or not path or "\\" in path or "\x00" in path:
         raise CandidateRejected(f"Invalid candidate file path {path!r}")
     pure = PurePosixPath(path)
     if pure.is_absolute() or any(part in {"", ".", ".."} for part in path.split("/")):
         raise CandidateRejected(f"Candidate file path {path!r} must be relative, without '.' or '..'")
+    if is_asset(path):
+        if len(pure.parts) < 2 or pure.parts[0].endswith(".py"):
+            raise CandidateRejected(f"Frontend file {path!r} must sit in a folder, e.g. web/{pure.name}")
+        return pure.as_posix()
     if pure.suffix != ".py":
         raise CandidateRejected(f"Candidate file {path!r} must be a .py module")
     parts = [*pure.parts[:-1], pure.stem]
@@ -68,6 +74,10 @@ def normalize_path(path: str) -> str:
         # It would shadow (or be shadowed by) the standard library module of the same name.
         raise CandidateRejected(f"Candidate file path {path!r} uses the standard library name '{parts[0]}'")
     return pure.as_posix()
+
+
+def is_asset(path: str) -> bool:
+    return PurePosixPath(path).suffix in ASSET_SUFFIXES
 
 
 def module_name(path: str) -> str:
@@ -96,6 +106,9 @@ def check_bundle(files: Mapping[str, str]) -> dict[str, str]:
         total += size
         if size > MAX_CANDIDATE_BYTES:
             raise CandidateRejected(f"Candidate file {path!r} exceeds {MAX_CANDIDATE_BYTES} bytes")
+        if is_asset(path):
+            out[path] = code
+            continue
         try:
             tree = ast.parse(code, filename=path)
         except SyntaxError as exc:
@@ -111,7 +124,7 @@ def check_bundle(files: Mapping[str, str]) -> dict[str, str]:
         raise CandidateRejected(
             f"Candidate must include its entry module {contract.filename} defining {contract.signature}"
         )
-    modules = [module_name(p) for p in out]
+    modules = [module_name(p) for p in out if not is_asset(p)]
     if len(set(modules)) != len(modules):
         raise CandidateRejected("Two candidate files map to the same module name")
     return dict(sorted(out.items()))

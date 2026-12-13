@@ -47,6 +47,7 @@ from engine.replay import strip_tags
 from engine.sandbox_runner import run_candidate_sandbox
 from swarm import polyglot as pg
 from swarm import protocol as p
+from swarm import webapp
 from swarm.planner import Plan, _dotted
 from swarm.reviewer import MAX_CALLS_PER_PROPOSAL, MAX_PROPOSALS, Proposal, ReviewerBrain, ReviewRequest, parse_value
 
@@ -294,6 +295,8 @@ class ModuleVerifier:
         self.uncovered: dict[str, list[int]] = {}  # legacy file -> lines the training cases never ran
         self.bridge: pg.BridgeRecording | None = None  # a non-Python legacy system's recorded boundary
         self.codebase: pg.LegacyCodebase | None = None
+        self.app_spec: webapp.AppSpec | None = None  # the legacy web server, when the plan ports it
+        self.app: webapp.AppRecording | None = None
         self._lock = threading.Lock()
 
     @property
@@ -336,8 +339,11 @@ class ModuleVerifier:
                 "cases": len(self.cases), "language": self.plan.language,
                 "probes": sum(len(v) for v in self.bridge.probes.values()),
                 "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.bridge.probes),
-                "stateful_probes": self.bridge.stateful, "entry_cases": len(self.bridge.entries),
+                "stateful_probes": self.bridge.stateful,
+                "entry_cases": sum(1 for e in self.bridge.entries if e.get("case_index") is not None),
                 "uncovered_lines": None, "params": self.params,
+                **({"web_requests": len(self.app.expected),
+                    "web_engine_calls": sum(len(v) for v in self.app.engine_calls.values())} if self.app else {}),
             }
         return {
             "cases": len(self.cases),
@@ -359,6 +365,15 @@ class ModuleVerifier:
         self.bridge = pg.BridgeRecording.build(raw, self.codebase, module_of, self.cases,
                                                module_name(contract.filename), contract.entrypoint)
         shutil.rmtree(self.work_root / "legacy_recording", ignore_errors=True)
+        spec = webapp.AppSpec.from_project(self.project)
+        if spec is not None and any(spec.modern in t.owned_files for t in self.plan.tasks):
+            # The legacy server as a browser uses it (it runs the legacy system with its own options).
+            self.app_spec = spec
+            self.legacy_sources[spec.legacy_key] = spec.server.read_text(encoding="utf-8")
+            self.app = webapp.record(spec, self.baseline, Path(legacy.code_dir), self.work_root / "legacy_app",
+                                     self.codebase, module_of, module_name(contract.filename), contract.entrypoint)
+            self.bridge.entries.extend(self.app.entries)
+            shutil.rmtree(self.work_root / "legacy_app", ignore_errors=True)
 
     def _trace_uncovered(self) -> None:
         """Run the legacy system again under a line tracer (one tracer per thread, so not with the recorder)."""
@@ -462,6 +477,8 @@ class ModuleVerifier:
         return None
 
     def probe_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        if task.contract.get("app"):
+            return None, {"probes": 0}
         if self.bridge is not None:
             return self.bridge_probe_check(task, files, attempt)
         if task.kind != "module" or task.is_entry:
@@ -506,6 +523,8 @@ class ModuleVerifier:
         return critique, stats
 
     def replay_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        if task.contract.get("app"):
+            return self.app_check(task, files, attempt)
         if self.bridge is not None:
             if task.is_entry:
                 return self.bridge_entry_check(task, files, attempt)
@@ -688,17 +707,23 @@ class ModuleVerifier:
             problem = _bridge_problem(item, got, fields)
             if problem:
                 failures.append((item, got, problem))
-        stats = {"cases": len(entries), "matched": len(entries) - len(failures), "db_row_diffs": 0, "stubbed": True}
+        stats = {"cases": len(entries), "matched": len(entries) - len(failures), "db_row_diffs": 0, "stubbed": True,
+                 "web_calls": sum(1 for e in entries if e.get("case_index") is None)}
         if not failures:
             return None, stats
         item, got, problem = failures[0]
-        case = self.cases[item["case_index"]]
+        web = item.get("case_index") is None
+        case = pg.wire(item["case"]) if web else self.cases[item["case_index"]]
         id_field = self.project.case_id_field
         entrypoint = task.contract["entrypoint"]
         legacy_out = _pick(pg.wire(item["legacy"].get("result")), fields)
-        legacy_text = f"For {id_field}={case.get(id_field)} {self.reference_name} returns {legacy_out}."
+        kwargs = {k: pg.wire(v) for k, v in (item.get("kwargs") or {}).items()}
+        legacy_text = (f"For {id_field}={case.get(id_field)} called by the legacy web server with {kwargs}, the legacy "
+                       f"system returns {legacy_out}." if web
+                       else f"For {id_field}={case.get(id_field)} {self.reference_name} returns {legacy_out}.")
         evidence: dict[str, Any] = {
             "case": case, "matched": stats["matched"], "total": len(entries),
+            **({"keyword_arguments": kwargs} if web else {}),
             "legacy_calls_into_other_modules": [_render_child(c) for c in item["children"]][:25],
         }
         if problem == "stub_miss":
@@ -718,6 +743,119 @@ class ModuleVerifier:
             observed = f"{entrypoint} {_bridge_describe(got)}."
             fix = f"Fix {entrypoint} so it runs this case like the legacy entry point."
         return p.Critique(task.id, attempt, entrypoint, legacy_text, observed, fix, "replay", evidence), stats
+
+    # -- the legacy web server -------------------------------------------------------------------------
+
+    def app_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        """The browser's requests through the modern server, the engine answering as the legacy one did."""
+        if self.app is None or self.app_spec is None:
+            return None, {"requests": 0}
+        spec, rec = self.app_spec, self.app
+        contract = self.project.candidate
+        root = self._new_dir(task, attempt, "app")
+        try:
+            for path, code in files.items():
+                self._write(root, path, code)
+            engine = module_name(contract.filename)
+            params = ", ".join(task.contract["app"]["engine_signature"].split("(", 1)[1].rstrip(")").split(", ")[:2])
+            self._write(root, contract.filename, (
+                f'"""Verification stub for {engine}: answers as the legacy engine did for this request."""\n'
+                f"from {webapp.APP_MODULE} import engine_call as _engine_call\n\n\n"
+                f"def {contract.entrypoint}({params}, **kwargs):\n"
+                f"    return _engine_call({params}, kwargs)\n"))
+            self._write(root, f"{webapp.APP_MODULE}.py", webapp.APP_HARNESS)
+            self._write(root, "swarm_app_assets.py", webapp.assets_module(spec))
+            state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
+            out = run_candidate_sandbox([rec.item(spec, module_name(task.owned_files[0]))], state.location, root,
+                                        "swarm_app", SANDBOX_TIMEOUT, entry_module=webapp.APP_MODULE)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            (root.parent / f"{root.name}.db").unlink(missing_ok=True)
+        total = len(rec.expected)
+        if not out.get("ok"):
+            return self._crash_critique(task, attempt, "replay", str(out.get("error"))), {"requests": total}
+        result = out["results"][0]
+        if "import_error" in result:
+            return self._crash_critique(task, attempt, "replay",
+                                        result.get("traceback") or result["import_error"]), {"requests": total}
+        got_all = result.get("requests") or []
+        matched = 0
+        for i, want in enumerate(rec.expected):
+            got = got_all[i] if i < len(got_all) else None
+            problem = self._app_problem(want, got, rec.engine_calls.get(i, []))
+            if problem is None:
+                matched += 1
+                continue
+            stats = {"requests": total, "matched": matched}
+            return self._app_critique(task, attempt, i, want, got, problem), stats
+        return None, {"requests": total, "matched": matched,
+                      "engine_calls": sum(len(v) for v in rec.engine_calls.values()),
+                      "assets": len(spec.assets())}
+
+    @staticmethod
+    def _app_problem(want: dict[str, Any], got: dict[str, Any] | None, calls: list[dict[str, Any]]) -> str | None:
+        if got is None:
+            return "not_reached"
+        if "stub_miss" in got:
+            return "engine_call"
+        if "raised" in got:
+            return "raised"
+        if got.get("engine_calls_missing"):
+            return "engine_missing"
+        for key in ("status", "content_type", "body"):
+            if pg.canon(want["view"].get(key)) != pg.canon(got["view"].get(key)):
+                return key
+        if pg.first_row_diff(want["rows"] or {}, got["rows"] or {}):
+            return "rows"
+        return None
+
+    def _app_critique(self, task: p.Task, attempt: int, i: int, want: dict[str, Any], got: dict[str, Any] | None,
+                      problem: str) -> p.Critique:
+        sent = want["sent"]
+        request = f"{sent['method']} {sent['path']}" + (f" with body {sent['body'][:300]}" if sent.get("body") else "")
+        modern = task.owned_files[0]
+        wv = want["view"]
+        legacy = (f"For request #{i} ({request}) the legacy server answers {wv['status']} "
+                  f"{wv['content_type'] or '(no Content-Type)'}.")
+        evidence: dict[str, Any] = {"request_index": i, "request": sent, "legacy_response": _trim(wv),
+                                    "legacy_source": self.legacy_sources.get(task.legacy_files[0], "")[:8000]}
+        fix = f"Make handle_request in {modern} answer this request exactly like the legacy server (evidence.legacy_source)."
+        if problem == "not_reached":
+            observed = "handle_request stopped before this request."
+        elif problem == "engine_call":
+            miss = got["stub_miss"]
+            observed = (f"handle_request called the engine with {pg.show(miss['got']['event'])} and keyword arguments "
+                        f"{pg.show(miss['got']['kwargs'])}"
+                        + (f"; the legacy server called it with {pg.show(miss['expected']['event'])} and options "
+                           f"{pg.show(miss['expected']['kwargs'])}." if miss.get("expected")
+                           else "; the legacy server made no (further) engine call for this request."))
+            fix = ("Build the engine event exactly like the legacy server: the same keys (a missing body field is None), "
+                   "the same values and types, and pass the options as keyword arguments.")
+            evidence["engine_call"] = miss
+        elif problem == "engine_missing":
+            observed = f"handle_request did not call the engine; the legacy server called {got['engine_calls_missing']} time(s) more."
+            fix = "Call the engine for this request where the legacy server does."
+        elif problem == "raised":
+            observed = f"handle_request raised {got['raised']}."
+            fix = f"Fix the error in {modern}; the traceback is in evidence.error."
+            evidence["error"] = got.get("traceback", "")
+        elif problem == "rows":
+            table, missing, extra = pg.first_row_diff(want["rows"] or {}, got["rows"] or {}) or ("", [], [])
+            observed = (f"After this request the {table} rows differ: the legacy server leaves {missing}, "
+                        f"yours leaves {extra}.")
+            fix = f"Write {table} exactly as the legacy server does for this request (same SQL effect, same values)."
+            evidence.update(table=table, legacy_rows=missing, modern_rows=extra)
+        else:
+            gv = got["view"]
+            evidence["modern_response"] = _trim(gv)
+            if problem == "body" and "json" in (wv.get("body") or {}) and "json" in (gv.get("body") or {}):
+                where, w, g = webapp.first_json_diff(wv["body"]["json"], gv["body"]["json"]) or ("", None, None)
+                observed = f"The JSON body differs at {where}: legacy {json.dumps(w, default=str)[:300]}, yours {json.dumps(g, default=str)[:300]}."
+            else:
+                observed = (f"Yours answers {gv['status']} {gv['content_type'] or '(no Content-Type)'}"
+                            + (f" with a different body ({_brief_body(gv.get('body'))} instead of {_brief_body(wv.get('body'))})"
+                               if problem == "body" else "") + ".")
+        return p.Critique(task.id, attempt, "handle_request", legacy, observed, fix, "replay", evidence)
 
     def _suspects(self, task: p.Task) -> str:
         """Which functions a whole-system divergence points at, given that the probes passed."""
@@ -955,3 +1093,20 @@ def _bridge_describe(outcome: dict[str, Any]) -> str:
 def _render_child(child: dict[str, Any]) -> str:
     return (f"{child['module']}.{child['function']}({', '.join(pg.show(a) for a in child['args'])}) "
             f"{_bridge_describe(child['outcome'])}  [legacy {child['legacy']}]")
+
+
+def _trim(shown: dict[str, Any]) -> dict[str, Any]:
+    text = json.dumps(shown, default=str)
+    return shown if len(text) <= 3000 else {**shown, "body": _brief_body(shown.get("body"))}
+
+
+def _brief_body(body: Any) -> str:
+    if not isinstance(body, dict):
+        return str(body)
+    if "json" in body:
+        return "JSON " + json.dumps(body["json"], default=str)[:200]
+    if "text" in body and body["text"] is not None:
+        return repr(body["text"])
+    if "length" in body:
+        return f"{body['length']} bytes (sha256 {str(body.get('sha256'))[:12]})"
+    return json.dumps(body)

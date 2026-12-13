@@ -209,9 +209,10 @@ def test_java_and_node_legacy_split_into_bridged_module_tasks(monkeypatch: pytes
 
     monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
     node_plan = plan_migration(load_project(), max_workers=4)
-    assert node_plan.mode == "module" and node_plan.language == "javascript" and len(node_plan.tasks) == 6
+    assert node_plan.mode == "module" and node_plan.language == "javascript" and len(node_plan.tasks) == 7
     assert_disjoint(node_plan.tasks)
-    assert node_plan.tasks[-1].is_entry and node_plan.tasks[-1].owned_files == ("modern_notion_engine.py",)
+    assert node_plan.tasks[-2].is_entry and node_plan.tasks[-2].owned_files == ("modern_notion_engine.py",)
+    assert node_plan.tasks[-1].owned_files == ("modern_notion_app.py",)  # the web server, serving web/
     perms = next(t for t in node_plan.tasks if t.owned_files == ("modern_notion/permissions.py",))
     assert "ROLE_RANK" in perms.contract["constants"]
     assert {"normalize_role", "effective_role", "authorize_action", "ROLE_RANK"} <= set(perms.contract["required_names"])

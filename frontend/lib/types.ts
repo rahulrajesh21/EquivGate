@@ -294,6 +294,7 @@ export interface SwarmTask {
 
 export interface SwarmPlan {
   mode: string;
+  language?: string;
   max_workers: number;
   workers: string[];
   verifiers: string[];

@@ -59,8 +59,10 @@ export function SwarmPanel({ runId, token, live }: SwarmPanelProps) {
 
   const latest = useMemo(() => snapshotAt(messages, messages.length - 1), [messages]);
   const done = latest.tasks.filter((t) => t.status === "DONE").length;
+  const language = latest.plan?.language;
+  const languageLabel = language && language !== "python" ? `${language} → Python · ` : "";
   const title = latest.plan
-    ? `${latest.plan.tasks.length} tasks · ${latest.plan.workers.length} workers · ${latest.plan.verifiers.length} verifiers`
+    ? `${languageLabel}${latest.plan.tasks.length} tasks · ${latest.plan.workers.length} workers · ${latest.plan.verifiers.length} verifiers`
     : "planning";
 
   const openInbox = (name: string) => {
