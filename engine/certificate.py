@@ -199,7 +199,7 @@ def render_markdown(body: dict[str, Any], signature: dict[str, Any] | None = Non
         lines.append(
             f"- Iter {r['iteration']} ({r['split']}): `{r['status']}` ({r['matched']}/{r['total']}, bugs={r['migration_bug_count']}, "
             f"conflicts={r['regulatory_conflict_count']}, db_diffs={r['db_row_mismatch_count']}, "
-            f"drift=${r['total_dollar_drift']}) candidate `{(r['candidate_sha256'] or '')[:12]}` "
+            f"drift={r['total_dollar_drift']}) candidate `{(r['candidate_sha256'] or '')[:12]}` "
             f"ledger entry `{r['ledger_entry_id']}`"
         )
     return "\n".join(lines) + "\n"

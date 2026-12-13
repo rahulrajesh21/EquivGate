@@ -9,6 +9,8 @@ interface ComplianceGateCardProps {
   activeRole: RoleKey;
   submitting: boolean;
   rbacError: string | null;
+  /** Approvals are only accepted while the run is AWAITING_APPROVAL. */
+  canApprove: boolean;
   onApprove: (ruleId: string) => void;
 }
 
@@ -20,6 +22,7 @@ export function ComplianceGateCard({
   activeRole,
   submitting,
   rbacError,
+  canApprove,
   onApprove,
 }: ComplianceGateCardProps) {
   if (conflicts.length === 0 && approvedRules.length === 0) {
@@ -93,7 +96,13 @@ export function ComplianceGateCard({
         </div>
       )}
 
-      {pendingIds.length > 0 && (
+      {pendingIds.length > 0 && !canApprove && (
+        <p className="mt-3 font-mono text-[11px] text-slate-400">
+          The run is not waiting for approval, so these rules cannot be approved for it.
+        </p>
+      )}
+
+      {pendingIds.length > 0 && canApprove && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <span className="font-mono text-[11px] text-slate-400">
             Active Role: <strong className="text-slate-200">{activeRole}</strong>

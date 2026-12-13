@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { API_BASE, fetchRunStatus } from "@/lib/api";
-import type { ReplayReport, ReplayRunRecord, RunStatusResponse } from "@/lib/types";
+import type { ProjectInfo, ReplayReport, ReplayRunRecord, RunStatusResponse } from "@/lib/types";
 
 interface EquivalenceMeterProps {
   runId: string | null;
@@ -10,6 +10,7 @@ interface EquivalenceMeterProps {
   runStatus: RunStatusResponse | null;
   latestReport: ReplayReport | null;
   onStatusUpdate: (status: RunStatusResponse) => void;
+  project: ProjectInfo | null;
 }
 
 export function EquivalenceMeter({
@@ -18,6 +19,7 @@ export function EquivalenceMeter({
   runStatus,
   latestReport,
   onStatusUpdate,
+  project,
 }: EquivalenceMeterProps) {
   const isRunning = runStatus?.meta?.status === "RUNNING";
 
@@ -93,7 +95,8 @@ export function EquivalenceMeter({
   }, [runId, token, isRunning, onStatusUpdate]);
 
   const matched = latestReport?.matched ?? 0;
-  const total = latestReport?.total ?? 50;
+  // No run yet: no denominator to show (the project's case count is only known per run).
+  const total = latestReport?.total ?? 0;
   const pct = total > 0 ? Math.round((matched / total) * 100) : 0;
   const bugs = latestReport?.migration_bug_count ?? 0;
   const conflicts = latestReport?.regulatory_conflict_count ?? 0;
@@ -118,6 +121,8 @@ export function EquivalenceMeter({
   const currentStage = runStatus?.meta?.current_stage ?? "Idle";
   const currentAgent = runStatus?.meta?.current_agent ?? "None";
   const stageHistory = runStatus?.meta?.stage_history ?? [];
+  const runState = runStatus?.meta?.state;
+  const runError = runState === "FAILED" || runState === "CANCELLED" ? runStatus?.meta?.error : undefined;
 
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-[#1e2638] bg-[#0b0e14] p-4">
@@ -155,6 +160,11 @@ export function EquivalenceMeter({
         </div>
         <div className="mt-1 font-mono text-xs font-semibold text-sky-300">{currentAgent}</div>
         <div className="mt-0.5 font-mono text-[11px] text-slate-300">{currentStage}</div>
+        {runError && (
+          <div className="mt-2 rounded border border-rose-500/40 bg-rose-950/40 p-2 font-mono text-[11px] text-rose-200">
+            <span className="font-semibold uppercase">Run {runState?.toLowerCase()}:</span> {runError}
+          </div>
+        )}
         {stageHistory.length > 0 && (
           <div className="mt-2 border-t border-[#1e2638] pt-2">
             <div className="font-mono text-[10px] uppercase text-slate-500">Recent Events</div>
@@ -173,7 +183,7 @@ export function EquivalenceMeter({
       <div className="rounded-md border border-[#1e2638] bg-[#050608] p-3">
         <div className="flex items-baseline justify-between">
           <span className="font-mono text-2xl font-bold text-white">
-            {matched} <span className="text-sm font-normal text-slate-500">/ {total}</span>
+            {matched} <span className="text-sm font-normal text-slate-500">/ {latestReport ? total : "–"}</span>
           </span>
           <span className="font-mono text-xs text-slate-400">{pct}% parity</span>
         </div>
@@ -202,9 +212,11 @@ export function EquivalenceMeter({
           </div>
         </div>
         <div className="rounded-md border border-[#1e2638] bg-[#050608] p-3">
-          <div className="font-mono text-[10px] uppercase text-slate-500">Dollar Drift</div>
+          <div className="font-mono text-[10px] uppercase text-slate-500">
+            Drift{project?.comparison.drift_field ? ` (${project.comparison.drift_field})` : ""}
+          </div>
           <div className={`mt-1 font-mono text-lg font-semibold ${drift !== "0.00" ? "text-amber-300" : "text-emerald-400"}`}>
-            ${drift}
+            {drift}
           </div>
         </div>
         <div className="rounded-md border border-[#1e2638] bg-[#050608] p-3">
@@ -241,7 +253,9 @@ export function EquivalenceMeter({
             {holdoutLinePct !== undefined ? <span>legacy lines {holdoutLinePct}%</span> : null}
           </div>
         ) : (
-          <p className="text-slate-500">Runs after the generator finishes.</p>
+          <p className="text-slate-500">
+            {runError ? "Not run: the run stopped before the holdout replay." : "Runs after the generator finishes."}
+          </p>
         )}
       </div>
 

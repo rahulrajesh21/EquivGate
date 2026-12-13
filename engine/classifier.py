@@ -83,7 +83,7 @@ def classify(
 
         rule = next((r for r in pending if r.applies(case)), None)
         if rule is not None:
-            hold(case_id, rule, exp, act, f"{rule.title}: applies to this {id_field} and is not yet approved")
+            hold(case_id, rule, exp, act, "The rule applies to this case and is not approved yet")
             continue
 
         if exp is None or act is None:
@@ -102,7 +102,7 @@ def classify(
 
         rule = next((r for r in pending if r.explains(case, exp, act, differing)), None)
         if rule is not None:
-            hold(case_id, rule, exp, act, f"{rule.title}: explains the difference in {sorted(differing)}")
+            hold(case_id, rule, exp, act, f"The rule's change explains the difference in {', '.join(sorted(differing))}")
             continue
 
         case_drift = spec.drift(exp, act)

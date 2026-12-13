@@ -220,6 +220,7 @@ export default function HomePage() {
             runStatus={runStatus}
             latestReport={latestReport}
             onStatusUpdate={handleStatusUpdate}
+            project={project}
           />
         </div>
 
@@ -233,6 +234,7 @@ export default function HomePage() {
             activeRole={activeRole}
             submitting={isApproving}
             rbacError={rbacError}
+            canApprove={runStatus?.meta?.state === "AWAITING_APPROVAL"}
             onApprove={handleApproveRule}
           />
         </div>
