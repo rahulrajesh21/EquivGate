@@ -1,6 +1,6 @@
 "use client";
 
-import type { DemoTokensResponse, ProjectInfo, RoleKey, RunGenerator, RuntimeMode } from "@/lib/types";
+import type { DemoTokensResponse, ProjectInfo, RoleKey, RunGenerator, RunSummary, RuntimeMode } from "@/lib/types";
 import { Avatar, Button, Segmented, StatusIcon, cx, type StatusKind } from "./ui";
 
 /** Run states of the server's state machine, as status icons. */
@@ -33,10 +33,88 @@ interface SidebarProps {
   project: ProjectInfo | null;
   approvedRules: string[];
   hasSwarm: boolean;
+  runs: RunSummary[] | null;
+  runsError: string | null;
+  currentRunId: string | null;
   onResetDemo: () => void;
 }
 
-export function Sidebar({ tokens, activeRole, onRoleChange, project, approvedRules, hasSwarm, onResetDemo }: SidebarProps) {
+/** "3m ago", "5h ago", "2d ago", or the date for older runs. */
+function ago(iso: string): string {
+  const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (!Number.isFinite(seconds)) return "";
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 7 * 86400) return `${Math.floor(seconds / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function PastRuns({ runs, error, currentRunId }: {
+  runs: RunSummary[] | null;
+  error: string | null;
+  currentRunId: string | null;
+}) {
+  return (
+    <div className="mt-2 space-y-0.5">
+      <div className="px-2 pt-1 text-[11px] text-fg-4">Runs</div>
+      {error && runs === null ? (
+        <p className="px-2 py-1 text-[11.5px] text-fg-3">{error}</p>
+      ) : runs === null ? (
+        <p className="px-2 py-1 text-[11.5px] text-fg-4">Loading…</p>
+      ) : runs.length === 0 ? (
+        <p className="px-2 py-1 text-[11.5px] text-fg-4">No runs yet. Start one with New proof run.</p>
+      ) : (
+        runs.map((run) => {
+          const state = runStateOf(run.state);
+          const current = run.run_id === currentRunId;
+          const workers = run.generator === "swarm" && run.max_workers ? ` · ${run.max_workers} workers` : "";
+          return (
+            // A full page load: the console opens ?run=<id> on load, with that run's board and status.
+            <a
+              key={run.run_id}
+              href={`/?run=${encodeURIComponent(run.run_id)}`}
+              aria-current={current ? "page" : undefined}
+              title={`${run.run_id} · ${state.label}${run.error ? ` · ${run.error}` : ""}\nStarted ${new Date(run.created_at).toLocaleString()}`}
+              className={cx(
+                "flex items-start gap-2 rounded-md px-2 py-1 transition-colors",
+                current ? "bg-surface-3" : "hover:bg-hover"
+              )}
+            >
+              <span className="pt-0.5">
+                <StatusIcon kind={state.kind} size={12} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-baseline justify-between gap-2">
+                  <span className={cx("truncate font-mono text-[11.5px]", current ? "text-fg" : "text-fg-2")}>
+                    {run.run_id}
+                  </span>
+                  <span className="shrink-0 text-[10.5px] text-fg-4">{ago(run.created_at)}</span>
+                </span>
+                <span className="block truncate text-[11.5px] text-fg-3">
+                  {state.label} · {run.generator === "swarm" ? "Swarm" : "Single agent"}{workers}
+                </span>
+              </span>
+            </a>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
+export function Sidebar({
+  tokens,
+  activeRole,
+  onRoleChange,
+  project,
+  approvedRules,
+  hasSwarm,
+  runs,
+  runsError,
+  currentRunId,
+  onResetDemo,
+}: SidebarProps) {
   const scopes = tokens ? tokens[activeRole].scopes : [];
   const nav = [
     ...(hasSwarm ? [{ href: "#swarm", label: "Swarm", icon: <IconSwarm /> }] : []),
@@ -120,6 +198,7 @@ export function Sidebar({ tokens, activeRole, onRoleChange, project, approvedRul
             })}
           </div>
         )}
+        {tokens && <PastRuns runs={runs} error={runsError} currentRunId={currentRunId} />}
       </div>
 
       {/* Footer */}

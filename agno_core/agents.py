@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
@@ -32,16 +35,109 @@ def get_runtime_db() -> SqliteDb:
     return SqliteDb(db_file=str(AGNO_RUNTIME_DB))
 
 
+_ENDPOINT_SUFFIXES = ("/chat/completions", "/completions", "/responses")
+
+
+def model_base_url(url: str) -> str:
+    """The API base the OpenAI client expects (e.g. .../v1).
+
+    The client appends /chat/completions itself, so a full endpoint URL pasted
+    into the base-URL setting would otherwise be requested twice over and 404.
+    """
+    base = url.strip().rstrip("/")
+    for suffix in _ENDPOINT_SUFFIXES:
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
 def get_tokenharbor_model() -> OpenAIChat:
     """Configure OpenAIChat against TokenHarbour's OpenAI-compatible endpoint."""
-    base_url = (
+    base_url = model_base_url(
         os.getenv("TOKENHARBOR_BASE_URL")
         or os.getenv("OPENAI_BASE_URL")
         or "https://tokenharbor.ai/v1"
     )
-    api_key = os.getenv("TOKENHARBOR_API_KEY") or os.getenv("OPENAI_API_KEY") or "thk_placeholder"
+    api_key = (
+        os.getenv("TOKENHARBOR_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+        or os.getenv("NVIDIA_API_KEY")
+        or "thk_placeholder"
+    )
     model_id = os.getenv("MODEL_ID") or "gpt-5.4-mini"
-    return OpenAIChat(id=model_id, api_key=api_key, base_url=base_url, timeout=90.0, max_retries=1)
+    return OpenAIChat(
+        id=model_id,
+        api_key=api_key,
+        base_url=base_url,
+        timeout=90.0,
+        max_retries=1,
+        # Rate limits (429) and server errors are retried with a doubling wait: 5, 10, 20, 40 s by default.
+        retries=_env_int("EQUIVGATE_MODEL_RETRIES", 4, minimum=0),
+        delay_between_retries=_env_int("EQUIVGATE_MODEL_RETRY_DELAY", 5, minimum=1),
+        exponential_backoff=True,
+        **sampling_settings(),
+    )
+
+
+def sampling_settings() -> dict:
+    """Optional generation settings from the environment; anything unset keeps the provider's default.
+
+    EQUIVGATE_MODEL_TEMPERATURE, EQUIVGATE_MODEL_TOP_P, EQUIVGATE_MODEL_MAX_TOKENS, EQUIVGATE_MODEL_SEED,
+    and EQUIVGATE_MODEL_THINKING=on|off for models that take chat_template_kwargs.enable_thinking.
+    """
+    settings: dict = {}
+    for name, key, cast in (
+        ("EQUIVGATE_MODEL_TEMPERATURE", "temperature", float),
+        ("EQUIVGATE_MODEL_TOP_P", "top_p", float),
+        ("EQUIVGATE_MODEL_MAX_TOKENS", "max_tokens", int),
+        ("EQUIVGATE_MODEL_SEED", "seed", int),
+    ):
+        raw = os.getenv(name)
+        if raw:
+            try:
+                settings[key] = cast(raw)
+            except ValueError as exc:
+                raise ValueError(f"{name} must be a {cast.__name__}, not {raw!r}") from exc
+    thinking = (os.getenv("EQUIVGATE_MODEL_THINKING") or "").strip().lower()
+    if thinking:
+        if thinking not in {"on", "off", "true", "false", "1", "0"}:
+            raise ValueError(f"EQUIVGATE_MODEL_THINKING must be on or off, not {thinking!r}")
+        settings["extra_body"] = {"chat_template_kwargs": {"enable_thinking": thinking in {"on", "true", "1"}}}
+    return settings
+
+
+def _env_int(name: str, default: int, minimum: int) -> int:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a whole number, not {raw!r}") from exc
+
+
+_SLOTS_LOCK = threading.Lock()
+_SLOTS: tuple[int, threading.BoundedSemaphore] | None = None
+
+
+@contextmanager
+def model_slot() -> Iterator[None]:
+    """Hold one of EQUIVGATE_MODEL_CONCURRENCY model-call slots shared by every agent in this process.
+
+    Unset or 0 means no limit. Set it for providers with tight rate limits, so parallel
+    agents queue here instead of all being turned away with 429.
+    """
+    global _SLOTS
+    limit = _env_int("EQUIVGATE_MODEL_CONCURRENCY", 0, minimum=0)
+    if limit == 0:
+        yield
+        return
+    with _SLOTS_LOCK:
+        if _SLOTS is None or _SLOTS[0] != limit:
+            _SLOTS = (limit, threading.BoundedSemaphore(limit))
+        gate = _SLOTS[1]
+    with gate:
+        yield
 
 
 def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:

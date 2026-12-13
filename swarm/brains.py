@@ -300,6 +300,9 @@ class LLMWorkerBrain:
         return {**{k: v for k, v in order.previous.items() if k in self._owned}, **self._staged}
 
     def _run(self, message: str) -> str | None:
-        response = self.agent.run(message, session_id=self.session_id)
+        from agno_core.agents import model_slot
+
+        with model_slot():
+            response = self.agent.run(message, session_id=self.session_id)
         self.last_usage = add_usage(self.last_usage, run_usage(response))
         return _run_failed(response)

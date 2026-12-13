@@ -244,6 +244,19 @@ export interface ModernCodeResponse {
 
 export type RunGenerator = "agent" | "swarm";
 
+/** One earlier run, as GET /api/runs lists it (newest first). */
+export interface RunSummary {
+  run_id: string;
+  created_at: string;
+  updated_at: string;
+  state: string;
+  status: string;
+  mode: RuntimeMode;
+  generator: RunGenerator;
+  max_workers: number | null;
+  error: string | null;
+}
+
 /** One post on the migration swarm's activity board (GET /api/swarm/{run_id}/board). */
 export interface SwarmMessage {
   id: number;

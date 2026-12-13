@@ -13,7 +13,7 @@ load_dotenv(override=True)
 
 from agno.os import AgentOS
 from agno.run import RunContext
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -199,6 +199,15 @@ def cancel_run(
         except (rs.IllegalTransition, rs.ConcurrentUpdate) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "run_id": run_id, "jobs": cancelled_jobs, "meta": runs.meta(run_id)}
+
+
+@custom_api.get("/api/runs")
+def list_runs(
+    limit: int = Query(30, ge=1, le=200),
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    """Earlier runs, newest first, so the console can reopen one."""
+    return {"runs": rs.RunStore().recent(limit)}
 
 
 @custom_api.get("/api/runs/{run_id}/status")

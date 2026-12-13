@@ -5,6 +5,7 @@ import type {
   ProjectInfo,
   RunGenerator,
   RunStatusResponse,
+  RunSummary,
   RuntimeMode,
   SwarmBoardResponse,
   WorkspaceAppInfo,
@@ -92,6 +93,11 @@ export async function resetDemo(token: string): Promise<{ ok: boolean; message: 
   return requestJson("/api/runs/reset", token, {
     method: "POST",
   });
+}
+
+export async function fetchRuns(token: string, limit = 30): Promise<RunSummary[]> {
+  const data = await requestJson<{ runs: RunSummary[] }>(`/api/runs?limit=${limit}`, token);
+  return data.runs;
 }
 
 export async function fetchRunStatus(runId: string, token: string): Promise<RunStatusResponse> {

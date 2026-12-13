@@ -145,6 +145,32 @@ class RunStore:
                 row = own.execute(stmt).first()
         return dict(row._mapping) if row else None
 
+    def recent(self, limit: int = 30) -> list[dict[str, Any]]:
+        """The newest runs first, each with the generator and worker count it was started with."""
+        r, j = db.runs, db.jobs
+        with self.engine.connect() as conn:
+            rows = [dict(row._mapping) for row in conn.execute(
+                select(r.c.run_id, r.c.created_at, r.c.updated_at, r.c.state, r.c.mode, r.c.error)
+                .order_by(r.c.created_at.desc()).limit(limit)
+            )]
+            first_jobs: dict[str, str] = {}
+            if rows:
+                for job in conn.execute(
+                    select(j.c.run_id, j.c.payload_json)
+                    .where(j.c.run_id.in_([row["run_id"] for row in rows]))
+                    .order_by(j.c.id)
+                ):
+                    first_jobs.setdefault(job.run_id, job.payload_json)
+        for row in rows:
+            try:
+                payload = json.loads(first_jobs.get(row["run_id"]) or "{}")
+            except ValueError:
+                payload = {}
+            row["status"] = LEGACY_STATUS.get(row["state"], row["state"])
+            row["generator"] = payload.get("generator") or "agent"
+            row["max_workers"] = payload.get("max_workers")
+        return rows
+
     def transitions(self, run_id: str) -> list[dict[str, Any]]:
         t = db.run_transitions
         with self.engine.connect() as conn:

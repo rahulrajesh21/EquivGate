@@ -16,6 +16,7 @@ import {
   fetchDemoTokens,
   fetchModernCode,
   fetchRunStatus,
+  fetchRuns,
   resetDemo,
   startRun,
   submitRuleApproval,
@@ -31,6 +32,7 @@ import type {
   RoleKey,
   RunGenerator,
   RunStatusResponse,
+  RunSummary,
   RuntimeMode,
 } from "@/lib/types";
 
@@ -51,6 +53,8 @@ export default function HomePage() {
   const [certificate, setCertificate] = useState<CutoverCertificateResponse | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [project, setProject] = useState<ProjectInfo | null>(null);
+  const [pastRuns, setPastRuns] = useState<RunSummary[] | null>(null);
+  const [pastRunsError, setPastRunsError] = useState<string | null>(null);
 
   const activeToken = tokens ? tokens[activeRole].token : null;
 
@@ -213,6 +217,29 @@ export default function HomePage() {
     latestReport.matched === latestReport.total;
 
   const runState = runStatus?.meta?.state;
+
+  // Earlier runs for the sidebar; reloaded when a run starts or changes state, so its badge stays current.
+  useEffect(() => {
+    if (!activeToken) return;
+    let stopped = false;
+    fetchRuns(activeToken)
+      .then((runs) => {
+        if (stopped) return;
+        setPastRuns(runs);
+        setPastRunsError(null);
+      })
+      .catch((err) => {
+        if (stopped) return;
+        setPastRunsError(
+          err instanceof ApiError && err.status === 404
+            ? "This backend has no run list yet. Restart it to load the update."
+            : "Could not load earlier runs."
+        );
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [activeToken, runId, runState]);
   const showSwarm = Boolean(runId) && runGenerator === "swarm";
 
   return (
@@ -227,6 +254,9 @@ export default function HomePage() {
         project={project}
         approvedRules={approvedRules}
         hasSwarm={showSwarm}
+        runs={pastRuns}
+        runsError={pastRunsError}
+        currentRunId={runId}
         onResetDemo={handleResetDemo}
       />
 

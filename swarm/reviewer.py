@@ -181,7 +181,7 @@ class LLMReviewerBrain:
         from agno.agent import Agent
         from agno.db.in_memory import InMemoryDb
 
-        from agno_core.agents import get_tokenharbor_model
+        from swarm.brains import _worker_model  # same provider and timeout as the workers
 
         self._functions: dict[str, str] = {}
         self._proposals: list[Proposal] = []
@@ -225,7 +225,7 @@ class LLMReviewerBrain:
             id=f"swarm-{verifier.lower()}-reviewer",
             name=f"{verifier} reviewer",
             role="Finds behaviour differences between legacy modules and their ports, as concrete tests",
-            model=(model_factory or get_tokenharbor_model)(),
+            model=(model_factory or _worker_model)(),
             db=InMemoryDb(),
             tools=[propose_test, report_concern],
             instructions=REVIEWER_INSTRUCTIONS,
@@ -238,5 +238,9 @@ class LLMReviewerBrain:
     def review(self, request: ReviewRequest) -> list[Proposal]:
         self._functions = dict(request.functions)
         self._proposals = []
-        self.last_usage = run_usage(self.agent.run(render_review(request), session_id=self.session_id))
+        from agno_core.agents import model_slot
+
+        with model_slot():
+            response = self.agent.run(render_review(request), session_id=self.session_id)
+        self.last_usage = run_usage(response)
         return list(self._proposals)

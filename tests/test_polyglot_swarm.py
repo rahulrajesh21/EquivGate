@@ -456,3 +456,29 @@ def test_browser_smoke_runs_the_frontend_on_the_migrated_server_and_catches_a_br
     assert broken["status"] == "failed" and "Untitled" in broken["reason"], broken
     assert any(r.startswith("500 /api/pages/create") for r in broken["modern"]["failed_requests"])
     assert "FAILED" in smoke.describe(broken)
+
+
+def test_runs_list_shows_earlier_runs_newest_first_with_their_generator() -> None:
+    from control import db as dbmod
+    from engine.ledger import transaction
+
+    reset_demo_state()
+    store = RunStore()
+    with transaction(store.engine) as conn:
+        for run_id, created, generator in (("run-aaaa0001", "2026-01-01T00:00:00+00:00", "agent"),
+                                           ("run-aaaa0002", "2026-01-02T00:00:00+00:00", "swarm")):
+            conn.execute(dbmod.runs.insert().values(
+                run_id=run_id, created_at=created, updated_at=created, submitter_sub="demo-engineer",
+                submitter_role="engineer", mode="SHADOW", state="CERTIFIED", version=0, stage_history="[]"))
+            conn.execute(dbmod.jobs.insert().values(
+                run_id=run_id, kind="LOOP1", status="succeeded", attempts=1,
+                payload_json=json.dumps({"generator": generator, "max_workers": 4}),
+                created_at=created, updated_at=created))
+    client = TestClient(app)
+    resp = client.get("/api/runs", headers=ENGINEER)
+    assert resp.status_code == 200
+    runs = resp.json()["runs"]
+    assert [r["run_id"] for r in runs] == ["run-aaaa0002", "run-aaaa0001"]
+    assert runs[0]["generator"] == "swarm" and runs[0]["max_workers"] == 4 and runs[0]["state"] == "CERTIFIED"
+    assert runs[1]["generator"] == "agent"
+    assert client.get("/api/runs").status_code in (401, 403)

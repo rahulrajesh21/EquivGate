@@ -12,7 +12,7 @@ const SMOKE_STYLE: Record<SmokeReport["status"], { label: string; dot: string }>
   skipped: { label: "Browser smoke check skipped", dot: "bg-fg-4" },
 };
 
-function errorText(err: unknown): string {
+export function errorText(err: unknown): string {
   if (err instanceof ApiError) {
     try {
       return String(JSON.parse(err.body).detail ?? err.body);
@@ -23,9 +23,14 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function Frame({ label, server, tone }: { label: string; server: WorkspaceAppServer; tone: string }) {
+export function Frame({ label, server, tone, fill }: {
+  label: string;
+  server: WorkspaceAppServer;
+  tone: string;
+  fill: boolean;
+}) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col border-line first:border-r">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-line first:border-r">
       <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-3 py-1.5 text-[12px]">
         <span className="flex items-center gap-2">
           <span className={cx("h-1.5 w-1.5 rounded-full", server.alive ? tone : "bg-st-urgent")} />
@@ -37,8 +42,20 @@ function Frame({ label, server, tone }: { label: string; server: WorkspaceAppSer
           Open in a tab ↗
         </a>
       </div>
-      <iframe title={label} src={server.url} className="h-[620px] w-full bg-white" />
+      {/* Only the height changes when going full screen, so the iframe keeps its page and state. */}
+      <iframe title={label} src={server.url} className={cx("w-full bg-white", fill ? "min-h-0 flex-1" : "h-[620px]")} />
     </div>
+  );
+}
+
+/** Opens /side-by-side for this run in a new tab: both apps, filling the whole tab. */
+function NewTabLink({ runId }: { runId: string }) {
+  return (
+    <a href={`/side-by-side?run=${encodeURIComponent(runId)}`} target="_blank" rel="noreferrer"
+       title="Open both apps side by side in a new tab, filling the whole tab"
+       className="inline-flex h-6 items-center rounded-md border border-line-strong bg-surface-2 px-2 text-[12px] font-medium whitespace-nowrap text-fg transition-colors hover:bg-surface-3">
+      Open in new tab ↗
+    </a>
   );
 }
 
@@ -52,6 +69,7 @@ export function LiveAppBar({ runId, token, messages, live }: {
   const [info, setInfo] = useState<WorkspaceAppInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fullScreen, setFullScreen] = useState(false);
   const smokeMessage = [...messages].reverse().find((m) => m.kind === "smoke");
   const smoke = (smokeMessage?.payload as { smoke?: SmokeReport } | undefined)?.smoke ?? null;
   const integrated = messages.some((m) => m.kind === "integration");
@@ -76,6 +94,20 @@ export function LiveAppBar({ runId, token, messages, live }: {
   }, [integrated, live, runId, token]);
 
   const running = info?.launch?.running ?? false;
+  const launched = Boolean(info?.launch);
+  const expanded = fullScreen && launched;
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setFullScreen(false);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden"; // the page behind must not scroll under the overlay
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [expanded]);
   useEffect(() => {
     if (!info?.launch) return;
     const timer = setInterval(refresh, 5000); // notice a server that exits
@@ -117,9 +149,15 @@ export function LiveAppBar({ runId, token, messages, live }: {
           ) : !info.dev ? (
             <span className="text-fg-3">Running the app from the console is available in dev only.</span>
           ) : running ? (
-            <Button size="xs" disabled={busy} onClick={() => act(() => stopWorkspaceApp(runId, token))}>
-              Stop
-            </Button>
+            <>
+              <NewTabLink runId={runId} />
+              <Button size="xs" onClick={() => setFullScreen(true)} title="Show both apps across the whole window">
+                Full screen
+              </Button>
+              <Button size="xs" disabled={busy} onClick={() => act(() => stopWorkspaceApp(runId, token))}>
+                Stop
+              </Button>
+            </>
           ) : (
             <Button size="xs" variant="primary" disabled={busy}
                     onClick={() => act(() => startWorkspaceApp(runId, token))}
@@ -131,16 +169,41 @@ export function LiveAppBar({ runId, token, messages, live }: {
       </div>
       {error && <div className="px-4 pb-2 text-[12px] whitespace-pre-wrap text-st-urgent">{error}</div>}
       {info.launch && (
-        <>
-          <div className="flex border-t border-line">
-            <Frame label="Legacy" server={info.launch.legacy} tone="bg-fg-3" />
-            <Frame label={`Migrated · ${info.modern_module ?? "Python"}`} server={info.launch.modern} tone="bg-st-done" />
+        // One element in both modes (only its classes change), so React keeps the iframes and their state.
+        <div
+          className={cx("flex flex-col", expanded ? "fixed inset-0 z-50 bg-surface" : "border-t border-line")}
+          role={expanded ? "dialog" : undefined}
+          aria-modal={expanded ? true : undefined}
+          aria-label={expanded ? "Legacy and migrated app side by side" : undefined}
+        >
+          {expanded && (
+            <div className="flex items-center gap-3 border-b border-line px-4 py-2 text-[12.5px]">
+              <span className="font-medium text-fg">Legacy and migrated app</span>
+              <span className="font-mono text-fg-3">{runId}</span>
+              <span className="ml-auto flex items-center gap-1.5">
+                <span className="text-fg-3">Esc to exit</span>
+                <Button size="xs" onClick={() => setFullScreen(false)}>Exit full screen</Button>
+                <Button size="xs" disabled={busy} onClick={() => {
+                  setFullScreen(false);
+                  void act(() => stopWorkspaceApp(runId, token));
+                }}>
+                  Stop
+                </Button>
+              </span>
+            </div>
+          )}
+          <div className={cx("flex", expanded && "min-h-0 flex-1")}>
+            <Frame label="Legacy" server={info.launch.legacy} tone="bg-fg-3" fill={expanded} />
+            <Frame label={`Migrated · ${info.modern_module ?? "Python"}`} server={info.launch.modern}
+                   tone="bg-st-done" fill={expanded} />
           </div>
-          <p className="border-t border-line px-4 py-1.5 text-[11.5px] text-fg-3">
-            Each app has its own copy of the baseline database, so changes in one never show in the other. Stop frees
-            both ports and deletes the copies.
-          </p>
-        </>
+          {!expanded && (
+            <p className="border-t border-line px-4 py-1.5 text-[11.5px] text-fg-3">
+              Each app has its own copy of the baseline database, so changes in one never show in the other. Stop
+              frees both ports and deletes the copies.
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
