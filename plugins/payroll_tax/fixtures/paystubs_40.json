@@ -1,0 +1,402 @@
+[
+  {
+    "stub_id": "PS-101",
+    "employee_id": "E-1001",
+    "pay_date": "2026-07-03",
+    "gross_pay": "3200.00",
+    "pretax_deductions": "160.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 34
+  },
+  {
+    "stub_id": "PS-102",
+    "employee_id": "E-1002",
+    "pay_date": "2026-07-03",
+    "gross_pay": "2875.50",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 29
+  },
+  {
+    "stub_id": "PS-103",
+    "employee_id": "E-1003",
+    "pay_date": "2026-07-03",
+    "gross_pay": "9000.00",
+    "pretax_deductions": "900.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 51
+  },
+  {
+    "stub_id": "PS-104",
+    "employee_id": "E-1004",
+    "pay_date": "2026-07-03",
+    "gross_pay": "4100.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 47
+  },
+  {
+    "stub_id": "PS-105",
+    "employee_id": "E-1005",
+    "pay_date": "2026-07-03",
+    "gross_pay": "6500.00",
+    "pretax_deductions": "390.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 58
+  },
+  {
+    "stub_id": "PS-106",
+    "employee_id": "E-1006",
+    "pay_date": "2026-07-03",
+    "gross_pay": "1500.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 44
+  },
+  {
+    "stub_id": "PS-107",
+    "employee_id": "E-1007",
+    "pay_date": "2026-07-03",
+    "gross_pay": "2600.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 68
+  },
+  {
+    "stub_id": "PS-108",
+    "employee_id": "E-1008",
+    "pay_date": "2026-07-03",
+    "gross_pay": "2400.00",
+    "pretax_deductions": "96.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 65
+  },
+  {
+    "stub_id": "PS-109",
+    "employee_id": "E-1009",
+    "pay_date": "2026-07-03",
+    "gross_pay": "3100.25",
+    "pretax_deductions": "155.01",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 66
+  },
+  {
+    "stub_id": "PS-110",
+    "employee_id": "E-1010",
+    "pay_date": "2026-07-03",
+    "gross_pay": "180.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 19
+  },
+  {
+    "stub_id": "PS-201",
+    "employee_id": "E-1001",
+    "pay_date": "2026-07-17",
+    "gross_pay": "3237.17",
+    "pretax_deductions": "161.86",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 34
+  },
+  {
+    "stub_id": "PS-202",
+    "employee_id": "E-1002",
+    "pay_date": "2026-07-17",
+    "gross_pay": "2912.67",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 29
+  },
+  {
+    "stub_id": "PS-203",
+    "employee_id": "E-1003",
+    "pay_date": "2026-07-17",
+    "gross_pay": "9000.00",
+    "pretax_deductions": "900.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 51
+  },
+  {
+    "stub_id": "PS-204",
+    "employee_id": "E-1004",
+    "pay_date": "2026-07-17",
+    "gross_pay": "4137.17",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 47
+  },
+  {
+    "stub_id": "PS-205",
+    "employee_id": "E-1005",
+    "pay_date": "2026-07-17",
+    "gross_pay": "6537.17",
+    "pretax_deductions": "392.23",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 58
+  },
+  {
+    "stub_id": "PS-206",
+    "employee_id": "E-1006",
+    "pay_date": "2026-07-17",
+    "gross_pay": "1537.17",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 44
+  },
+  {
+    "stub_id": "PS-207",
+    "employee_id": "E-1007",
+    "pay_date": "2026-07-17",
+    "gross_pay": "2637.17",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 68
+  },
+  {
+    "stub_id": "PS-208",
+    "employee_id": "E-1008",
+    "pay_date": "2026-07-17",
+    "gross_pay": "2437.17",
+    "pretax_deductions": "97.49",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 65
+  },
+  {
+    "stub_id": "PS-209",
+    "employee_id": "E-1009",
+    "pay_date": "2026-07-17",
+    "gross_pay": "3137.42",
+    "pretax_deductions": "156.87",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 66
+  },
+  {
+    "stub_id": "PS-210",
+    "employee_id": "E-1010",
+    "pay_date": "2026-07-17",
+    "gross_pay": "180.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 19
+  },
+  {
+    "stub_id": "PS-301",
+    "employee_id": "E-1001",
+    "pay_date": "2026-07-31",
+    "gross_pay": "3274.34",
+    "pretax_deductions": "163.72",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 34
+  },
+  {
+    "stub_id": "PS-302",
+    "employee_id": "E-1002",
+    "pay_date": "2026-07-31",
+    "gross_pay": "0.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 29
+  },
+  {
+    "stub_id": "PS-303",
+    "employee_id": "E-1003",
+    "pay_date": "2026-07-31",
+    "gross_pay": "9000.00",
+    "pretax_deductions": "900.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 51
+  },
+  {
+    "stub_id": "PS-304",
+    "employee_id": "E-1004",
+    "pay_date": "2026-07-31",
+    "gross_pay": "4174.34",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 47
+  },
+  {
+    "stub_id": "PS-305",
+    "employee_id": "E-1005",
+    "pay_date": "2026-07-31",
+    "gross_pay": "6574.34",
+    "pretax_deductions": "394.46",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 58
+  },
+  {
+    "stub_id": "PS-306",
+    "employee_id": "E-1006",
+    "pay_date": "2026-07-31",
+    "gross_pay": "1574.34",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 44
+  },
+  {
+    "stub_id": "PS-307",
+    "employee_id": "E-1007",
+    "pay_date": "2026-07-31",
+    "gross_pay": "2674.34",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 68
+  },
+  {
+    "stub_id": "PS-308",
+    "employee_id": "E-1008",
+    "pay_date": "2026-07-31",
+    "gross_pay": "2474.34",
+    "pretax_deductions": "98.97",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 65
+  },
+  {
+    "stub_id": "PS-309",
+    "employee_id": "E-1009",
+    "pay_date": "2026-07-31",
+    "gross_pay": "3174.59",
+    "pretax_deductions": "158.73",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 66
+  },
+  {
+    "stub_id": "PS-310",
+    "employee_id": "E-1010",
+    "pay_date": "2026-07-31",
+    "gross_pay": "180.00",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 19
+  },
+  {
+    "stub_id": "PS-401",
+    "employee_id": "E-1001",
+    "pay_date": "2026-08-14",
+    "gross_pay": "3311.51",
+    "pretax_deductions": "165.58",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 34
+  },
+  {
+    "stub_id": "PS-402",
+    "employee_id": "E-1002",
+    "pay_date": "2026-08-14",
+    "gross_pay": "2987.01",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 29
+  },
+  {
+    "stub_id": "PS-403",
+    "employee_id": "E-1003",
+    "pay_date": "2026-08-14",
+    "gross_pay": "9000.00",
+    "pretax_deductions": "900.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 51
+  },
+  {
+    "stub_id": "PS-404",
+    "employee_id": "E-1004",
+    "pay_date": "2026-08-14",
+    "gross_pay": "4211.51",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 47
+  },
+  {
+    "stub_id": "PS-405",
+    "employee_id": "E-1005",
+    "pay_date": "2026-08-14",
+    "gross_pay": "6611.51",
+    "pretax_deductions": "396.69",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 58
+  },
+  {
+    "stub_id": "PS-406",
+    "employee_id": "E-1006",
+    "pay_date": "2026-08-14",
+    "gross_pay": "1611.51",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 44
+  },
+  {
+    "stub_id": "PS-407",
+    "employee_id": "E-1007",
+    "pay_date": "2026-08-14",
+    "gross_pay": "2711.51",
+    "pretax_deductions": "0.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 68
+  },
+  {
+    "stub_id": "PS-408",
+    "employee_id": "E-1008",
+    "pay_date": "2026-08-14",
+    "gross_pay": "2511.51",
+    "pretax_deductions": "100.46",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 65
+  },
+  {
+    "stub_id": "PS-409",
+    "employee_id": "E-1009",
+    "pay_date": "2026-08-14",
+    "gross_pay": "3211.76",
+    "pretax_deductions": "160.59",
+    "pay_frequency": "biweekly",
+    "filing_status": "married",
+    "age": 66
+  },
+  {
+    "stub_id": "PS-410",
+    "employee_id": "E-1010",
+    "pay_date": "2026-08-14",
+    "gross_pay": "180.00",
+    "pretax_deductions": "200.00",
+    "pay_frequency": "biweekly",
+    "filing_status": "single",
+    "age": 19
+  }
+]

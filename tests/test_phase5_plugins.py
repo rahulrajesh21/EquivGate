@@ -45,11 +45,15 @@ INSURANCE_WORDS = [
     "premium", "underwrit", "adjudicat", "hurricane", "storm", "depreciat", "bulletin", "filing", "carrier",
     "late_filing", "legacy_master",
 ]
+# The same for the second domain (Phase 6): the core must not know payroll either.
+# Matched at the start of a word ("fica" is inside "certificate").
+PAYROLL_WORDS = [r"\b" + w for w in ("payroll", "paystub", "withholding", "medicare", "social.security", r"fica\b",
+                                     "salar", "employee", "wage", "senior", "pretax", "revenue.notice")]
 
 
-def _plugin_vocabulary() -> set[str]:
-    """Identifiers that only the insurance plug-in defines: fields, tables, columns, codes, functions."""
-    project = load_project(ROOT_DIR / "plugins" / "insurance_claims" / "project.yaml")
+def _plugin_vocabulary(name: str = "insurance_claims") -> set[str]:
+    """Identifiers that only one plug-in defines: fields, tables, columns, codes, functions."""
+    project = load_project(ROOT_DIR / "plugins" / name / "project.yaml")
     cfg = project.config
     words = {project.case_id_field, cfg["systems"]["legacy"]["function"], cfg["systems"]["candidate"]["entrypoint"],
              Path(cfg["systems"]["candidate"]["filename"]).stem, project.coverage.get("outcome_field", "")}
@@ -76,10 +80,11 @@ def _core_files() -> list[Path]:
 
 
 def test_core_has_no_insurance_terms() -> None:
-    vocabulary = _plugin_vocabulary()
+    vocabulary = _plugin_vocabulary() | _plugin_vocabulary("payroll_tax")
     assert {"claim_id", "deductible_applied", "filing_lag_days", "policy_accumulators"} <= vocabulary  # sanity
+    assert {"stub_id", "employee_ytd", "net_pay", "age", "SENIOR_67"} <= vocabulary
     exact = re.compile(r"\b(" + "|".join(sorted(map(re.escape, vocabulary), key=len, reverse=True)) + r")\b")
-    loose = re.compile("|".join(INSURANCE_WORDS), re.IGNORECASE)
+    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS), re.IGNORECASE)
     hits = []
     for path in _core_files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
