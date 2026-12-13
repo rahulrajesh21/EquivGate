@@ -9,6 +9,7 @@ submitted and the job stops with the escalations for human review.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import threading
@@ -27,7 +28,7 @@ from control.verification import CLONES_ROOT, replay_latest_candidate
 from engine.audit_store import AuditStore
 from engine.inputs import baseline_path, load_cases, pinned_inputs
 from engine.project import load_project
-from swarm import protocol as p, webapp
+from swarm import protocol as p, smoke, webapp
 from swarm.agents import Coordinator, Verifier, Worker
 from swarm.board import Board, read_board
 from swarm.brains import LLMWorkerBrain, ReferencePortBrain, WorkerBrain
@@ -36,6 +37,8 @@ from swarm.reviewer import REVIEW_MODES, ReviewerFactory, default_reviewer_facto
 from swarm.router import MentionRouter
 from swarm.verifier import ModuleVerifier
 
+
+log = logging.getLogger(__name__)
 
 BrainFactory = Callable[[str, str], WorkerBrain]  # (worker name, run id) -> brain
 
@@ -269,6 +272,19 @@ def _integrate(outcome: SwarmOutcome, run_id: str, store: AuditStore, progress: 
                + (f", {sum(awaiting.values())} case(s) awaiting rule approval ({', '.join(awaiting)})" if awaiting else "")
                + f". {after}",
                kind="integration", payload={"replay": outcome.replay})
+    if assets:
+        _smoke_check(board, run_id, CandidateRegistry(engine).workspace_root / run_id, progress)
+
+
+def _smoke_check(board: Board, run_id: str, workspace: Path, progress: Callable[[str, str | None], None]) -> None:
+    """The integrated web app in a headless browser, next to the legacy one (advisory: it never blocks the run)."""
+    progress("Swarm: browser smoke check", p.COORDINATOR)
+    try:
+        report = smoke.run_smoke(load_project(), workspace)
+    except Exception as exc:  # the smoke check is evidence for humans; a crash in it must not fail the run
+        log.exception("browser smoke check crashed for %s", run_id)
+        report = {"status": "skipped", "reason": f"the smoke check crashed ({type(exc).__name__}: {exc})"}
+    board.post(p.COORDINATOR, smoke.describe(report), kind="smoke", payload={"smoke": report})
 
 # --- Loop 2: the rule round ---------------------------------------------------------------------------
 

@@ -17,8 +17,8 @@ from engine.plugins import StateHandle
 from engine.project import load_project
 
 
-CLONES_DIR = ROOT_DIR / "data" / "clones"
-RUN_WORKSPACES_DIR = ROOT_DIR / "workspace" / "runs"
+from control.candidates import WORKSPACE_ROOT as RUN_WORKSPACES_DIR  # noqa: E402
+from control.verification import CLONES_ROOT as CLONES_DIR  # noqa: E402
 
 
 def _empty_dir(path: Path) -> None:

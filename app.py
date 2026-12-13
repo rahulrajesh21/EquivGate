@@ -43,6 +43,7 @@ from engine.project import load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
 from swarm.board import read_board, summarize_tasks
+from swarm.launcher import LAUNCHER, LaunchError
 from swarm.protocol import HARD_MAX_WORKERS, MAX_ATTEMPTS
 
 # Fail at startup (not on first request) when the JWT secret or the signing key is missing or too weak.
@@ -78,7 +79,7 @@ class CutoverCommitRequest(BaseModel):
 custom_api = FastAPI(title="EquivGate API", version="0.1.0")
 custom_api.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://os.agno.com"],
+    allow_origins=settings.cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -413,6 +414,44 @@ def get_modern_code(
         "line_count": sum(len(code.splitlines()) for code in files.values()),
         "files": [{"path": path, "code": code, "line_count": len(code.splitlines())} for path, code in files.items()],
     }
+
+
+def _known_run(run_id: str) -> None:
+    if rs.RunStore().get(run_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown run {run_id}")
+
+
+@custom_api.get("/api/workspace/{run_id}/app")
+def get_workspace_app(
+    run_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    """Whether the run's workspace holds a web app that can run side by side with the legacy one, and if it runs."""
+    _known_run(run_id)
+    return {**LAUNCHER.available(load_project(), run_id), "dev": settings.is_dev(), "launch": LAUNCHER.status(run_id)}
+
+
+@custom_api.post("/api/workspace/{run_id}/app/start")
+def start_workspace_app(
+    run_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    """Start the migrated app from the run workspace and the legacy app, each on a copy of the baseline DB (dev only)."""
+    _require_dev("Running the workspace app")
+    _known_run(run_id)
+    try:
+        return {"launch": LAUNCHER.start(load_project(), run_id)}
+    except LaunchError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@custom_api.post("/api/workspace/{run_id}/app/stop")
+def stop_workspace_app(
+    run_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    _require_dev("Running the workspace app")
+    return {"stopped": LAUNCHER.stop(run_id)}
 
 
 @custom_api.post("/api/runs/reset")

@@ -35,6 +35,12 @@ def bind_host() -> str:
     return os.getenv("EQUIVGATE_HOST") or "127.0.0.1"
 
 
+def cors_origins() -> list[str]:
+    """Browser origins allowed to call the API: the console, plus any in EQUIVGATE_CORS_ORIGINS (comma-separated)."""
+    extra = [o.strip().rstrip("/") for o in (os.getenv("EQUIVGATE_CORS_ORIGINS") or "").split(",") if o.strip()]
+    return ["http://localhost:3000", "https://os.agno.com", *extra]
+
+
 def bind_port() -> int:
     return int(os.getenv("EQUIVGATE_PORT") or "7777")
 

@@ -394,6 +394,10 @@ class JavaMethodSystem:
 
 
 def _find_node() -> str | None:
+    """EQUIVGATE_NODE (a node executable, for machines with several versions), else node on PATH."""
+    explicit = os.getenv("EQUIVGATE_NODE")
+    if explicit:
+        return explicit if Path(explicit).is_file() else shutil.which(explicit)
     found = shutil.which("node")
     if found:
         return found

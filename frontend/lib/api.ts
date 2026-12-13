@@ -7,6 +7,8 @@ import type {
   RunStatusResponse,
   RuntimeMode,
   SwarmBoardResponse,
+  WorkspaceAppInfo,
+  WorkspaceAppLaunch,
 } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:7777";
@@ -68,6 +70,18 @@ export async function fetchSwarmBoard(runId: string, token: string, after = 0): 
     `/api/swarm/${encodeURIComponent(runId)}/board?after=${after}`,
     token
   );
+}
+
+export async function fetchWorkspaceApp(runId: string, token: string): Promise<WorkspaceAppInfo> {
+  return requestJson<WorkspaceAppInfo>(`/api/workspace/${encodeURIComponent(runId)}/app`, token);
+}
+
+export async function startWorkspaceApp(runId: string, token: string): Promise<{ launch: WorkspaceAppLaunch }> {
+  return requestJson(`/api/workspace/${encodeURIComponent(runId)}/app/start`, token, { method: "POST" });
+}
+
+export async function stopWorkspaceApp(runId: string, token: string): Promise<{ stopped: boolean }> {
+  return requestJson(`/api/workspace/${encodeURIComponent(runId)}/app/stop`, token, { method: "POST" });
 }
 
 export async function fetchProject(token: string): Promise<ProjectInfo> {

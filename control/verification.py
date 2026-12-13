@@ -7,6 +7,7 @@ finishes (split="holdout"). Holdout results go to the ledger, never back to the 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from engine.inputs import Split, baseline_path, load_cases, pinned_inputs
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-CLONES_ROOT = ROOT_DIR / "data" / "clones"
+CLONES_ROOT = Path(os.getenv("EQUIVGATE_CLONES_DIR") or ROOT_DIR / "data" / "clones")
 
 
 def replay_latest_candidate(

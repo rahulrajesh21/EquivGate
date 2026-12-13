@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from control.candidates import ASSET_SUFFIXES, is_asset  # noqa: F401 - is_asset is re-exported
+from engine.plugins import _find_node
 from swarm import polyglot as pg
 
 APP_MODULE = "swarm_app_harness"
@@ -327,7 +328,7 @@ def record(spec: AppSpec, baseline: Path, code_dir: Path, work_dir: Path, codeba
                "requests": spec.requests, "snapshot_dir": str(work_dir / "snapshots"),
                "out": str(work_dir / "app_recording.json")}
     (work_dir / "app_payload.json").write_text(json.dumps(payload), encoding="utf-8")
-    proc = subprocess.run(["node", str(NODE_RECORDER), str(work_dir / "app_payload.json")],
+    proc = subprocess.run([_find_node() or "node", str(NODE_RECORDER), str(work_dir / "app_payload.json")],
                           capture_output=True, text=True, timeout=timeout_seconds, env={**os.environ})
     if proc.returncode != 0:
         raise RuntimeError(f"Recording the legacy web server failed: {(proc.stderr or proc.stdout)[-1500:]}")

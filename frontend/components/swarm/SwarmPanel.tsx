@@ -4,14 +4,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSwarmBoard } from "@/lib/api";
 import type { SwarmMessage } from "@/lib/types";
 import { BoardFeed } from "./BoardFeed";
+import { CodeCompare } from "./CodeCompare";
+import { CostView } from "./CostView";
 import { GraphView } from "./GraphView";
+import { LiveAppBar } from "./LiveAppBar";
 import { MembersList } from "./MembersList";
 import { snapshotAt } from "./model";
 import { Panel, Tabs } from "../ui";
 
 const POLL_MS = 1000;
 
-type Tab = "graph" | "board" | "members";
+type Tab = "graph" | "board" | "code" | "cost" | "members";
 
 /** Mount with key={runId}: a new run starts a new panel. */
 interface SwarmPanelProps {
@@ -94,12 +97,15 @@ export function SwarmPanel({ runId, token, live }: SwarmPanelProps) {
           tabs={[
             { value: "graph", label: "Graph" },
             { value: "board", label: "Board", count: messages.length },
+            { value: "code", label: "Code" },
+            { value: "cost", label: "Cost" },
             { value: "members", label: "Members", count: latest.agents.length },
           ]}
         />
       }
     >
       {error && <div className="border-b border-line px-4 py-1.5 text-[12px] text-st-progress">{error}</div>}
+      {token && <LiveAppBar runId={runId} token={token} messages={messages} live={live} />}
 
       {/* Keep the graph mounted so its playback position survives a look at the Board. */}
       <div hidden={tab !== "graph"}>
@@ -116,6 +122,8 @@ export function SwarmPanel({ runId, token, live }: SwarmPanelProps) {
           }}
         />
       )}
+      {tab === "code" && <CodeCompare messages={messages} snapshot={latest} />}
+      {tab === "cost" && <CostView messages={messages} snapshot={latest} />}
       {tab === "members" && <MembersList snapshot={latest} onOpenInbox={openInbox} />}
     </Panel>
   );

@@ -312,3 +312,51 @@ export interface SwarmBoardResponse {
   tasks: SwarmTask[];
   last_id: number;
 }
+
+/** Model usage and time of one swarm step (a worker attempt or a verifier check). */
+export interface SwarmUsage {
+  seconds?: number;
+  model_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost?: number | null;
+}
+
+/** A recorded legacy call, as Python would print it (reference message, for the side-by-side view). */
+export interface SwarmSample {
+  function: string;
+  call: string;
+  result: string;
+  state: boolean;
+}
+
+export interface WorkspaceAppServer {
+  url: string;
+  port: number;
+  alive: boolean;
+  pid: number;
+}
+
+export interface WorkspaceAppLaunch {
+  run_id: string;
+  running: boolean;
+  started_at: number;
+  modern: WorkspaceAppServer;
+  legacy: WorkspaceAppServer;
+}
+
+export interface WorkspaceAppInfo {
+  available: boolean;
+  reason?: string;
+  modern_module?: string;
+  dev: boolean;
+  launch: WorkspaceAppLaunch | null;
+}
+
+export interface SmokeReport {
+  status: "passed" | "failed" | "script_broken" | "skipped";
+  reason?: string;
+  steps?: number;
+  browser?: string;
+  captures?: number;
+}

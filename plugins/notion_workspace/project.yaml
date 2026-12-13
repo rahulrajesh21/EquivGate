@@ -35,6 +35,18 @@ app:
   requests: plugins/notion_workspace/fixtures/web_requests.json
   generated_ids: ["PG-\\d{5}", "BLK-\\d{13}", "WEB-\\d{13}"]   # ids the server makes up (time-based)
   port: 4101
+  # Browser smoke check after integration: the same session on the legacy and migrated app, same visible text.
+  smoke:
+    - { wait_for: "#page-tree .tree-row" }
+    - { capture: "#quota-text", as: quota before }
+    - { click: "#new-root-page-btn" }
+    - { wait_for: ".tree-row.active .tree-title", text: Untitled }
+    - { click: "#append-block-btn" }
+    - { wait_for: "#blocks-root .block-content", text: New note block }
+    - { wait_for: "#toast" }
+    - { capture: "#toast", as: toast after adding a block }
+    - { capture: "#quota-text", as: quota after }
+    - { capture: "#breadcrumbs", as: breadcrumbs }
 
 state:
   type: sqlite_file

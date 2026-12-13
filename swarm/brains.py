@@ -19,7 +19,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable, Protocol
 
 from swarm.planner import _dotted
-from swarm.protocol import Task
+from swarm.protocol import Task, add_usage, run_usage
 
 
 @dataclass
@@ -243,6 +243,7 @@ class LLMWorkerBrain:
 
         self._owned: set[str] = set()
         self._staged: dict[str, str] = {}
+        self.last_usage: dict[str, Any] = {}  # tokens of the last implement(), for the board's cost view
 
         def write_module(path: str, python_code: str) -> str:
             """Write one complete module that your current task owns.
@@ -280,8 +281,9 @@ class LLMWorkerBrain:
     def implement(self, order: WorkOrder) -> dict[str, str]:
         self._owned = set(order.task.owned_files)
         self._staged = {}
+        self.last_usage = {}
         brief = render_order(order)
-        error = _run_failed(self.agent.run(brief, session_id=self.session_id))
+        error = self._run(brief)
         missing = [f for f in order.task.owned_files if f not in self._staged]
         if missing:
             # A failed run is not in the history, so a bare reminder would reach the model without the task:
@@ -289,10 +291,15 @@ class LLMWorkerBrain:
             retry = (f"Your last reply did not reach us ({error}). Here is the task again.\n\n{brief}" if error
                      else f"You have not written {missing} for task {order.task.id}. Call write_module for each now, "
                           f"porting the legacy source given in the task.")
-            error = _run_failed(self.agent.run(retry, session_id=self.session_id))
+            error = self._run(retry)
         missing = [f for f in order.task.owned_files if f not in self._staged]
         if missing and error:
             raise WorkerModelError(f"the model call failed twice ({error}); nothing new was written for {missing}")
         if missing and order.previous:
             raise WorkerModelError(f"the model did not call write_module for {missing}; nothing new was written")
         return {**{k: v for k, v in order.previous.items() if k in self._owned}, **self._staged}
+
+    def _run(self, message: str) -> str | None:
+        response = self.agent.run(message, session_id=self.session_id)
+        self.last_usage = add_usage(self.last_usage, run_usage(response))
+        return _run_failed(response)

@@ -33,8 +33,10 @@ from engine.project import load_project
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-WORKSPACE_ROOT = ROOT_DIR / "workspace" / "runs"
-DRAFTS_ROOT = ROOT_DIR / "workspace" / "drafts"
+# EQUIVGATE_WORKSPACE_DIR moves the readable run copies and drafts elsewhere (the test suite uses a temp dir).
+WORKSPACE_DIR = Path(os.getenv("EQUIVGATE_WORKSPACE_DIR") or ROOT_DIR / "workspace")
+WORKSPACE_ROOT = WORKSPACE_DIR / "runs"
+DRAFTS_ROOT = WORKSPACE_DIR / "drafts"
 MAX_CANDIDATE_BYTES = 512 * 1024  # per file
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_FILES = 64

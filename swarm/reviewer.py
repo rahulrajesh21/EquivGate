@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable, Protocol
 
-from swarm.protocol import Task
+from swarm.protocol import Task, run_usage
 
 REVIEW_MODES = ("off", "advisory", "probe")
 MAX_PROPOSALS = 5
@@ -238,5 +238,5 @@ class LLMReviewerBrain:
     def review(self, request: ReviewRequest) -> list[Proposal]:
         self._functions = dict(request.functions)
         self._proposals = []
-        self.agent.run(render_review(request), session_id=self.session_id)
+        self.last_usage = run_usage(self.agent.run(render_review(request), session_id=self.session_id))
         return list(self._proposals)

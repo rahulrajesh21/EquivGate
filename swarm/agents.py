@@ -20,6 +20,7 @@ import difflib
 import logging
 import queue
 import threading
+import time
 from typing import Any, Callable
 
 from swarm import protocol as p
@@ -194,11 +195,13 @@ class Worker(AgentRuntime):
         order = WorkOrder(self.name, task, state["sources"], attempt, self.max_attempts, dict(state["files"]), critique,
                           list(state["rules"]))
         note = ""
+        started = time.monotonic()
         try:
             files = self.brain.implement(order)
         except Exception as exc:  # the submission is then empty and fails review, which counts as an attempt
             log.exception("%s: brain failed on %s", self.name, tid)
             files, note = {}, f"{type(exc).__name__}: {exc}"
+        usage = {"seconds": round(time.monotonic() - started, 1), **(getattr(self.brain, "last_usage", None) or {})}
         stray = sorted(set(files) - set(task.owned_files))
         files = {k: v for k, v in files.items() if k in task.owned_files}  # this task's branch only
         if stray:
@@ -212,7 +215,7 @@ class Worker(AgentRuntime):
             f"@{task.verifier} {tid} attempt {attempt}/{self.max_attempts} ready for review: {what} "
             f"(+{added} -{removed}).{' ' + note if note else ''}",
             kind="submission", task_id=tid, status=p.IN_REVIEW,
-            payload={"attempt": attempt, "files": files, "diff": diff, "note": note},
+            payload={"attempt": attempt, "files": files, "diff": diff, "note": note, "usage": usage},
         )
 
 
@@ -237,9 +240,12 @@ class Verifier(AgentRuntime):
         task = self.tasks[tid]
         attempt = int(envelope.payload.get("attempt") or 0)
         files = dict(envelope.payload.get("files") or {})
+        started = time.monotonic()
+        self._review_usage: dict[str, Any] = {}
         verdict = self.checker.verify(task, files, attempt)
         if verdict.ok and self.review_mode != "off":
             verdict = self._review(task, files, attempt, verdict)
+        usage = {"seconds": round(time.monotonic() - started, 1), **self._review_usage}
         if verdict.ok:
             probe, replay = verdict.summary.get("probe", {}), verdict.summary.get("replay", {})
             review = verdict.summary.get("review") or {}
@@ -259,7 +265,7 @@ class Verifier(AgentRuntime):
                 f"{'...' if len(task.legacy_files) > 3 else ''}{self._with_rules()} on attempt {attempt}: {probe.get('probes', 0)} recorded "
                 f"call(s) identical, {replay_note}.{reviewed} @{p.COORDINATOR}",
                 kind="verdict", task_id=tid, status=p.DONE,
-                payload={"attempt": attempt, "files": files, "evidence": verdict.summary},
+                payload={"attempt": attempt, "files": files, "evidence": verdict.summary, "usage": usage},
             )
             return
         critique = verdict.critique
@@ -269,14 +275,15 @@ class Verifier(AgentRuntime):
                 f"@{task.worker} {tid} attempt {attempt}/{self.max_attempts} diverges from legacy{self._with_rules()} in "
                 f"{critique.function} ({critique.check} check): {critique.observed_divergence}",
                 kind="critique", task_id=tid, status=p.REVISION_REQUESTED,
-                payload={"attempt": attempt, "critique": critique.to_payload(), "evidence": verdict.summary},
+                payload={"attempt": attempt, "critique": critique.to_payload(), "evidence": verdict.summary,
+                         "usage": usage},
             )
         else:
             self.post(
                 f"@{p.COORDINATOR} {tid} ESCALATED for human review: attempt {attempt}/{self.max_attempts} still "
                 f"diverges in {critique.function} ({critique.check} check): {critique.observed_divergence}",
                 kind="escalation", task_id=tid, status=p.ESCALATED,
-                payload={"attempt": attempt, "critique": critique.to_payload(), "files": files},
+                payload={"attempt": attempt, "critique": critique.to_payload(), "files": files, "usage": usage},
             )
 
 
@@ -287,7 +294,9 @@ class Verifier(AgentRuntime):
     def _review(self, task: p.Task, files: dict[str, str], attempt: int, verdict: Verdict) -> Verdict:
         """The reviewer's proposals, run on both versions. Notes go to the board (for humans, no one tagged)."""
         assert self.reviewer is not None
+        self.reviewer.last_usage = {}
         outcome = self.checker.review_check(task, files, attempt, self.reviewer, self.review_mode)
+        self._review_usage = dict(getattr(self.reviewer, "last_usage", None) or {})
         for note in outcome.notes:
             self.post(review_note_text(task.id, attempt, note), kind="review_note", task_id=task.id,
                       payload={"attempt": attempt, "mode": self.review_mode, **note})

@@ -57,6 +57,7 @@ PROBE_MODULE = "swarm_probe_harness"
 TRANSPLANT_MODULE = "swarm_transplant_harness"
 MAX_PROBES_PER_FUNCTION = 40
 SANDBOX_TIMEOUT = 30
+SAMPLES_PER_FUNCTION = 3  # recorded legacy calls per function on the board, for the side-by-side view
 
 # One codec, used both here and inside the sandbox, so recorded and replayed values compare exactly.
 CODEC_SOURCE = '''
@@ -341,7 +342,7 @@ class ModuleVerifier:
                 "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.bridge.probes),
                 "stateful_probes": self.bridge.stateful,
                 "entry_cases": sum(1 for e in self.bridge.entries if e.get("case_index") is not None),
-                "uncovered_lines": None, "params": self.params,
+                "uncovered_lines": None, "params": self.params, "samples": self.recorded_samples(),
                 **({"web_requests": len(self.app.expected),
                     "web_engine_calls": sum(len(v) for v in self.app.engine_calls.values())} if self.app else {}),
             }
@@ -351,6 +352,7 @@ class ModuleVerifier:
             "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.probes),
             "uncovered_lines": sum(len(v) for v in self.uncovered.values()),
             "params": self.params,
+            "samples": self.recorded_samples(),
         }
 
     def _record_bridge(self, state: StateHandle) -> None:
@@ -897,6 +899,32 @@ class ModuleVerifier:
 
     # -- the reviewer's proposals ---------------------------------------------------------------------
 
+    def recorded_samples(self, per_function: int = SAMPLES_PER_FUNCTION) -> dict[str, list[dict[str, Any]]]:
+        """A few recorded legacy calls per function, as Python would print them: {legacy file: [...]}.
+
+        Shown next to the legacy and modern code in the console's side-by-side view."""
+        bridged = self.bridge is not None
+        probes = self.bridge.probes if self.bridge is not None else self.probes
+        out: dict[str, list[dict[str, Any]]] = {}
+        for (rel, fn), batch in sorted(probes.items()):
+            for probe in batch[:per_function]:
+                outcome = probe["legacy"]
+                try:
+                    if bridged:
+                        call = ", ".join(pg.show(a) for a in probe["args"])
+                        result = pg.show(outcome["result"]) if "result" in outcome else None
+                    else:
+                        call = _render_args(probe["args"], probe["kwargs"])
+                        result = show(outcome["result"]) if "result" in outcome else None
+                except Exception:  # a value the console cannot print: leave the sample out
+                    continue
+                out.setdefault(rel, []).append({
+                    "function": fn, "call": _clip(f"{fn}({call})"),
+                    "result": _clip(result) if result is not None else f"raises {outcome.get('raised')}",
+                    "state": bool(probe.get("compare_rows")),
+                })
+        return out
+
     def review_request(self, task: p.Task, files: dict[str, str], attempt: int) -> ReviewRequest | None:
         """What the reviewer is shown: both versions, the uncovered legacy lines and recorded training calls."""
         if task.kind != "module" or task.is_entry or self.bridge is not None:
@@ -1041,6 +1069,10 @@ def _describe(outcome: dict[str, Any]) -> str:
         message = outcome.get("message")
         return f"raises {outcome['raised']}" + (f": {message}" if message else "")
     return f"could not be called: {outcome.get('import_error') or outcome.get('unencodable')}"
+
+
+def _clip(text: str, limit: int = 240) -> str:
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _render_args(args: Any, kwargs: Any) -> str:

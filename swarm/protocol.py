@@ -100,3 +100,21 @@ class Envelope:
     status: str | None
     task_id: str | None
     payload: dict[str, Any]
+
+
+def run_usage(response: Any) -> dict[str, Any]:
+    """Token counts (and cost, when the gateway reports one) of one agent run, for the board's cost view."""
+    metrics = getattr(response, "metrics", None)
+    cost = getattr(metrics, "cost", None)
+    return {"model_calls": 1, "input_tokens": int(getattr(metrics, "input_tokens", 0) or 0),
+            "output_tokens": int(getattr(metrics, "output_tokens", 0) or 0),
+            "cost": float(cost) if cost is not None else None}
+
+
+def add_usage(total: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
+    out = dict(total)
+    for key in ("model_calls", "input_tokens", "output_tokens"):
+        out[key] = int(out.get(key) or 0) + int(more.get(key) or 0)
+    costs = [c for c in (total.get("cost"), more.get("cost")) if c is not None]
+    out["cost"] = round(sum(costs), 6) if costs else None
+    return out

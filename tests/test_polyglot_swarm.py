@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,7 +19,7 @@ from control.runs import RunStore
 from control.worker import Worker
 from engine.project import load_project
 from scripts.reset_demo import reset_demo_state
-from swarm import polyglot as pg, protocol as p
+from swarm import polyglot as pg, protocol as p, smoke, webapp
 from swarm.board import read_board
 from swarm.brains import BuggyBrain, WorkOrder
 from swarm.planner import plan_migration
@@ -300,6 +303,28 @@ def test_notion_node_swarm_certifies_and_releases_through_loop1_and_loop2(monkey
     assert len(critiques) == 1 and critiques[0]["payload"]["critique"]["function"] == "FREE_BLOCK_LIMIT"
     loop1_last = board[-1]["id"]
 
+    # Cost and time per attempt, recorded legacy calls for the side-by-side view, the (disabled) smoke check.
+    submissions = [m for m in board if m["kind"] == "submission"]
+    assert len(submissions) == 8 and all(m["payload"]["usage"]["seconds"] >= 0 for m in submissions)
+    assert all(m["payload"]["usage"]["seconds"] >= 0 for m in verdicts + critiques)
+    samples = ref_msg["payload"]["samples"]
+    assert sorted(samples) == ["page_store.js", "permissions.js", "quota.js", "retention.js", "storage_math.js"]
+    assert any(s["call"].startswith("normalize_role(") for s in samples["permissions.js"])
+    smoke_msg = next(m for m in board if m["kind"] == "smoke")
+    assert smoke_msg["payload"]["smoke"]["status"] == "skipped" and "skipped" in smoke_msg["text"]
+
+    # The migrated app runs from the workspace next to the legacy one, each on its own database copy.
+    app_info = client.get(f"/api/workspace/{run_id}/app", headers=ENGINEER).json()
+    assert app_info["available"] is True and app_info["launch"] is None
+    launch = client.post(f"/api/workspace/{run_id}/app/start", headers=ENGINEER).json()["launch"]
+    try:
+        for side in ("modern", "legacy"):
+            with urllib.request.urlopen(launch[side]["url"] + "api/workspace", timeout=10) as res:
+                assert json.loads(res.read())["pages"]
+        assert client.get(f"/api/workspace/{run_id}/app", headers=ENGINEER).json()["launch"]["running"] is True
+    finally:
+        assert client.post(f"/api/workspace/{run_id}/app/stop", headers=ENGINEER).json() == {"stopped": True}
+
     # Compliance officer approves POLICY-2026-11-S3 -> Loop 2 reopens only modern_notion_engine.py.
     res = client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": "POLICY-2026-11-S3", "rationale": "ok"},
                       headers=OFFICER)
@@ -403,3 +428,31 @@ def test_worker_resends_the_brief_after_a_model_timeout_and_never_resubmits_stal
     assert brains.worker_timeout() == 900.0
     monkeypatch.delenv("EQUIVGATE_SWARM_MODEL_TIMEOUT")
     assert brains.worker_timeout() == brains.DEFAULT_WORKER_TIMEOUT
+
+
+@pytest.mark.skipif(smoke.find_browser() is None or smoke.find_node() is None,
+                    reason="needs node and a Chromium-family browser")
+def test_browser_smoke_runs_the_frontend_on_the_migrated_server_and_catches_a_broken_route(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
+    monkeypatch.setenv("EQUIVGATE_BROWSER_SMOKE", "auto")
+    project = load_project()
+    spec = webapp.AppSpec.from_project(project)
+    assert spec is not None
+    for rel, code in {**NOTION_PORT, **spec.assets()}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(code, encoding="utf-8")
+
+    report = smoke.run_smoke(project, tmp_path)
+    assert report["status"] == "passed", report
+    assert report["modern"]["captures"]["toast after adding a block"].startswith("BLOCK_CREATED")
+    assert report["modern"]["captures"] == report["legacy"]["captures"]
+
+    app_py = tmp_path / "modern_notion_app.py"
+    app_py.write_text(app_py.read_text(encoding="utf-8").replace(
+        'return _create_page(_read_body(body), db_path)', 'raise RuntimeError("page creation is broken")'),
+        encoding="utf-8")
+    broken = smoke.run_smoke(project, tmp_path)
+    assert broken["status"] == "failed" and "Untitled" in broken["reason"], broken
+    assert any(r.startswith("500 /api/pages/create") for r in broken["modern"]["failed_requests"])
+    assert "FAILED" in smoke.describe(broken)
