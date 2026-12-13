@@ -5,8 +5,9 @@ import { CertificateModal } from "@/components/CertificateModal";
 import { ComplianceGateCard } from "@/components/ComplianceGateCard";
 import { DiffInspector } from "@/components/DiffInspector";
 import { EquivalenceMeter } from "@/components/EquivalenceMeter";
-import { RoleSwitcher } from "@/components/RoleSwitcher";
-import { SwarmBoard } from "@/components/SwarmBoard";
+import { Sidebar, TopBar } from "@/components/Shell";
+import { Notice } from "@/components/ui";
+import { SwarmPanel } from "@/components/swarm/SwarmPanel";
 import { VirtualLedgerPanel } from "@/components/VirtualLedgerPanel";
 import {
   ApiError,
@@ -19,6 +20,7 @@ import {
   startRun,
   submitRuleApproval,
   fetchProject,
+  fetchSwarmBoard,
 } from "@/lib/api";
 import type {
   CutoverCertificateResponse,
@@ -72,6 +74,20 @@ export default function HomePage() {
       });
   }, []);
 
+  // Open a run from the address bar (?run=<id>), so a swarm board can be shared, reopened and replayed.
+  useEffect(() => {
+    if (!activeToken || runId) return;
+    const linked = new URLSearchParams(window.location.search).get("run");
+    if (!linked) return;
+    Promise.all([fetchRunStatus(linked, activeToken), fetchSwarmBoard(linked, activeToken, 0)])
+      .then(([status, board]) => {
+        setRunId(linked);
+        setRunStatus(status);
+        setRunGenerator(board.messages.length > 0 ? "swarm" : "agent");
+      })
+      .catch((err) => setBackendError(`Could not open run ${linked}: ${err instanceof Error ? err.message : String(err)}`));
+  }, [activeToken, runId]);
+
   const latestReport: ReplayReport | null = useMemo(() => {
     // The diff inspector shows training results; holdout results appear as counts in the meter.
     const runs = (runStatus?.replay_runs ?? []).filter((r) => r.split !== "holdout");
@@ -105,6 +121,7 @@ export default function HomePage() {
       const res = await startRun(activeToken, mode, { generator, maxWorkers });
       setRunId(res.run_id);
       setRunGenerator(res.generator ?? generator);
+      window.history.replaceState(null, "", `?run=${encodeURIComponent(res.run_id)}`);
       const status = await fetchRunStatus(res.run_id, activeToken);
       setRunStatus(status);
     } catch (err) {
@@ -124,6 +141,7 @@ export default function HomePage() {
       await resetDemo(activeToken);
       setRunId(null);
       setRunGenerator(null);
+      window.history.replaceState(null, "", window.location.pathname);
       setRunStatus(null);
       setModernFiles(null);
     } catch (err) {
@@ -194,91 +212,99 @@ export default function HomePage() {
     latestReport?.status === "EQUIVALENT" &&
     latestReport.matched === latestReport.total;
 
+  const runState = runStatus?.meta?.state;
+  const showSwarm = Boolean(runId) && runGenerator === "swarm";
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#050608] text-[#e6edf3]">
-      <RoleSwitcher
+    <div className="flex min-h-screen flex-col bg-app text-fg lg:flex-row">
+      <Sidebar
         tokens={tokens}
         activeRole={activeRole}
         onRoleChange={(r) => {
           setActiveRole(r);
           setRbacError(null);
         }}
-        mode={mode}
-        onModeChange={setMode}
-        generator={generator}
-        onGeneratorChange={setGenerator}
-        maxWorkers={maxWorkers}
-        onMaxWorkersChange={setMaxWorkers}
-        isRunning={isRunning}
-        onStartRun={handleStartRun}
+        project={project}
+        approvedRules={approvedRules}
+        hasSwarm={showSwarm}
         onResetDemo={handleResetDemo}
-        runId={runId}
       />
 
-      {backendError && (
-        <div className="mx-auto mt-3 w-full max-w-[1600px] px-5">
-          <div className="rounded border border-amber-500/50 bg-amber-950/30 px-4 py-2 font-mono text-xs text-amber-200">
-            {backendError}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          project={project}
+          runId={runId}
+          runState={runState}
+          mode={mode}
+          onModeChange={setMode}
+          generator={generator}
+          onGeneratorChange={setGenerator}
+          maxWorkers={maxWorkers}
+          onMaxWorkersChange={setMaxWorkers}
+          isRunning={isRunning}
+          canStart={Boolean(tokens)}
+          onStartRun={handleStartRun}
+        />
+
+        {backendError && (
+          <div className="px-4 pt-3">
+            <Notice tone="warn">{backendError}</Notice>
           </div>
-        </div>
-      )}
+        )}
 
-      {runId && runGenerator === "swarm" && (
-        <div className="mx-auto mt-4 w-full max-w-[1600px] px-5">
-          <SwarmBoard
-            key={runId}
-            runId={runId}
-            token={activeToken}
-            live={!runStatus || ["CREATED", "GENERATING"].includes(runStatus.meta?.state ?? "CREATED")}
-          />
-        </div>
-      )}
+        <main className="grid flex-1 grid-cols-1 gap-3 p-3 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="flex min-w-0 flex-col gap-3">
+            {showSwarm && runId && (
+              <div id="swarm" className="scroll-mt-14">
+                <SwarmPanel
+                  key={runId}
+                  runId={runId}
+                  token={activeToken}
+                  live={!runStatus || ["CREATED", "GENERATING"].includes(runStatus.meta?.state ?? "CREATED")}
+                />
+              </div>
+            )}
+            <div id="approvals" className="scroll-mt-14">
+              <ComplianceGateCard
+                project={project}
+                conflicts={latestReport?.regulatory_conflicts ?? []}
+                approvedRules={approvedRules}
+                activeRole={activeRole}
+                submitting={isApproving}
+                rbacError={rbacError}
+                canApprove={runStatus?.meta?.state === "AWAITING_APPROVAL"}
+                onApprove={handleApproveRule}
+              />
+            </div>
+            <div id="diffs" className="scroll-mt-14">
+              <DiffInspector report={latestReport} modernCode={modernFiles} project={project} />
+            </div>
+          </div>
 
-      <main className="mx-auto grid w-full max-w-[1600px] flex-1 grid-cols-1 gap-4 p-5 lg:grid-cols-12">
-        {/* Left Column */}
-        <div className="lg:col-span-3">
-          <EquivalenceMeter
-            runId={runId}
-            token={activeToken}
-            runStatus={runStatus}
-            latestReport={latestReport}
-            onStatusUpdate={handleStatusUpdate}
-            project={project}
-          />
-        </div>
+          <aside className="flex min-w-0 flex-col gap-3">
+            <EquivalenceMeter
+              runId={runId}
+              token={activeToken}
+              runStatus={runStatus}
+              latestReport={latestReport}
+              onStatusUpdate={handleStatusUpdate}
+              project={project}
+            />
+            <div id="ledger" className="scroll-mt-14">
+              <VirtualLedgerPanel
+                entries={runStatus?.virtual_writes ?? []}
+                mode={mode}
+                canOpenCertificate={canOpenCertificate}
+                onTriggerCutoverCommit={handleTriggerCutoverCommit}
+                onOpenCertificate={handleOpenCertificate}
+                commitFeedback={commitFeedback}
+              />
+            </div>
+          </aside>
+        </main>
+      </div>
 
-        {/* Center Column */}
-        <div className="flex flex-col gap-4 lg:col-span-6">
-          <DiffInspector report={latestReport} modernCode={modernFiles} project={project} />
-          <ComplianceGateCard
-            project={project}
-            conflicts={latestReport?.regulatory_conflicts ?? []}
-            approvedRules={approvedRules}
-            activeRole={activeRole}
-            submitting={isApproving}
-            rbacError={rbacError}
-            canApprove={runStatus?.meta?.state === "AWAITING_APPROVAL"}
-            onApprove={handleApproveRule}
-          />
-        </div>
-
-        {/* Right Column */}
-        <div className="lg:col-span-3">
-          <VirtualLedgerPanel
-            entries={runStatus?.virtual_writes ?? []}
-            mode={mode}
-            canOpenCertificate={canOpenCertificate}
-            onTriggerCutoverCommit={handleTriggerCutoverCommit}
-            onOpenCertificate={handleOpenCertificate}
-            commitFeedback={commitFeedback}
-          />
-        </div>
-      </main>
-
-      <CertificateModal
-        certificate={certificate}
-        onClose={() => setCertificate(null)}
-      />
+      <CertificateModal certificate={certificate} onClose={() => setCertificate(null)} />
     </div>
   );
 }

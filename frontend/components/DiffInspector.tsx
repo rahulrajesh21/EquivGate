@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { ModernCodeResponse, ProjectInfo, ReplayReport } from "@/lib/types";
+import { EmptyState, Notice, Panel, Tabs } from "./ui";
 
 interface DiffInspectorProps {
   report: ReplayReport | null;
@@ -30,93 +31,72 @@ export function DiffInspector({ report, modernCode, project }: DiffInspectorProp
   const bugs = report?.migration_bugs ?? [];
   const dbDiffs = report?.db_row_diffs ?? [];
 
+  const tableHead = "sticky top-0 z-10 border-b border-line bg-surface text-[11.5px] font-medium text-fg-3";
   return (
-    <section className="flex flex-col rounded-lg border border-[#1e2638] bg-[#0b0e14] p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-mono text-xs font-semibold tracking-wider text-slate-300 uppercase">
-          Deterministic Diff Inspector
-        </h2>
-        <div className="flex items-center gap-1 rounded-md border border-[#1e2638] bg-[#050608] p-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab("outputs")}
-            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
-              activeTab === "outputs"
-                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Output Diffs ({bugs.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("db")}
-            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
-              activeTab === "db"
-                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Forked DB Row Diffs ({dbDiffs.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("code")}
-            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
-              activeTab === "code"
-                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Generated Code{files.length > 1 ? ` (${files.length} modules)` : ""}
-          </button>
-        </div>
-      </div>
-
+    <Panel
+      title="Diffs"
+      icon={<span className="text-fg-3">⇄</span>}
+      actions={
+        <Tabs
+          value={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            { value: "outputs", label: "Outputs", count: bugs.length },
+            { value: "db", label: "State rows", count: dbDiffs.length },
+            { value: "code", label: "Generated code", count: files.length > 1 ? files.length : undefined },
+          ]}
+        />
+      }
+    >
       {report?.status === "SANDBOX_ERROR" && (
-        <div className="mb-3 rounded border border-rose-500/40 bg-rose-950/30 p-3 font-mono text-xs text-rose-300">
-          <div className="font-semibold uppercase">Sandbox Execution Error</div>
-          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px]">
-            {report.error || "Unknown sandbox failure"}
-          </pre>
+        <div className="px-4 pt-3">
+          <Notice tone="danger" title="Sandbox execution error">
+            <pre className="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-[11.5px]">
+              {report.error || "Unknown sandbox failure"}
+            </pre>
+          </Notice>
         </div>
       )}
 
       {activeTab === "outputs" && (
-        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608]">
+        <div className="max-h-[360px] overflow-auto">
           {bugs.length === 0 ? (
-            <div className="p-4 font-mono text-xs text-slate-400">
-              {report ? "0 migration output diffs detected." : `Start a proof run to inspect ${noun} output diffs.`}
-            </div>
+            <EmptyState>
+              {report ? "No output differences from the legacy system." : `Start a proof run to inspect ${noun} output differences.`}
+            </EmptyState>
           ) : (
-            <table className="w-full text-left font-mono text-xs">
-              <thead className="border-b border-[#1e2638] bg-[#0b0e14] text-[11px] text-slate-400">
+            <table className="w-full text-left text-[12.5px]">
+              <thead className={tableHead}>
                 <tr>
-                  <th className="px-3 py-2">{project?.case.id_field ?? "Case"}</th>
-                  <th className="px-3 py-2">Differing fields</th>
-                  <th className="px-3 py-2">Expected</th>
-                  <th className="px-3 py-2">Candidate</th>
-                  <th className="px-3 py-2">{driftField ? `Drift (${driftField})` : "Drift"}</th>
+                  <th className="px-4 py-2 font-medium">{project?.case.id_field ?? "Case"}</th>
+                  <th className="px-3 py-2 font-medium">Fields</th>
+                  <th className="px-3 py-2 font-medium">Legacy</th>
+                  <th className="px-3 py-2 font-medium">Candidate</th>
+                  <th className="px-4 py-2 font-medium">{driftField ? `Drift (${driftField})` : "Drift"}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1e2638]">
+              <tbody>
                 {bugs.map((bug) => {
                   const fields = bug.fields && bug.fields.length > 0 ? bug.fields : [bug.reason];
                   return (
-                    <tr key={bug.case_id} className="align-top hover:bg-[#0b0e14]/70">
-                      <td className="px-3 py-2 text-sky-300">{bug.case_id}</td>
-                      <td className="px-3 py-2 text-[11px] text-slate-300">{fields.join(", ")}</td>
-                      <td className="px-3 py-2 text-[11px] text-emerald-300">
+                    <tr key={bug.case_id} className="border-b border-line align-top last:border-0 hover:bg-hover">
+                      <td className="px-4 py-2 font-mono text-[12px] text-fg">{bug.case_id}</td>
+                      <td className="px-3 py-2 text-fg-2">{fields.join(", ")}</td>
+                      <td className="px-3 py-2 font-mono text-[11.5px] text-fg-2">
                         {(bug.fields ?? []).map((f) => (
-                          <div key={f}>{f}: {show(bug.expected?.[f])}</div>
+                          <div key={f}>
+                            <span className="text-fg-3">{f}</span> {show(bug.expected?.[f])}
+                          </div>
                         ))}
                       </td>
-                      <td className="px-3 py-2 text-[11px] text-rose-300">
+                      <td className="px-3 py-2 font-mono text-[11.5px] text-st-urgent">
                         {(bug.fields ?? []).map((f) => (
-                          <div key={f}>{f}: {show(bug.actual?.[f])}</div>
+                          <div key={f}>
+                            <span className="text-fg-3">{f}</span> {show(bug.actual?.[f])}
+                          </div>
                         ))}
                       </td>
-                      <td className="px-3 py-2 text-amber-300">{bug.drift ?? "0.00"}</td>
+                      <td className="px-4 py-2 font-mono text-[12px] text-st-progress">{bug.drift ?? "0.00"}</td>
                     </tr>
                   );
                 })}
@@ -127,32 +107,30 @@ export function DiffInspector({ report, modernCode, project }: DiffInspectorProp
       )}
 
       {activeTab === "db" && (
-        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608]">
+        <div className="max-h-[360px] overflow-auto">
           {dbDiffs.length === 0 ? (
-            <div className="p-4 font-mono text-xs text-slate-400">
-              {report
-                ? `${tables} are at 100% row parity.`
-                : "Start a proof run to inspect forked SQLite row diffs."}
-            </div>
+            <EmptyState>
+              {report ? `${tables} match the legacy system row for row.` : "Start a proof run to inspect state row differences."}
+            </EmptyState>
           ) : (
-            <table className="w-full text-left font-mono text-xs">
-              <thead className="border-b border-[#1e2638] bg-[#0b0e14] text-[11px] text-slate-400">
+            <table className="w-full text-left text-[12.5px]">
+              <thead className={tableHead}>
                 <tr>
-                  <th className="px-3 py-2">Table</th>
-                  <th className="px-3 py-2">Primary Key</th>
-                  <th className="px-3 py-2">Legacy Row</th>
-                  <th className="px-3 py-2">Modern Row</th>
+                  <th className="px-4 py-2 font-medium">Table</th>
+                  <th className="px-3 py-2 font-medium">Primary key</th>
+                  <th className="px-3 py-2 font-medium">Legacy row</th>
+                  <th className="px-4 py-2 font-medium">Candidate row</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1e2638]">
+              <tbody>
                 {dbDiffs.map((d) => (
-                  <tr key={`${d.table}-${d.primary_key}`} className="align-top hover:bg-[#0b0e14]/70">
-                    <td className="px-3 py-2 text-sky-300">{d.table}</td>
-                    <td className="px-3 py-2 text-slate-200">{d.primary_key}</td>
-                    <td className="px-3 py-2 text-[11px] text-emerald-300">
+                  <tr key={`${d.table}-${d.primary_key}`} className="border-b border-line align-top last:border-0 hover:bg-hover">
+                    <td className="px-4 py-2 font-mono text-[12px] text-fg">{d.table}</td>
+                    <td className="px-3 py-2 font-mono text-[12px] text-fg-2">{d.primary_key}</td>
+                    <td className="px-3 py-2 font-mono text-[11px] text-fg-2">
                       <pre className="whitespace-pre-wrap">{JSON.stringify(d.expected, null, 2)}</pre>
                     </td>
-                    <td className="px-3 py-2 text-[11px] text-rose-300">
+                    <td className="px-4 py-2 font-mono text-[11px] text-st-urgent">
                       <pre className="whitespace-pre-wrap">{JSON.stringify(d.actual, null, 2)}</pre>
                     </td>
                   </tr>
@@ -164,42 +142,39 @@ export function DiffInspector({ report, modernCode, project }: DiffInspectorProp
       )}
 
       {activeTab === "code" && (
-        <div className="flex max-h-[340px] overflow-hidden rounded-md border border-[#1e2638] bg-[#050608]">
+        <div className="flex max-h-[420px] overflow-hidden">
           {files.length > 1 && (
-            <ul
-              aria-label="Candidate modules"
-              className="w-48 shrink-0 overflow-auto border-r border-[#1e2638] py-2"
-            >
+            <ul aria-label="Candidate modules" className="w-56 shrink-0 overflow-auto border-r border-line p-1.5">
               {files.map((f) => (
                 <li key={f.path}>
                   <button
                     type="button"
                     onClick={() => setChosenFile(f.path)}
                     aria-current={shownFile?.path === f.path}
-                    className={`block w-full truncate px-3 py-1 text-left font-mono text-[11px] ${
-                      shownFile?.path === f.path ? "bg-sky-500/15 text-sky-300" : "text-slate-400 hover:text-slate-200"
+                    className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] ${
+                      shownFile?.path === f.path ? "bg-surface-3 text-fg" : "text-fg-2 hover:bg-hover"
                     }`}
                     title={`${f.path} (${f.line_count} lines)`}
                   >
-                    {f.path}
-                    {f.path === entry ? " (entry)" : ""}
+                    <span className="truncate font-mono text-[11.5px]">{f.path}</span>
+                    {f.path === entry && <span className="ml-auto shrink-0 text-[10.5px] text-fg-3">entry</span>}
                   </button>
                 </li>
               ))}
             </ul>
           )}
-          <div className="min-w-0 flex-1 overflow-auto p-3">
+          <div className="min-w-0 flex-1 overflow-auto">
             {shownFile && files.length > 1 && (
-              <p className="mb-2 font-mono text-[10px] text-slate-500">
-                {shownFile.path} · {shownFile.line_count} lines
-              </p>
+              <div className="sticky top-0 border-b border-line bg-surface px-4 py-1.5 text-[11.5px] text-fg-3">
+                <span className="font-mono text-fg-2">{shownFile.path}</span> · {shownFile.line_count} lines
+              </div>
             )}
-            <pre className="font-mono text-[11px] leading-relaxed text-slate-200">
+            <pre className="px-4 py-3 font-mono text-[11.5px] leading-relaxed text-fg-2">
               {shownFile?.code || `# ${project?.candidate.filename ?? "The candidate"} has not been generated yet.`}
             </pre>
           </div>
         </div>
       )}
-    </section>
+    </Panel>
   );
 }
