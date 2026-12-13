@@ -241,3 +241,64 @@ export interface ModernCodeResponse {
   seq: number;
   files: CandidateFile[];
 }
+
+export type RunGenerator = "agent" | "swarm";
+
+/** One post on the migration swarm's activity board (GET /api/swarm/{run_id}/board). */
+export interface SwarmMessage {
+  id: number;
+  run_id: string;
+  ts: string;
+  author: string;
+  mentions: string[];
+  kind: string;
+  task_id: string | null;
+  status: string | null;
+  text: string;
+  payload: Record<string, unknown>;
+}
+
+export interface SwarmCritique {
+  task_id: string;
+  attempt: number;
+  function: string;
+  legacy_behavior: string;
+  observed_divergence: string;
+  required_fix: string;
+  check: string;
+  evidence?: Record<string, unknown>;
+}
+
+export interface SwarmTask {
+  task_id: string;
+  title: string;
+  worker: string | null;
+  verifier: string | null;
+  owned_files: string[];
+  legacy_files: string[];
+  kind: string | null;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  updated_at: string;
+}
+
+export interface SwarmPlan {
+  mode: string;
+  max_workers: number;
+  workers: string[];
+  verifiers: string[];
+  pairing: Record<string, string>;
+  tasks: { id: string; title: string; worker: string; verifier: string; legacy_files: string[]; owned_files: string[] }[];
+  module_map: Record<string, string>;
+  rationale: string;
+}
+
+export interface SwarmBoardResponse {
+  run_id: string;
+  messages: SwarmMessage[];
+  plan: SwarmPlan | null;
+  max_attempts: number;
+  tasks: SwarmTask[];
+  last_id: number;
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import type { DemoTokensResponse, RoleKey, RuntimeMode } from "@/lib/types";
+import type { DemoTokensResponse, RoleKey, RunGenerator, RuntimeMode } from "@/lib/types";
 
 interface RoleSwitcherProps {
   tokens: DemoTokensResponse | null;
@@ -8,6 +8,10 @@ interface RoleSwitcherProps {
   onRoleChange: (role: RoleKey) => void;
   mode: RuntimeMode;
   onModeChange: (mode: RuntimeMode) => void;
+  generator: RunGenerator;
+  onGeneratorChange: (generator: RunGenerator) => void;
+  maxWorkers: number;
+  onMaxWorkersChange: (n: number) => void;
   isRunning: boolean;
   onStartRun: () => void;
   onResetDemo: () => void;
@@ -20,6 +24,10 @@ export function RoleSwitcher({
   onRoleChange,
   mode,
   onModeChange,
+  generator,
+  onGeneratorChange,
+  maxWorkers,
+  onMaxWorkersChange,
   isRunning,
   onStartRun,
   onResetDemo,
@@ -106,6 +114,41 @@ export function RoleSwitcher({
             >
               PRODUCTION
             </button>
+          </div>
+
+          {/* Generator: one modernizer agent, or the Coordinator / Worker / Verifier swarm */}
+          <div className="flex items-center gap-1 rounded-md border border-[#1e2638] bg-[#050608] p-1">
+            {(["agent", "swarm"] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => onGeneratorChange(g)}
+                title={g === "agent" ? "One modernizer agent writes the candidate" : "A Coordinator splits the work across parallel Workers, each paired with a Verifier"}
+                className={`rounded px-2.5 py-1 font-mono text-xs transition ${
+                  generator === g
+                    ? "bg-violet-500/20 text-violet-300 border border-violet-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {g === "agent" ? "Single agent" : "Swarm"}
+              </button>
+            ))}
+            {generator === "swarm" && (
+              <label className="flex items-center gap-1 pl-1 font-mono text-[11px] text-slate-400">
+                max workers
+                <select
+                  value={maxWorkers}
+                  onChange={(e) => onMaxWorkersChange(Number(e.target.value))}
+                  className="rounded border border-[#1e2638] bg-[#0b0e14] px-1 py-0.5 text-slate-200"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
           {/* Actions */}

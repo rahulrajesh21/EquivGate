@@ -64,6 +64,24 @@ def _stream_workflow(ctx: JobContext, workflow: Any, apply_approved: bool, messa
             ctx.check()  # cancellation / timeout / lease checks between events
 
 
+def swarm_job(ctx: JobContext) -> None:
+    """Loop 1 by the migration swarm (Coordinator, Workers, Verifiers) instead of the single modernizer."""
+    from control.worker import GeneratorStopped
+    from swarm.runner import run_swarm
+
+    outcome = run_swarm(
+        ctx.run_id,
+        max_workers=ctx.payload.get("max_workers"),
+        check=ctx.check,
+        progress=ctx.progress,
+        timeout_seconds=max(60, int(ctx.job["timeout_seconds"]) - 120),
+    )
+    if outcome.escalated:
+        tasks = ", ".join(f"{tid} ({next(t.title for t in outcome.plan.tasks if t.id == tid)})"
+                          for tid in sorted(outcome.escalated))
+        raise GeneratorStopped(f"Swarm escalated {len(outcome.escalated)} task(s) for human review: {tasks}")
+
+
 def build_job_handlers(pre_approval: Any | None = None, post_approval: Any | None = None) -> dict[str, Handler]:
     if pre_approval is None or post_approval is None:
         from agno_core.agents import get_runtime_db
@@ -73,7 +91,13 @@ def build_job_handlers(pre_approval: Any | None = None, post_approval: Any | Non
         pre_approval = pre_approval or build_pre_approval_workflow(db=db)
         post_approval = post_approval or build_post_approval_workflow(db=db)
 
+    def loop1(ctx: JobContext) -> None:
+        if ctx.payload.get("generator") == "swarm":
+            swarm_job(ctx)
+        else:
+            _stream_workflow(ctx, pre_approval, False, LOOP1_INPUT)
+
     return {
-        q.LOOP1: lambda ctx: _stream_workflow(ctx, pre_approval, False, LOOP1_INPUT),
+        q.LOOP1: loop1,
         q.LOOP2: lambda ctx: _stream_workflow(ctx, post_approval, True, loop2_input(ctx.run_id)),
     }

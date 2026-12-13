@@ -6,6 +6,7 @@ import { ComplianceGateCard } from "@/components/ComplianceGateCard";
 import { DiffInspector } from "@/components/DiffInspector";
 import { EquivalenceMeter } from "@/components/EquivalenceMeter";
 import { RoleSwitcher } from "@/components/RoleSwitcher";
+import { SwarmBoard } from "@/components/SwarmBoard";
 import { VirtualLedgerPanel } from "@/components/VirtualLedgerPanel";
 import {
   ApiError,
@@ -26,6 +27,7 @@ import type {
   ProjectInfo,
   ReplayReport,
   RoleKey,
+  RunGenerator,
   RunStatusResponse,
   RuntimeMode,
 } from "@/lib/types";
@@ -34,6 +36,9 @@ export default function HomePage() {
   const [tokens, setTokens] = useState<DemoTokensResponse | null>(null);
   const [activeRole, setActiveRole] = useState<RoleKey>("engineer");
   const [mode, setMode] = useState<RuntimeMode>("SHADOW");
+  const [generator, setGenerator] = useState<RunGenerator>("agent");
+  const [maxWorkers, setMaxWorkers] = useState(4);
+  const [runGenerator, setRunGenerator] = useState<RunGenerator | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [runStatus, setRunStatus] = useState<RunStatusResponse | null>(null);
   const [modernFiles, setModernFiles] = useState<ModernCodeResponse | null>(null);
@@ -97,8 +102,9 @@ export default function HomePage() {
     setCommitFeedback(null);
     setBackendError(null);
     try {
-      const res = await startRun(activeToken, mode);
+      const res = await startRun(activeToken, mode, { generator, maxWorkers });
       setRunId(res.run_id);
+      setRunGenerator(res.generator ?? generator);
       const status = await fetchRunStatus(res.run_id, activeToken);
       setRunStatus(status);
     } catch (err) {
@@ -117,6 +123,7 @@ export default function HomePage() {
     try {
       await resetDemo(activeToken);
       setRunId(null);
+      setRunGenerator(null);
       setRunStatus(null);
       setModernFiles(null);
     } catch (err) {
@@ -198,6 +205,10 @@ export default function HomePage() {
         }}
         mode={mode}
         onModeChange={setMode}
+        generator={generator}
+        onGeneratorChange={setGenerator}
+        maxWorkers={maxWorkers}
+        onMaxWorkersChange={setMaxWorkers}
         isRunning={isRunning}
         onStartRun={handleStartRun}
         onResetDemo={handleResetDemo}
@@ -209,6 +220,17 @@ export default function HomePage() {
           <div className="rounded border border-amber-500/50 bg-amber-950/30 px-4 py-2 font-mono text-xs text-amber-200">
             {backendError}
           </div>
+        </div>
+      )}
+
+      {runId && runGenerator === "swarm" && (
+        <div className="mx-auto mt-4 w-full max-w-[1600px] px-5">
+          <SwarmBoard
+            key={runId}
+            runId={runId}
+            token={activeToken}
+            live={!runStatus || ["CREATED", "GENERATING"].includes(runStatus.meta?.state ?? "CREATED")}
+          />
         </div>
       )}
 
