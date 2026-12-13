@@ -11,7 +11,7 @@
 Instead of trusting LLM self-checks or hand-picked unit tests, EquivGate runs the legacy and modern systems side by side on pinned training cases and a hidden per-run holdout set, comparing both outputs and database state row-for-row. It separates **unintended migration bugs** from **planned compliance rule changes** awaiting sign-off, gates production cutover behind role-based human approval, and issues a cryptographically signed (**Ed25519**) certificate backed by an immutable audit ledger.
 
 ---
-https://github.com/user-attachments/assets/6cd5c914-9225-4f27-ab3e-62f957330cd4
+https://github.com/user-attachments/assets/8a221977-717a-48ea-8366-74ff7e66493f
 
 ## 2. System Architecture
 
