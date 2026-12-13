@@ -36,9 +36,9 @@ CORE = [
     ROOT_DIR / "app.py",
     *(ROOT_DIR / "frontend" / d for d in ("app", "components", "lib")),
 ]
-CORE_SUFFIXES = {".py", ".ts", ".tsx", ".java"}
-# Plain English words a domain may also use for its own fields; they say nothing about insurance.
-GENERIC = {"status", "state", "name", "id"}
+CORE_SUFFIXES = {".py", ".ts", ".tsx", ".java", ".js"}
+# Plain English words a domain may also use for its own fields; they say nothing about domain logic.
+GENERIC = {"status", "state", "name", "id", "action", "actor_role", "revision", "role", "title", "workspaces"}
 # Insurance words that might appear in the core without being one of the plug-in's identifiers.
 # r"\bpolicy" keeps camelCase JDI names like "SuspendPolicy" from tripping on "policy".
 INSURANCE_WORDS = [
@@ -54,6 +54,13 @@ PAYROLL_WORDS = [r"\b" + w for w in ("payroll", "paystub", "withholding", "medic
 LOAN_WORDS = [r"\b" + w for w in (
     "loan", "borrower", "amortiz", "origination", "apr_bps", "collateral", "credit_score", "credit_limit",
     "below_floor", "fair_credit", "principal_outstanding", "monthly_payment", "total_interest",
+)]
+# And for the fourth domain (Node.js Notion workspace): core must have no Notion/workspace-rule terms either.
+NOTION_WORDS = [r"\b" + w for w in (
+    "notion", "notion_master", "executeNotionAction", "execute_modern_notion_action",
+    "trash_retention_days", "days_in_trash", "page_permissions", "activity_ledger",
+    "storage_kb", "block_delta", "free_block_limit", "free_guest_limit",
+    "trash_expired_15d", "trash_expired_30d", "page_locked", "page_in_trash", "already_in_trash",
 )]
 
 
@@ -88,12 +95,18 @@ def _core_files() -> list[Path]:
 
 
 def test_core_has_no_insurance_terms() -> None:
-    vocabulary = _plugin_vocabulary() | _plugin_vocabulary("payroll_tax") | _plugin_vocabulary("loan_origination")
+    vocabulary = (
+        _plugin_vocabulary()
+        | _plugin_vocabulary("payroll_tax")
+        | _plugin_vocabulary("loan_origination")
+        | _plugin_vocabulary("notion_workspace")
+    )
     assert {"claim_id", "deductible_applied", "filing_lag_days", "policy_accumulators"} <= vocabulary  # sanity
     assert {"stub_id", "employee_ytd", "net_pay", "age", "SENIOR_67"} <= vocabulary
     assert {"loan_id", "borrower_accounts", "monthly_payment", "credit_score", "BELOW_FLOOR_680"} <= vocabulary
+    assert {"event_id", "page_permissions", "activity_ledger", "days_in_trash", "TRASH_EXPIRED_15D"} <= vocabulary
     exact = re.compile(r"\b(" + "|".join(sorted(map(re.escape, vocabulary), key=len, reverse=True)) + r")\b")
-    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS + LOAN_WORDS), re.IGNORECASE)
+    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS + LOAN_WORDS + NOTION_WORDS), re.IGNORECASE)
     hits = []
     for path in _core_files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

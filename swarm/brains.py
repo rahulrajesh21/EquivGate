@@ -140,7 +140,9 @@ def render_order(order: WorkOrder) -> str:
     if used:
         parts.append(f"Other modules import from this one: {json.dumps(used)}.")
     if contract.get("module_map"):
-        parts.append("Module map (import other modules ONLY by their modern name; each keeps its legacy names):\n"
+        naming = ("each keeps its legacy names" if contract.get("language", "python") == "python"
+                  else "functions use snake_case and UPPER_CASE constants keep their name, matching each module's interface")
+        parts.append(f"Module map (import other modules ONLY by their modern name; {naming}):\n"
                      + "\n".join(f"- legacy {e['legacy']} -> `{e['module']}` ({e['modern']})" for e in contract["module_map"]))
     for rel, source in order.legacy_sources.items():
         parts.append(f"### Legacy source: {rel}\n```\n{source}\n```")

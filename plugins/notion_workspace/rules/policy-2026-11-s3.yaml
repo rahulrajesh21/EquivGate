@@ -1,0 +1,23 @@
+id: POLICY-2026-11-S3
+title: Extend workspace trash recovery retention window from 15 to 30 days
+source: plugins/notion_workspace/docs/data_retention_policy_2026_11.md#section-3--trash-recovery-retention-window
+effective_from: 2026-11-01
+effective_date_field: event_date
+applies_when: "action == 'RESTORE_PAGE' and 15 < days_in_trash <= 30"
+expected_change:
+  oracle: legacy_with_params
+  params: { trash_retention_days: 30 }
+also_changes:
+  - when: "action == 'RESTORE_PAGE' and days_in_trash > 30"
+    field: reason_code
+    from: TRASH_EXPIRED_15D
+    to: TRASH_EXPIRED_30D
+required_boundary_cases:
+  field: days_in_trash
+  values: [15, 16, 30, 31]
+approver_role: compliance_officer
+generator_hint: >-
+  Extend the trash recovery window from 15 days to 30 days without environment variables:
+  RESTORE_PAGE requests on pages with 15 < days_in_trash <= 30 succeed with status APPLIED and
+  reason_code RESTORED, and RESTORE_PAGE requests with days_in_trash > 30 return reason_code
+  TRASH_EXPIRED_30D instead of TRASH_EXPIRED_15D.

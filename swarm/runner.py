@@ -193,11 +193,13 @@ def run_swarm(
     board.post(
         plan.verifiers[0],
         f"Legacy reference ready for all verifiers: {reference['cases']} training cases"
-        + (f", {reference['probes']} recorded legacy calls across {len(reference['functions_probed'])} functions, "
-           f"{reference['uncovered_lines']} legacy lines the training cases never run."
+        + (f", {reference['probes']} recorded legacy calls across {len(reference['functions_probed'])} functions"
+           + (f", {reference['uncovered_lines']} legacy lines the training cases never run"
+              if reference.get("uncovered_lines") is not None else "")
+           + "."
            if plan.mode == "module" else ".")
         + (f" Reviewers ({mode}): each passing module is also checked with calls a model proposes."
-           if mode != "off" else ""),
+           if mode != "off" and plan.mode == "module" and plan.language == "python" else ""),
         kind="reference", payload={**reference, "review_mode": mode},
     )
     try:

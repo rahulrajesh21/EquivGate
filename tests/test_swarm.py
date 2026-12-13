@@ -194,12 +194,34 @@ def test_plan_splits_into_non_overlapping_module_tasks_with_capped_workers() -> 
         assert_disjoint([plan.tasks[0], plan.tasks[0]])
 
 
-def test_java_legacy_is_one_whole_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_java_and_node_legacy_split_into_bridged_module_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
     monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/loan_origination/project.yaml")
-    plan = plan_migration(load_project(), max_workers=4)
-    assert plan.mode == "whole" and len(plan.tasks) == 1 and plan.workers == ["Worker-1"]
-    assert plan.tasks[0].owned_files[0] == "modern_loan_engine.py"
-    assert len(plan.tasks[0].legacy_files) == 7
+    java_plan = plan_migration(load_project(), max_workers=4)
+    assert java_plan.mode == "module" and java_plan.language == "java" and len(java_plan.tasks) == 7
+    assert_disjoint(java_plan.tasks)
+    assert java_plan.workers == ["Worker-1", "Worker-2", "Worker-3", "Worker-4"]
+    assert java_plan.verifiers == ["Verifier-1", "Verifier-2"]
+    assert java_plan.tasks[-1].is_entry and java_plan.tasks[-1].owned_files == ("modern_loan_engine.py",)
+    loan_money = next(t for t in java_plan.tasks if t.owned_files == ("modern_loans/money.py",))
+    assert "ZERO" in loan_money.contract["constants"] and "format" in loan_money.contract["required_names"]
+
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
+    node_plan = plan_migration(load_project(), max_workers=4)
+    assert node_plan.mode == "module" and node_plan.language == "javascript" and len(node_plan.tasks) == 6
+    assert_disjoint(node_plan.tasks)
+    assert node_plan.tasks[-1].is_entry and node_plan.tasks[-1].owned_files == ("modern_notion_engine.py",)
+    perms = next(t for t in node_plan.tasks if t.owned_files == ("modern_notion/permissions.py",))
+    assert "ROLE_RANK" in perms.contract["constants"]
+    assert {"normalize_role", "effective_role", "authorize_action", "ROLE_RANK"} <= set(perms.contract["required_names"])
+
+    # A legacy system without a code_dir still falls back to a single whole-candidate task.
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/insurance_claims/project.yaml")
+    proj = load_project()
+    unsplit = replace(proj, legacy=replace(proj.legacy, code_dir=None))
+    whole_plan = plan_migration(unsplit, max_workers=4)
+    assert whole_plan.mode == "whole" and len(whole_plan.tasks) == 1 and whole_plan.workers == ["Worker-1"]
 
 
 def test_merge_refuses_files_from_two_branches() -> None:

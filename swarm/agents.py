@@ -245,11 +245,14 @@ class Verifier(AgentRuntime):
             review = verdict.summary.get("review") or {}
             reviewed = (f" Reviewer: {review['calls']} proposed call(s) behave identically."
                         if review.get("calls") else "")
+            replay_note = ("full replay deferred to integration" if replay.get("deferred")
+                           else f"{replay.get('matched')}/{replay.get('cases')} training cases equal"
+                                + (" (stubbed modules)" if replay.get("stubbed")
+                                   else f", {replay.get('db_row_diffs', 0)} state row differences"))
             self.post(
                 f"{tid} DONE: {', '.join(task.owned_files)} behaves like legacy {', '.join(task.legacy_files[:3])}"
                 f"{'...' if len(task.legacy_files) > 3 else ''}{self._with_rules()} on attempt {attempt}: {probe.get('probes', 0)} recorded "
-                f"call(s) identical, {replay.get('matched')}/{replay.get('cases')} training cases equal, "
-                f"{replay.get('db_row_diffs', 0)} state row differences.{reviewed} @{p.COORDINATOR}",
+                f"call(s) identical, {replay_note}.{reviewed} @{p.COORDINATOR}",
                 kind="verdict", task_id=tid, status=p.DONE,
                 payload={"attempt": attempt, "files": files, "evidence": verdict.summary},
             )

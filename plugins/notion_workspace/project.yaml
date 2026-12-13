@@ -1,0 +1,99 @@
+# EquivGate project: collaborative workspace blocks, permissions & retention, legacy Node.js/HTML/SQLite -> Python.
+id: notion-workspace
+title: Collaborative workspace blocks, permissions & retention (JavaScript/HTML legacy -> Python)
+case:
+  id_field: event_id
+  noun: event
+  noun_plural: events
+
+systems:
+  legacy:
+    type: node_function
+    module: entrypoint.js
+    function: executeNotionAction
+    params: { trash_retention_days: 15 }
+    code_dir: plugins/notion_workspace/legacy/engine
+  candidate:
+    type: sandboxed_python
+    filename: modern_notion_engine.py
+    entrypoint: execute_modern_notion_action
+    signature: execute_modern_notion_action(event, db_path)
+    layout:                         # suggested legacy -> modern modules (guidance for the generator)
+      - { legacy: entrypoint.js, modern: modern_notion_engine.py }
+      - { legacy: storage_math.js, modern: modern_notion/storage_math.py }
+      - { legacy: permissions.js, modern: modern_notion/permissions.py }
+      - { legacy: retention.js, modern: modern_notion/retention.py }
+      - { legacy: quota.js, modern: modern_notion/quota.py }
+      - { legacy: page_store.js, modern: modern_notion/page_store.py }
+
+state:
+  type: sqlite_file
+  baseline: data/notion_master.db
+  seed: plugins.notion_workspace.fixtures.seed_data:seed_baseline
+  tables:
+    workspaces:
+      key: workspace_id
+      columns: [workspace_id, plan_tier, block_count, guest_count, storage_kb, last_event_id]
+    pages:
+      key: page_id
+      columns: [page_id, workspace_id, parent_page_id, title, is_trashed, days_in_trash, is_locked, public_access, block_count, revision]
+    page_permissions:
+      key: permission_id
+      columns: [permission_id, page_id, principal, role, is_guest, status]
+    activity_ledger:
+      key: event_id
+      case_key: event_id
+      columns: [event_id, workspace_id, page_id, action, actor_role, status, reason_code, resulting_role, block_delta, storage_kb_delta]
+
+inputs:
+  train: plugins/notion_workspace/fixtures/events_40.json
+  holdout_generator: plugins.notion_workspace.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      workspace_id: exact
+      page_id: exact
+      status: exact
+      reason_code: exact
+      resulting_role: exact
+      block_delta: exact
+      storage_kb_delta: decimal(places=2)
+    drift_field: storage_kb_delta
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: reason_code
+  partitions:
+    days_in_trash:
+      - { label: "0-15d", max: 15 }
+      - { label: "16-30d", min: 16, max: 30 }
+      - { label: "31+d", min: 31 }
+  categorical: [action, actor_role, is_guest]
+
+rules_dir: plugins/notion_workspace/rules
+
+generator:
+  documents: [plugins/notion_workspace/docs/data_retention_policy_2026_11.md]
+  discovery_brief: >-
+    Document every collaborative workspace rule across the legacy Node.js modules: role hierarchy
+    NONE < VIEWER < COMMENTER < EDITOR < OWNER and effective max role (permissions.js), SHARE_PAGE
+    requiring OWNER, TRASH_PAGE/RESTORE_PAGE requiring EDITOR+, and locked pages allowing only OWNER
+    for CREATE_BLOCK/UPDATE_PAGE with PAGE_LOCKED (permissions.js); free-tier workspace limits of
+    1000 blocks (FREE_BLOCK_LIMIT) and 5 distinct guests (FREE_GUEST_LIMIT) in quota.js; half-even
+    banker's rounding to hundredths of a KB in storage_math.js; trash state guards ALREADY_IN_TRASH,
+    NOT_IN_TRASH, PAGE_IN_TRASH, and 15-day TRASH_EXPIRED_15D limit in retention.js; and exact updates
+    to workspaces, pages, page_permissions, and activity_ledger in page_store.js / entrypoint.js.
+  audit_brief: >-
+    Compare Workspace Data Retention Policy 2026-11 Section 3 (extending trash recovery retention window
+    to 30 days) with the legacy 15-day retention limit (retention.js / entrypoint.js), and list every
+    event and downstream page edit affected.
+  build_brief: >-
+    Translate the legacy JavaScript modules into self-contained Python using sqlite3 and decimal.Decimal.
+    Preserve integer/Decimal ROUND_HALF_EVEN to 0.01 KB for storage_kb_delta, exact free-tier quotas
+    (1000 blocks, 5 new guests), effective max(actor_role, explicit permission), page lock rules, and
+    the 15-day trash retention limit (TRASH_EXPIRED_15D) unless a rule approval extends it to 30 days.
+
+approvals:
+  approver_label: Workspace Governance
