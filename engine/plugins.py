@@ -13,10 +13,17 @@ table name and parameter comes from the project config (see engine/project.py).
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import importlib
 import json
+import os
 import shutil
+import signal
 import sqlite3
+import subprocess
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Protocol, Sequence
@@ -100,6 +107,14 @@ class PythonFunctionSystem:
     def callable(self) -> Callable[..., Observation]:
         return import_object(f"{self.module}:{self.function}")
 
+    def source_files(self) -> list[Path]:
+        return sorted(self.code_dir.rglob("*.py")) if self.code_dir else []
+
+    def hash_entries(self) -> list[tuple[str, Path]]:
+        if not self.code_dir:
+            return []
+        return [(str(p.relative_to(self.code_dir)), p) for p in self.source_files()]
+
     def with_params(self, extra: dict[str, Any]) -> "PythonFunctionSystem":
         return PythonFunctionSystem(self.module, self.function, {**self.params, **extra}, self.code_dir)
 
@@ -110,20 +125,234 @@ class PythonFunctionSystem:
         fn = self.callable
         return [fn(case, str(state.location), **self.params) for case in cases]
 
+    def run_batch_with_coverage(
+        self, cases: Sequence[Case], state: StateHandle
+    ) -> tuple[list[Observation], set[int], set[int]]:
+        from engine.coverage import executable_lines, trace_lines
+
+        fn = self.callable
+        with trace_lines(fn) as hits:
+            results = self.run_batch(cases, state)
+        return results, executable_lines(fn), hits
+
+
+_JAVA_COMPILE_LOCK = threading.Lock()
+
 
 @dataclass
-class SandboxedPythonSystem:
-    """Untrusted candidate code: `entrypoint(case, state_location)` run in the isolated sandbox."""
+class JavaMethodSystem:
+    """A legacy system implemented as a static Java method run in an isolated JVM batch process."""
 
-    code_path: Path
-    entrypoint: str
-    timeout_seconds: int = 8
+    main_class: str
+    method: str
+    code_dir: Path
+    params: dict[str, Any] = field(default_factory=dict)
+    runner_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent / "java_runner")
+    cache_root: Path = field(default_factory=lambda: Path(__file__).resolve().parent.parent / "data" / "java_cache")
+    timeout_seconds: int = 30
+
+    def source_files(self) -> list[Path]:
+        return sorted(self.code_dir.rglob("*.java")) if self.code_dir else []
+
+    def hash_entries(self) -> list[tuple[str, Path]]:
+        runner_sources = sorted(self.runner_dir.rglob("*.java"))
+        legacy_sources = self.source_files()
+        entries = [(f"runner/{p.relative_to(self.runner_dir)}", p) for p in runner_sources]
+        if self.code_dir:
+            entries.extend((f"legacy/{p.relative_to(self.code_dir)}", p) for p in legacy_sources)
+        return entries
+
+    def with_params(self, extra: dict[str, Any]) -> "JavaMethodSystem":
+        return JavaMethodSystem(
+            self.main_class,
+            self.method,
+            self.code_dir,
+            {**self.params, **extra},
+            self.runner_dir,
+            self.cache_root,
+            self.timeout_seconds,
+        )
+
+    def _all_sources(self) -> list[Path]:
+        runner_sources = sorted(self.runner_dir.rglob("*.java"))
+        legacy_sources = self.source_files()
+        if not legacy_sources:
+            raise SystemRunError(f"No Java source files found in {self.code_dir}")
+        return runner_sources + legacy_sources
+
+    def _compile_digest(self, sources: Sequence[Path]) -> str:
+        digest = hashlib.sha256()
+        for path in sources:
+            base = self.runner_dir if path.is_relative_to(self.runner_dir) else self.code_dir
+            digest.update(str(path.relative_to(base)).encode() + b"\0" + path.read_bytes() + b"\0")
+        return digest.hexdigest()
+
+    def ensure_compiled(self) -> Path:
+        javac = shutil.which("javac")
+        if javac is None:
+            raise SystemRunError("Java compiler (javac) is required to run Java legacy systems")
+        sources = self._all_sources()
+        digest = self._compile_digest(sources)
+        classes_dir = self.cache_root / digest
+        marker = classes_dir / ".compiled"
+        if marker.exists():
+            return classes_dir
+        with _JAVA_COMPILE_LOCK:
+            if marker.exists():
+                return classes_dir
+            self.cache_root.mkdir(parents=True, exist_ok=True)
+            lock_path = self.cache_root / f".{digest}.lock"
+            with open(lock_path, "a+", encoding="utf-8") as lock_file:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    if marker.exists():
+                        return classes_dir
+                    staging = Path(tempfile.mkdtemp(prefix=f".compiling-{digest[:8]}-", dir=self.cache_root))
+                    try:
+                        proc = subprocess.run(
+                            [javac, "-g", "-d", str(staging), *(str(p) for p in sources)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if proc.returncode != 0:
+                            raise SystemRunError(
+                                f"Java compilation failed:\n{(proc.stderr or proc.stdout).strip()}"
+                            )
+                        (staging / ".compiled").write_text(digest, encoding="utf-8")
+                        if not marker.exists():
+                            if classes_dir.exists():
+                                shutil.rmtree(classes_dir, ignore_errors=True)
+                            staging.rename(classes_dir)
+                    except OSError as exc:
+                        if marker.exists():
+                            return classes_dir
+                        raise SystemRunError(f"Java compilation failed: {exc}") from exc
+                    finally:
+                        shutil.rmtree(staging, ignore_errors=True)
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        return classes_dir
+
+    @staticmethod
+    def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+
+    def _invoke(
+        self, cases: Sequence[Case], state: StateHandle, *, trace_coverage: bool
+    ) -> tuple[list[Observation], set[int], set[int]]:
+        java_bin = shutil.which("java")
+        if java_bin is None:
+            raise SystemRunError("Java runtime (java) is required to run Java legacy systems")
+        if shutil.which("sqlite3") is None:
+            raise SystemRunError("sqlite3 CLI is required by the Java legacy state bridge")
+        classes_dir = self.ensure_compiled()
+        legacy_sources = [str(p.relative_to(self.code_dir)).replace(os.sep, "/") for p in self.source_files()]
+        with tempfile.TemporaryDirectory(prefix="equivgate-java-") as tmpdir:
+            tmp = Path(tmpdir)
+            in_path = tmp / "input.json"
+            out_path = tmp / "output.json"
+            cov_path = tmp / "coverage.json"
+            in_path.write_text(
+                json.dumps(
+                    {
+                        "class_name": self.main_class,
+                        "method_name": self.method,
+                        "db_path": str(state.location),
+                        "params": self.params,
+                        "cases": list(cases),
+                        "legacy_sources": legacy_sources,
+                        "preload_legacy_classes": trace_coverage,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            if trace_coverage:
+                cmd = [
+                    java_bin,
+                    "-cp",
+                    str(classes_dir),
+                    "com.equivgate.runtime.JdiLineTracer",
+                    str(classes_dir),
+                    self.main_class,
+                    str(in_path),
+                    str(out_path),
+                    str(cov_path),
+                ]
+            else:
+                cmd = [
+                    java_bin,
+                    "-cp",
+                    str(classes_dir),
+                    "com.equivgate.runtime.EquivGateRunner",
+                    str(in_path),
+                    str(out_path),
+                ]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                self._kill_process_group(proc)
+                raise SystemRunError(f"Java legacy system exceeded {self.timeout_seconds}s timeout") from exc
+            except Exception:
+                self._kill_process_group(proc)
+                raise
+            if proc.returncode != 0:
+                err = (stderr or stdout or f"Exit code {proc.returncode}").strip()
+                raise SystemRunError(f"Java legacy system failed: {err}")
+            try:
+                results = json.loads(out_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError) as exc:
+                raise SystemRunError(f"Java legacy system returned invalid JSON output: {exc}") from exc
+            if not isinstance(results, list):
+                raise SystemRunError(f"Expected list output from Java legacy system, got {type(results).__name__}")
+            if not trace_coverage:
+                return results, set(), set()
+            cov = json.loads(cov_path.read_text(encoding="utf-8"))
+            return results, set(int(x) for x in cov.get("total") or []), set(int(x) for x in cov.get("covered") or [])
 
     def run(self, case: Case, state: StateHandle) -> Observation:
         return self.run_batch([case], state)[0]
 
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
-        out = run_candidate_sandbox(list(cases), state.location, self.code_path, self.entrypoint, self.timeout_seconds)
+        return self._invoke(cases, state, trace_coverage=False)[0]
+
+    def run_batch_with_coverage(
+        self, cases: Sequence[Case], state: StateHandle
+    ) -> tuple[list[Observation], set[int], set[int]]:
+        return self._invoke(cases, state, trace_coverage=True)
+
+
+@dataclass
+class SandboxedPythonSystem:
+    """Untrusted candidate code (one or more modules): `entrypoint(case, state_location)` run in the sandbox."""
+
+    code_path: Path  # a directory of modules, or a single .py file
+    entrypoint: str
+    timeout_seconds: int = 8
+    entry_module: str | None = None  # dotted module defining `entrypoint`, when code_path is a directory
+
+    def run(self, case: Case, state: StateHandle) -> Observation:
+        return self.run_batch([case], state)[0]
+
+    def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
+        out = run_candidate_sandbox(list(cases), state.location, self.code_path, self.entrypoint, self.timeout_seconds,
+                                    entry_module=self.entry_module)
         if not out.get("ok"):
             raise SystemRunError(out.get("error", "Unknown sandbox error"))
         return out["results"]
@@ -186,12 +415,17 @@ class FixtureInputSource:
 class LegacyWithParamsOracle:
     """Expected outputs under approved rules: the legacy system re-run with the rules' parameters."""
 
-    legacy: PythonFunctionSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem
 
     def expected(self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle) -> list[Observation]:
+        return self.expected_with_coverage(cases, rules, state)[0]
+
+    def expected_with_coverage(
+        self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle
+    ) -> tuple[list[Observation], set[int], set[int]]:
         params: dict[str, Any] = {}
         for rule in rules:
             if rule.oracle != "legacy_with_params":
                 raise ValueError(f"Rule {rule.id} needs oracle '{rule.oracle}', which this project does not provide")
             params.update(rule.params)
-        return self.legacy.with_params(params).run_batch(cases, state)
+        return self.legacy.with_params(params).run_batch_with_coverage(cases, state)

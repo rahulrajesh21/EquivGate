@@ -1,5 +1,9 @@
 """Scoped Agno tools for the generator: read the legacy system and rules, read and submit candidates.
 
+A candidate may be one module or a package of many (one per legacy file, say). The generator stages
+files with write_candidate_file and submits them together with submit_candidate; write_candidate
+replaces the entry module and submits at once.
+
 What the tools expose comes from the active project config (engine/project.py): which legacy
 files, which documents, which rules and which baseline state. No tool can see holdout cases.
 """
@@ -13,7 +17,7 @@ from typing import Any
 from agno.run import RunContext
 from agno.tools import tool
 
-from control.candidates import CandidateRegistry, CandidateRejected
+from control.candidates import CandidateDrafts, CandidateRegistry, CandidateRejected
 from engine.plugins import StateHandle
 from engine.project import load_project
 
@@ -65,26 +69,84 @@ def _run_id_from(run_context: RunContext | None) -> str | None:
 
 
 @tool
-def read_candidate(run_context: RunContext | None = None) -> str:
-    """Read this run's latest candidate module, if one has been submitted."""
+def read_candidate(path: str = "", run_context: RunContext | None = None) -> str:
+    """Read this run's candidate. With no path: list its files (and show the entry module).
+    With a path: that file's source. Staged, unsubmitted edits are shown in preference to the latest submission."""
     run_id = _run_id_from(run_context)
     if run_id is None:
         return "No run is bound to this session; cannot read a candidate."
-    registry = CandidateRegistry()
-    latest = registry.latest(run_id)
-    if latest is None:
+    files, origin = CandidateDrafts().current(run_id)
+    if not files:
         return "No candidate has been submitted for this run yet."
-    return registry.code(latest["sha256"])
+    entry = load_project().candidate.filename
+    if path:
+        if path not in files:
+            return f"The candidate has no file {path!r}. Files: {sorted(files)}"
+        return files[path]
+    if len(files) == 1 and entry in files:
+        return files[entry]
+    return json.dumps(
+        {
+            "origin": origin,  # draft = staged but not submitted; latest = the last submitted candidate
+            "entry": entry,
+            "files": [{"path": p, "lines": len(code.splitlines())} for p, code in sorted(files.items())],
+            "entry_source": files.get(entry, ""),
+        },
+        indent=2,
+    )
 
 
 @tool
 def write_candidate(python_code: str, run_context: RunContext | None = None) -> str:
-    """Submit the complete candidate module as this run's next candidate (stored by hash)."""
+    """Replace the candidate's entry module with this complete source and submit the candidate at once.
+    Other modules of the candidate (if any) are kept as they are."""
+    run_id = _run_id_from(run_context)
+    if run_id is None:
+        return json.dumps({"ok": False, "error": "No run is bound to this session"})
+    drafts = CandidateDrafts()
+    try:
+        drafts.write(run_id, load_project().candidate.filename, _strip_code_fences(python_code))
+        info = drafts.submit(run_id, source="modernizer_agent")
+    except CandidateRejected as exc:
+        return json.dumps({"ok": False, "rejected": True, "error": str(exc)})
+    return json.dumps({"ok": True, **info})
+
+
+@tool
+def write_candidate_file(path: str, python_code: str, run_context: RunContext | None = None) -> str:
+    """Stage one module of the candidate (a relative .py path such as modern/rates.py). Nothing is
+    verified until submit_candidate() is called; unchanged modules are kept."""
     run_id = _run_id_from(run_context)
     if run_id is None:
         return json.dumps({"ok": False, "error": "No run is bound to this session"})
     try:
-        info = CandidateRegistry().submit(run_id, _strip_code_fences(python_code), source="modernizer_agent")
+        files = CandidateDrafts().write(run_id, path, _strip_code_fences(python_code))
+    except CandidateRejected as exc:
+        return json.dumps({"ok": False, "rejected": True, "error": str(exc)})
+    return json.dumps({"ok": True, "staged": path, "files": sorted(files)})
+
+
+@tool
+def delete_candidate_file(path: str, run_context: RunContext | None = None) -> str:
+    """Remove one module from the staged candidate."""
+    run_id = _run_id_from(run_context)
+    if run_id is None:
+        return json.dumps({"ok": False, "error": "No run is bound to this session"})
+    try:
+        files = CandidateDrafts().delete(run_id, path)
+    except CandidateRejected as exc:
+        return json.dumps({"ok": False, "rejected": True, "error": str(exc)})
+    return json.dumps({"ok": True, "deleted": path, "files": sorted(files)})
+
+
+@tool
+def submit_candidate(run_context: RunContext | None = None) -> str:
+    """Submit every staged module together as this run's next candidate (stored by hash)."""
+    run_id = _run_id_from(run_context)
+    if run_id is None:
+        return json.dumps({"ok": False, "error": "No run is bound to this session"})
+    try:
+        info = CandidateDrafts().submit(run_id, source="modernizer_agent")
     except CandidateRejected as exc:
         return json.dumps({"ok": False, "rejected": True, "error": str(exc)})
     return json.dumps({"ok": True, **info})
@@ -99,8 +161,9 @@ def commit_cutover_release(  # not given to any agent; called by the API after t
 ) -> str:
     """Release the certified candidate, identified by hash (subject to write_interception_hook).
 
-    The deploy target receives the artifact `candidate_sha256` from the artifact store, never a
-    file path, so the code that ships is byte-for-byte the code the certificate covers.
+    The deploy target receives the candidate `candidate_sha256` (its manifest, naming every module's
+    hash) from the artifact store, never a file path, so the code that ships is byte-for-byte the
+    code the certificate covers.
     """
     session_state = getattr(run_context, "session_state", None) or {}
     run_id = str(session_state.get("run_id") or getattr(run_context, "run_id", None) or "unknown")

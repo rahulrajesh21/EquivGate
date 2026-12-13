@@ -1,0 +1,402 @@
+[
+  {
+    "loan_id": "LN-101",
+    "account_id": "ACC-2001",
+    "origination_date": "2026-09-03",
+    "requested_principal": "24000.00",
+    "term_months": 24,
+    "credit_score": 780,
+    "annual_revenue": "650000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-102",
+    "account_id": "ACC-2002",
+    "origination_date": "2026-09-03",
+    "requested_principal": "16000.00",
+    "term_months": 36,
+    "credit_score": 735,
+    "annual_revenue": "320000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-103",
+    "account_id": "ACC-2003",
+    "origination_date": "2026-09-03",
+    "requested_principal": "12000.00",
+    "term_months": 48,
+    "credit_score": 695,
+    "annual_revenue": "480000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-104",
+    "account_id": "ACC-2004",
+    "origination_date": "2026-09-03",
+    "requested_principal": "24000.00",
+    "term_months": 60,
+    "credit_score": 710,
+    "annual_revenue": "45000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-105",
+    "account_id": "ACC-2005",
+    "origination_date": "2026-09-03",
+    "requested_principal": "10000.00",
+    "term_months": 24,
+    "credit_score": 618,
+    "annual_revenue": "200000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-106",
+    "account_id": "ACC-2006",
+    "origination_date": "2026-09-03",
+    "requested_principal": "14000.00",
+    "term_months": 36,
+    "credit_score": 655,
+    "annual_revenue": "300000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-107",
+    "account_id": "ACC-2007",
+    "origination_date": "2026-09-03",
+    "requested_principal": "18000.00",
+    "term_months": 48,
+    "credit_score": 668,
+    "annual_revenue": "280000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-108",
+    "account_id": "ACC-2008",
+    "origination_date": "2026-09-03",
+    "requested_principal": "25000.00",
+    "term_months": 60,
+    "credit_score": 655,
+    "annual_revenue": "250000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-109",
+    "account_id": "ACC-2009",
+    "origination_date": "2026-09-03",
+    "requested_principal": "20000.00",
+    "term_months": 24,
+    "credit_score": 685,
+    "annual_revenue": "500000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-110",
+    "account_id": "ACC-2010",
+    "origination_date": "2026-09-03",
+    "requested_principal": "12000.00",
+    "term_months": 36,
+    "credit_score": 765,
+    "annual_revenue": "400000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-201",
+    "account_id": "ACC-2001",
+    "origination_date": "2026-09-17",
+    "requested_principal": "24400.00",
+    "term_months": 36,
+    "credit_score": 780,
+    "annual_revenue": "650000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-202",
+    "account_id": "ACC-2002",
+    "origination_date": "2026-09-17",
+    "requested_principal": "16400.00",
+    "term_months": 48,
+    "credit_score": 735,
+    "annual_revenue": "320000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-203",
+    "account_id": "ACC-2003",
+    "origination_date": "2026-09-17",
+    "requested_principal": "12000.00",
+    "term_months": 60,
+    "credit_score": 695,
+    "annual_revenue": "480000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-204",
+    "account_id": "ACC-2004",
+    "origination_date": "2026-09-17",
+    "requested_principal": "24400.00",
+    "term_months": 24,
+    "credit_score": 710,
+    "annual_revenue": "45000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-205",
+    "account_id": "ACC-2005",
+    "origination_date": "2026-09-17",
+    "requested_principal": "10400.00",
+    "term_months": 36,
+    "credit_score": 618,
+    "annual_revenue": "200000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-206",
+    "account_id": "ACC-2006",
+    "origination_date": "2026-09-17",
+    "requested_principal": "14400.00",
+    "term_months": 48,
+    "credit_score": 655,
+    "annual_revenue": "300000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-207",
+    "account_id": "ACC-2007",
+    "origination_date": "2026-09-17",
+    "requested_principal": "18400.00",
+    "term_months": 60,
+    "credit_score": 668,
+    "annual_revenue": "280000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-208",
+    "account_id": "ACC-2008",
+    "origination_date": "2026-09-17",
+    "requested_principal": "25000.00",
+    "term_months": 24,
+    "credit_score": 705,
+    "annual_revenue": "250000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-209",
+    "account_id": "ACC-2009",
+    "origination_date": "2026-09-17",
+    "requested_principal": "20400.00",
+    "term_months": 36,
+    "credit_score": 685,
+    "annual_revenue": "500000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-210",
+    "account_id": "ACC-2010",
+    "origination_date": "2026-09-17",
+    "requested_principal": "12400.00",
+    "term_months": 48,
+    "credit_score": 765,
+    "annual_revenue": "400000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-301",
+    "account_id": "ACC-2001",
+    "origination_date": "2026-10-01",
+    "requested_principal": "24800.00",
+    "term_months": 48,
+    "credit_score": 780,
+    "annual_revenue": "650000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-302",
+    "account_id": "ACC-2002",
+    "origination_date": "2026-10-01",
+    "requested_principal": "16800.00",
+    "term_months": 60,
+    "credit_score": 735,
+    "annual_revenue": "320000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-303",
+    "account_id": "ACC-2003",
+    "origination_date": "2026-10-01",
+    "requested_principal": "12000.00",
+    "term_months": 24,
+    "credit_score": 695,
+    "annual_revenue": "480000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-304",
+    "account_id": "ACC-2004",
+    "origination_date": "2026-10-01",
+    "requested_principal": "24800.00",
+    "term_months": 36,
+    "credit_score": 710,
+    "annual_revenue": "45000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-305",
+    "account_id": "ACC-2005",
+    "origination_date": "2026-10-01",
+    "requested_principal": "10800.00",
+    "term_months": 48,
+    "credit_score": 618,
+    "annual_revenue": "200000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-306",
+    "account_id": "ACC-2006",
+    "origination_date": "2026-10-01",
+    "requested_principal": "14800.00",
+    "term_months": 60,
+    "credit_score": 655,
+    "annual_revenue": "300000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-307",
+    "account_id": "ACC-2007",
+    "origination_date": "2026-10-01",
+    "requested_principal": "18800.00",
+    "term_months": 24,
+    "credit_score": 668,
+    "annual_revenue": "280000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-308",
+    "account_id": "ACC-2008",
+    "origination_date": "2026-10-01",
+    "requested_principal": "25000.00",
+    "term_months": 36,
+    "credit_score": 655,
+    "annual_revenue": "250000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-309",
+    "account_id": "ACC-2009",
+    "origination_date": "2026-10-01",
+    "requested_principal": "20800.00",
+    "term_months": 48,
+    "credit_score": 685,
+    "annual_revenue": "500000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-310",
+    "account_id": "ACC-2010",
+    "origination_date": "2026-10-01",
+    "requested_principal": "0.00",
+    "term_months": 60,
+    "credit_score": 765,
+    "annual_revenue": "400000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-401",
+    "account_id": "ACC-2001",
+    "origination_date": "2026-10-15",
+    "requested_principal": "25200.00",
+    "term_months": 60,
+    "credit_score": 780,
+    "annual_revenue": "650000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-402",
+    "account_id": "ACC-2002",
+    "origination_date": "2026-10-15",
+    "requested_principal": "17200.00",
+    "term_months": 24,
+    "credit_score": 735,
+    "annual_revenue": "320000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-403",
+    "account_id": "ACC-2003",
+    "origination_date": "2026-10-15",
+    "requested_principal": "12000.00",
+    "term_months": 36,
+    "credit_score": 695,
+    "annual_revenue": "480000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-404",
+    "account_id": "ACC-2004",
+    "origination_date": "2026-10-15",
+    "requested_principal": "25200.00",
+    "term_months": 48,
+    "credit_score": 710,
+    "annual_revenue": "45000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-405",
+    "account_id": "ACC-2005",
+    "origination_date": "2026-10-15",
+    "requested_principal": "11200.00",
+    "term_months": 60,
+    "credit_score": 618,
+    "annual_revenue": "200000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-406",
+    "account_id": "ACC-2006",
+    "origination_date": "2026-10-15",
+    "requested_principal": "15200.00",
+    "term_months": 24,
+    "credit_score": 655,
+    "annual_revenue": "300000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-407",
+    "account_id": "ACC-2007",
+    "origination_date": "2026-10-15",
+    "requested_principal": "19200.00",
+    "term_months": 36,
+    "credit_score": 668,
+    "annual_revenue": "280000.00",
+    "collateral_tier": "UNSECURED"
+  },
+  {
+    "loan_id": "LN-408",
+    "account_id": "ACC-2008",
+    "origination_date": "2026-10-15",
+    "requested_principal": "25000.00",
+    "term_months": 48,
+    "credit_score": 655,
+    "annual_revenue": "250000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-409",
+    "account_id": "ACC-2009",
+    "origination_date": "2026-10-15",
+    "requested_principal": "21200.00",
+    "term_months": 60,
+    "credit_score": 685,
+    "annual_revenue": "500000.00",
+    "collateral_tier": "SECURED"
+  },
+  {
+    "loan_id": "LN-410",
+    "account_id": "ACC-2010",
+    "origination_date": "2026-10-15",
+    "requested_principal": "13200.00",
+    "term_months": 121,
+    "credit_score": 765,
+    "annual_revenue": "400000.00",
+    "collateral_tier": "UNSECURED"
+  }
+]

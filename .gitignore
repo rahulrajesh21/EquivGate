@@ -10,3 +10,4 @@ data/artifacts/
 workspace/runs/
 data/*.pem
 data/ledger-export/
+data/java_cache/

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from engine.classifier import classify
-from engine.coverage import coverage_report, trace_lines
+from engine.coverage import coverage_report
 from engine.ledger import canonical_json
 from engine.plugins import SystemRunError
 from engine.project import Project
@@ -53,20 +53,19 @@ def run_replay(
     }
 
     prefix = Path(clones_dir) / f"run_{run_id}_iter_{iteration}_{split}"
-    legacy_fn = project.legacy.callable
     legacy_state = project.state.fork(baseline, Path(f"{prefix}_legacy.db"))
-    with trace_lines(legacy_fn) as hits:
-        legacy_results = project.legacy.run_batch(clean, legacy_state)
+    legacy_results, total_lines, hits = project.legacy.run_batch_with_coverage(clean, legacy_state)
     legacy_snapshot = project.state.snapshot(legacy_state)
 
     expected_results, expected_snapshot = legacy_results, legacy_snapshot
     if approved:
         oracle_state = project.state.fork(baseline, Path(f"{prefix}_oracle.db"))
-        with trace_lines(legacy_fn) as hits:
-            expected_results = project.oracle.expected(clean, [project.rule(r) for r in approved], oracle_state)
+        expected_results, total_lines, hits = project.oracle.expected_with_coverage(
+            clean, [project.rule(r) for r in approved], oracle_state
+        )
         expected_snapshot = project.state.snapshot(oracle_state)
 
-    coverage = coverage_report(list(cases), expected_results, legacy_fn, hits, required_boundary_cases or {},
+    coverage = coverage_report(list(cases), expected_results, total_lines, hits, required_boundary_cases or {},
                                project.coverage)
     base = {
         "run_id": run_id,

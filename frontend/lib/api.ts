@@ -1,6 +1,7 @@
 import type {
   CutoverCertificateResponse,
   DemoTokensResponse,
+  ModernCodeResponse,
   ProjectInfo,
   RunStatusResponse,
   RuntimeMode,
@@ -98,7 +99,7 @@ export async function commitCutover(
 export async function fetchModernCode(
   token: string,
   runId: string
-): Promise<{ exists: boolean; code: string; line_count: number; sha256: string | null; seq: number }> {
+): Promise<ModernCodeResponse> {
   return requestJson(`/api/workspace/modern-code?run_id=${encodeURIComponent(runId)}`, token);
 }
 

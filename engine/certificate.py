@@ -19,7 +19,7 @@ from engine.project import load_project
 from engine.audit_store import AuditStore
 
 
-CERTIFICATE_VERSION = 4
+CERTIFICATE_VERSION = 5
 EVIDENCE_KINDS = {"RUN_CREATED", "INPUTS_PINNED", "CANDIDATE_SUBMITTED", "REPLAY_RECORDED", "RULING_RECORDED"}
 
 
@@ -101,7 +101,10 @@ def build_certificate_body(engine: Engine, run_id: str, conn: Connection | None 
             "sha256": final_sha or "",
             "seq": certified_candidate["seq"] if certified_candidate else None,
             "line_count": certified_candidate["line_count"] if certified_candidate else 0,
-            "path": f"artifacts/sha256/{final_sha[:2]}/{final_sha}" if final_sha else "",
+            "path": f"artifacts/sha256/{final_sha[:2]}/{final_sha}" if final_sha else "",  # the manifest
+            "entry": (certified_candidate or {}).get("entry"),
+            # Every module of the candidate, by hash: the manifest above names exactly these.
+            "files": (certified_candidate or {}).get("files") or [],
         },
         "inputs": pinned,
         "coverage": {
@@ -152,7 +155,9 @@ def render_markdown(body: dict[str, Any], signature: dict[str, Any] | None = Non
         "",
         f"- **Generated At:** {body['generated_at']}",
         f"- **Cutover Ready:** `{body['cutover_ready']}`",
-        f"- **Modern Artifact:** candidate #{art['seq']} (`{art['line_count']}` lines, sha256 `{art['sha256']}`)",
+        f"- **Modern Artifact:** candidate #{art['seq']} ({len(art.get('files') or [])} module(s), "
+        f"`{art['line_count']}` lines, manifest sha256 `{art['sha256']}`)",
+        *[f"  - `{f['path']}`: {f['lines']} lines, sha256 `{f['sha256'][:16]}…`" for f in art.get("files") or []],
         f"- **Project:** `{body['project']['id']}` (config sha256 `{(body['project']['sha256'] or '')[:16]}…`)",
         f"- **Legacy code sha256:** `{(body['legacy_code_sha256'] or '')[:16]}…`",
         "- **Inputs (pinned at creation):** " + ", ".join(

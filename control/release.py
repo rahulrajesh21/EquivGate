@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import Engine, select
 
 from control import db
+from control.candidates import CandidateRegistry
 from engine import ledger, signing
 from engine.artifacts import ArtifactIntegrityError, ArtifactStore
 from engine.certificate import latest_certificate
@@ -67,9 +68,16 @@ def verify_run_certificate(engine: Engine, run_id: str, artifacts: ArtifactStore
         ).first()
     if latest_row is None or latest_row.sha256 != candidate_sha:
         problems.append("Candidate registry's latest candidate differs from the certified one")
+    # Every module: the manifest and each file it names must read back with their hashes intact,
+    # and must be exactly the files the certificate lists.
     try:
-        (artifacts or ArtifactStore()).read(candidate_sha or "")
-    except (ArtifactIntegrityError, FileNotFoundError, ValueError) as exc:
+        registry = CandidateRegistry(engine, artifacts or ArtifactStore())
+        manifest = registry.manifest(candidate_sha or "")
+        registry.files(candidate_sha or "")
+        certified_files = {f["path"]: f["sha256"] for f in (body.get("modern_artifact") or {}).get("files") or []}
+        if certified_files != manifest["files"]:
+            problems.append("Certified candidate's module list differs from its stored manifest")
+    except (ArtifactIntegrityError, FileNotFoundError, ValueError, KeyError) as exc:
         problems.append(f"Certified candidate artifact is missing or altered: {type(exc).__name__}")
 
     # 4. The inputs the verdict was reached on are intact, and the legacy code has not changed since.

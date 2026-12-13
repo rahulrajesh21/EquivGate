@@ -8,6 +8,7 @@ It enforces a strict separation between:
 
 ## Prerequisites
 - Python 3.12 (`uv` venv at `equivgate/.venv`)
+- Java 21+ JDK (`java`, `javac` with `jdk.jdi`) and `sqlite3` CLI (for Java legacy plug-ins such as `loan_origination`)
 - Node.js 20+ (`frontend/node_modules`)
 - Copy `.env.example` to `.env` and configure `OPENAI_API_KEY` (TokenHarbour key), `OPENAI_BASE_URL=https://tokenharbor.ai/v1`, `MODEL_ID=gpt-5.4-mini`, `JWT_VERIFICATION_KEY` (required; the server will not start without it) and `EQUIVGATE_ENV=dev` for the local demo.
 
@@ -120,6 +121,42 @@ Approving a rule can move expected outputs beyond the cases its condition names:
 In `tests/test_phase6_payroll.py` a payroll run goes through the API and worker to a signed certificate and a production release. A candidate that rounds state tax half up instead of half to even passes training but fails the holdout's half-cent case. The core-terms test now rejects payroll words and identifiers as well as insurance ones.
 
 One limit the second domain showed: the `legacy_with_params` oracle applies a rule's parameters to every case in the batch, so it does not honour `effective_from` for cases dated before it. Both plug-ins' inputs are all dated after their rule takes effect. A rule that splits a batch by date needs an oracle that does.
+
+## A third domain & Java legacy stack (Phase 7)
+`plugins/loan_origination/` verifies a **legacy Java** commercial loan origination and amortization engine (`LegacyLoanEngine.java`) migrated to a **modern Python** candidate (`modern_loan_engine.py`), selected with `EQUIVGATE_PROJECT=plugins/loan_origination/project.yaml`.
+
+| Piece | Loan origination plug-in |
+|---|---|
+| Java legacy adapter | `JavaMethodSystem` (`engine/plugins.py`) + domain-neutral runner (`engine/java_runner/`): compiles `.java` sources with `javac -g` (content-addressed cache under `data/java_cache/`), runs batches over SQLite via persistent `sqlite3`, and collects line coverage via JDI (`jdk.jdi` `JdiLineTracer`) |
+| Legacy system | `legacy/com/equivgate/loans/LegacyLoanEngine.java`: 40% annual revenue debt-capacity cap (`ROUND_DOWN`), credit-line carry-over across loans, risk-based APR bps bands (+75 bps >36m, -50 bps `SECURED`), `ROUND_HALF_EVEN` origination fees, iterative scale-12 `ROUND_HALF_EVEN` monthly compounding, and `ROUND_HALF_UP` monthly payment / total interest |
+| State | `data/loan_master.db` (built by `fixtures/seed_data.py`): `borrower_accounts` (16 commercial accounts) and `loan_ledger` |
+| Inputs | 40 training applications (`fixtures/loans_40.json`); per-run hidden holdout (`holdout.py`) with exact credit-line bounds, half-cent banker's-rounding fee traps, revenue-cap clamps, invalid applications, and boundary credit scores |
+| Rule | `rules/fcad-2026-09-s2.1.yaml`: fictional Fair Credit Access Directive lowers the credit score floor from 680 to 640 (`640 <= credit_score < 680`, `BELOW_FLOOR_680` -> `BELOW_FLOOR_640` for `< 640`, boundary scores `639, 640, 679, 680`) |
+
+## Multi-module candidates
+
+A legacy system is rarely one file, so a candidate need not be one module. A candidate is a bundle of Python files (`{relative_path: source}`), for example one modern module per legacy file:
+
+```yaml
+systems:
+  candidate:
+    filename: modern_loans/engine.py        # the entry module; defines the entrypoint
+    entrypoint: adjudicate_modern_loan
+    layout:                                 # optional guidance for the generator, not enforced
+      - {legacy: LegacyLoanEngine.java, modern: modern_loans/engine.py}
+      - {legacy: RateTables.java, modern: modern_loans/rates.py}
+```
+
+- **One identity.** Each file is stored by hash, and so is a manifest naming every file's hash and the entry point. The manifest's hash is the candidate hash used by the ledger, certificate and release, so changing any one module is a different candidate. A plain string is still accepted as a one-module bundle, so existing projects are unchanged.
+- **Checks.** Paths must be relative `.py` paths of importable names (no `..`, no absolute paths, no standard-library names such as `json.py`). There are at most 64 files: 512 KiB per file and 2 MiB in total. Every file must parse, and the entry module must define the entrypoint.
+- **Sandbox.** The bundle is materialized from the artifact store, hash-checked, and copied (`.py` files only) into the sandbox work directory. The entry module is imported from there, so modules can import each other (`from modern_loans import rates`).
+- **Generator tools.**
+  - `write_candidate_file(path, python_code)` and `delete_candidate_file(path)` stage changes. A draft starts as a copy of the latest candidate, so the modules you don't touch are kept.
+  - `submit_candidate()` registers the staged files together.
+  - `read_candidate(path="")` lists the modules or reads one.
+  - `write_candidate(python_code)` still replaces the entry module and submits at once.
+- **Evidence.** The certificate (version 5) lists `modern_artifact.files` (path, sha256, lines). Release re-reads the manifest and every module, and refuses if any was altered or the module list differs from the certificate. `/api/workspace/modern-code` returns every module, and the Generated Code tab has a module picker.
+- Database schema v6 adds `candidates.file_count` (dev databases are rebuilt automatically).
 
 ## Connecting `os.agno.com`
 1. Ensure the backend is running on `http://localhost:7777` (`GET /health` and `GET /config` return `200 OK`).
