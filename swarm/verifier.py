@@ -264,11 +264,16 @@ def _defined_names(tree: ast.Module) -> tuple[set[str], bool]:
 
 
 class ModuleVerifier:
-    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front."""
+    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front.
+
+    With ``params`` (the parameters of approved rules, in a rule round) the reference is the legacy
+    system run with those parameters: the same oracle the replay uses once rules are approved."""
 
     def __init__(self, project: Project, plan: Plan, cases: Sequence[dict[str, Any]], baseline: Path,
-                 work_root: Path) -> None:
+                 work_root: Path, params: dict[str, Any] | None = None) -> None:
         self.project = project
+        self.params = dict(params or {})
+        self.legacy = project.legacy.with_params(self.params) if self.params else project.legacy
         self.plan = plan
         self.cases = strip_tags(cases)
         self.baseline = Path(baseline)
@@ -282,11 +287,18 @@ class ModuleVerifier:
         self.uncovered: dict[str, list[int]] = {}  # legacy file -> lines the training cases never ran
         self._lock = threading.Lock()
 
+    @property
+    def reference_name(self) -> str:
+        if not self.params:
+            return "the legacy system"
+        shown = ", ".join(f"{k}={v!r}" for k, v in self.params.items())
+        return f"the legacy system run with the approved rule parameters ({shown})"
+
     # -- the legacy reference ---------------------------------------------------------------------
 
     def prepare(self) -> dict[str, Any]:
         """Run the legacy system once on the training cases, recording calls into every legacy module."""
-        legacy = self.project.legacy
+        legacy = self.legacy
         self.work_root.mkdir(parents=True, exist_ok=True)
         state = self.project.state.fork(self.baseline, self.work_root / "legacy_reference.db")
         if self.plan.mode == "module" and isinstance(legacy, PythonFunctionSystem) and legacy.code_dir:
@@ -313,6 +325,7 @@ class ModuleVerifier:
             "probes": sum(len(v) for v in self.probes.values()),
             "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.probes),
             "uncovered_lines": sum(len(v) for v in self.uncovered.values()),
+            "params": self.params,
         }
 
     def _trace_uncovered(self) -> None:
@@ -321,7 +334,7 @@ class ModuleVerifier:
         files = {rel: self.code_dir / rel for rel in self.legacy_sources if rel.endswith(".py")}
         state = self.project.state.fork(self.baseline, self.work_root / "legacy_coverage.db")
         with trace_files(files) as hits:
-            self.project.legacy.run_batch(self.cases, state)
+            self.legacy.run_batch(self.cases, state)
         for line_id in sorted(executable_lines_in_files(files) - hits):
             rel, _, line = str(line_id).rpartition(":")
             self.uncovered.setdefault(rel, []).append(int(line))
@@ -468,7 +481,7 @@ class ModuleVerifier:
                     entry_module, entrypoint = contract.entry_module, contract.entrypoint
                 else:
                     entry_rel = self._entry_legacy() or ""
-                    legacy = self.project.legacy
+                    legacy = self.legacy  # the legacy entry calls the swapped-in module, with any rule parameters
                     assert isinstance(legacy, PythonFunctionSystem)
                     self._write(root, f"{TRANSPLANT_MODULE}.py", (
                         f"from {LEGACY_PKG}.{_dotted(entry_rel)} import {legacy.function} as _legacy_entry\n\n"
@@ -508,13 +521,13 @@ class ModuleVerifier:
             fields = bug.get("fields") or sorted(self.project.comparison.output_fields)
             exp = {f: (bug.get("expected") or {}).get(f) for f in fields}
             act = {f: (bug.get("actual") or {}).get(f) for f in fields}
-            legacy_text = f"For {id_field}={bug['case_id']} the legacy system returns {exp}."
+            legacy_text = f"For {id_field}={bug['case_id']} {self.reference_name} returns {exp}."
             observed = f"With {task.owned_files[0]} swapped in it returns {act}."
         else:
             row = rows[0]
-            legacy_text = f"The legacy system leaves {row['table']} row {row['primary_key']} as {row['expected']}."
+            legacy_text = f"{self.reference_name[0].upper()}{self.reference_name[1:]} leaves {row['table']} row {row['primary_key']} as {row['expected']}."
             observed = f"With {task.owned_files[0]} swapped in the row is {row['actual']}."
-        fix = (f"Make {function} reproduce the legacy behaviour for this input: {len(bugs)} of {report['total']} "
+        fix = (f"Make {function} reproduce the behaviour of {self.reference_name} for this input: {len(bugs)} of {report['total']} "
                f"training cases give different outputs and {len(rows)} state rows differ. The failing input is "
                f"in evidence.case.")
         case = next((c for c in self.cases if str(c.get(id_field)) == str(bugs[0]["case_id"])), None) if bugs else None

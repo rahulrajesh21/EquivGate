@@ -38,6 +38,8 @@ export interface SwarmSnapshot {
   integration: { candidate: string | null; replay: string | null; done: boolean };
   escalated: string[];
   finished: boolean;
+  /** "migration" (Loop 1), or "rule" once compliance approved rules and the swarm applies them (Loop 2). */
+  round: "migration" | "rule";
 }
 
 export function roleOf(name: string): Role {
@@ -68,8 +70,9 @@ export function snapshotAt(messages: SwarmMessage[], cursor: number): SwarmSnaps
   const tasks = new Map<string, TaskState>();
   const sent = new Map<string, number>();
   const received = new Map<string, number>();
-  const integration = { candidate: null as string | null, replay: null as string | null, done: false };
+  let integration = { candidate: null as string | null, replay: null as string | null, done: false };
   let finished = false;
+  let round: "migration" | "rule" = "migration";
 
   for (const m of upto) {
     sent.set(m.author, (sent.get(m.author) ?? 0) + 1);
@@ -83,6 +86,12 @@ export function snapshotAt(messages: SwarmMessage[], cursor: number): SwarmSnaps
       }
     }
     if (m.kind === "summary") finished = true;
+    if (m.kind === "rule_round") {
+      // Loop 2 reopens the swarm: integration starts over once the reopened tasks are DONE again.
+      round = "rule";
+      finished = false;
+      integration = { candidate: null, replay: null, done: false };
+    }
     if (!m.task_id || !m.status) continue;
     if (m.status === "ASSIGNED") {
       const spec = (m.payload?.task ?? {}) as { title?: string; worker?: string; verifier?: string; owned_files?: string[] };
@@ -165,6 +174,7 @@ export function snapshotAt(messages: SwarmMessage[], cursor: number): SwarmSnaps
     integration,
     escalated: [...tasks.values()].filter((t) => t.status === "ESCALATED").map((t) => t.id),
     finished,
+    round,
   };
 }
 

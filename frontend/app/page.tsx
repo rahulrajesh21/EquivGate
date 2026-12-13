@@ -260,7 +260,8 @@ export default function HomePage() {
                   key={runId}
                   runId={runId}
                   token={activeToken}
-                  live={!runStatus || ["CREATED", "GENERATING"].includes(runStatus.meta?.state ?? "CREATED")}
+                  // Loop 1 (generating) and Loop 2 (approved, verifying): the swarm posts in both.
+                  live={!runStatus || ["CREATED", "GENERATING", "APPROVED", "VERIFYING"].includes(runStatus.meta?.state ?? "CREATED")}
                 />
               </div>
             )}

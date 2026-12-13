@@ -95,7 +95,7 @@ export function DiffView({ diff }: { diff: string }) {
   );
 }
 
-export function CritiqueView({ critique }: { critique: SwarmCritique }) {
+export function CritiqueView({ critique, heading }: { critique: SwarmCritique; heading?: string }) {
   const rows: [string, string][] = [
     ["Function", critique.function],
     ["Legacy behaviour", critique.legacy_behavior],
@@ -106,7 +106,7 @@ export function CritiqueView({ critique }: { critique: SwarmCritique }) {
     <div className="rounded-md border border-line bg-surface-2">
       <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] text-fg-3">
         <TaskStatus status="REVISION_REQUESTED" withLabel={false} />
-        Critique · attempt {critique.attempt} · {critique.check === "review" ? "reviewer call, confirmed in the sandbox" : `${critique.check} check`}
+        {heading ?? `Critique · attempt ${critique.attempt}`} · {critique.check === "review" ? "reviewer call, confirmed in the sandbox" : `${critique.check} check`}
       </div>
       <dl className="grid grid-cols-[104px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-3 py-2 text-[12.5px]">
         {rows.map(([label, value]) => (
@@ -168,6 +168,33 @@ export function ReviewNoteView({ note }: { note: SwarmReviewNote }) {
   );
 }
 
+interface RuleBrief {
+  id: string;
+  title: string;
+  hint?: string;
+  params?: Record<string, unknown>;
+}
+
+function RulesView({ rules }: { rules: RuleBrief[] }) {
+  return (
+    <div className="overflow-hidden rounded-md border border-line">
+      {rules.map((r) => (
+        <div key={r.id} className="space-y-0.5 border-b border-line px-3 py-2 text-[12.5px] last:border-0">
+          <div>
+            <span className="font-mono text-fg">{r.id}</span> <span className="text-fg-2">{r.title}</span>
+          </div>
+          {r.hint && <p className="text-fg-3">{r.hint}</p>}
+          {r.params && (
+            <div className="font-mono text-[11.5px] text-fg-3">
+              reference: the legacy system run with {JSON.stringify(r.params)}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function PlanView({ plan }: { plan: SwarmPlan }) {
   return (
     <div className="space-y-2">
@@ -193,6 +220,9 @@ export function PlanView({ plan }: { plan: SwarmPlan }) {
 export function MessageDetails({ message }: { message: SwarmMessage }) {
   const payload = message.payload as Record<string, unknown>;
   if (message.kind === "plan" && payload.plan) return <PlanView plan={payload.plan as SwarmPlan} />;
+  if (message.kind === "triage" && payload.critique)
+    return <CritiqueView critique={payload.critique as SwarmCritique} heading="Changed by the approved rule" />;
+  if (message.kind === "rule_round") return <RulesView rules={(payload.rules ?? []) as RuleBrief[]} />;
   if (payload.critique) return <CritiqueView critique={payload.critique as SwarmCritique} />;
   if (message.kind === "review_note") return <ReviewNoteView note={payload as unknown as SwarmReviewNote} />;
   if (message.kind === "submission") return <DiffView diff={String(payload.diff ?? "")} />;
@@ -224,6 +254,8 @@ export function MessageDetails({ message }: { message: SwarmMessage }) {
 
 export function detailLabel(message: SwarmMessage): string {
   if (message.kind === "plan") return "Plan";
+  if (message.kind === "rule_round") return "Approved rules";
+  if (message.kind === "triage") return message.payload?.affected ? "Why it is reopened" : "Evidence";
   if (message.payload?.critique) return "Critique";
   if (message.kind === "submission") return "Diff";
   if (message.kind === "assignment") return "Task payload";
