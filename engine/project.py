@@ -24,6 +24,7 @@ from engine.plugins import (
     FixtureInputSource,
     JavaMethodSystem,
     LegacyWithParamsOracle,
+    NodeFunctionSystem,
     PythonFunctionSystem,
     SandboxedPythonSystem,
     SqliteFileState,
@@ -60,7 +61,7 @@ class Project:
     config: dict[str, Any]
     rules: dict[str, Rule]
     sha256: str
-    legacy: PythonFunctionSystem | JavaMethodSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
     candidate: CandidateContract
     state: SqliteFileState
     inputs: FixtureInputSource
@@ -163,9 +164,10 @@ def _build(path: Path) -> Project:
                 "inputs.holdout_generator", "comparison.outputs.fields", "rules_dir"):
         _require(config, key)
     legacy_type = config["systems"]["legacy"].get("type", "python_function")
-    if legacy_type not in {"python_function", "java_method"}:
+    if legacy_type not in {"python_function", "java_method", "node_function"}:
         raise ProjectConfigError(
-            f"Adapter type '{legacy_type}' is not available in this build (expected python_function or java_method)"
+            f"Adapter type '{legacy_type}' is not available in this build "
+            f"(expected python_function, java_method, or node_function)"
         )
     for sys_type, expected in ((config["systems"]["candidate"].get("type", "sandboxed_python"), "sandboxed_python"),
                                (config["state"].get("type", "sqlite_file"), "sqlite_file")):
@@ -176,7 +178,7 @@ def _build(path: Path) -> Project:
         return (ROOT_DIR / p) if p else None
 
     legacy_cfg = config["systems"]["legacy"]
-    legacy: PythonFunctionSystem | JavaMethodSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
     if legacy_type == "java_method":
         for key in ("systems.legacy.main_class", "systems.legacy.method", "systems.legacy.code_dir"):
             _require(config, key)
@@ -186,6 +188,18 @@ def _build(path: Path) -> Project:
         legacy = JavaMethodSystem(
             main_class=legacy_cfg["main_class"],
             method=legacy_cfg["method"],
+            code_dir=code_dir,
+            params=dict(legacy_cfg.get("params") or {}),
+        )
+    elif legacy_type == "node_function":
+        for key in ("systems.legacy.module", "systems.legacy.function", "systems.legacy.code_dir"):
+            _require(config, key)
+        code_dir = resolve(legacy_cfg.get("code_dir"))
+        if code_dir is None:
+            raise ProjectConfigError("Project config is missing 'systems.legacy.code_dir'")
+        legacy = NodeFunctionSystem(
+            module=legacy_cfg["module"],
+            function=legacy_cfg["function"],
             code_dir=code_dir,
             params=dict(legacy_cfg.get("params") or {}),
         )

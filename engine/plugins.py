@@ -356,6 +356,190 @@ class JavaMethodSystem:
     ) -> tuple[list[Observation], set[Any], set[Any]]:
         return self._invoke(cases, state, trace_coverage=True)
 
+    def record_calls(
+        self, cases: Sequence[Case], state: StateHandle, work_dir: Path, timeout_seconds: int = 300
+    ) -> dict[str, Any]:
+        """Run the cases under JdiCallRecorder: the results plus every call one legacy file makes into another
+        (see swarm/polyglot.py), with database snapshots (in ``work_dir``) around calls given the state handle."""
+        java_bin = shutil.which("java")
+        if java_bin is None:
+            raise SystemRunError("Java runtime (java) is required to run Java legacy systems")
+        if shutil.which("sqlite3") is None:
+            raise SystemRunError("sqlite3 CLI is required by the Java legacy state bridge")
+        classes_dir = self.ensure_compiled()
+        legacy_sources = [str(p.relative_to(self.code_dir)).replace(os.sep, "/") for p in self.source_files()]
+        work_dir = Path(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        in_path, out_path, calls_path = work_dir / "input.json", work_dir / "output.json", work_dir / "calls.json"
+        in_path.write_text(json.dumps({
+            "class_name": self.main_class, "method_name": self.method, "db_path": str(state.location),
+            "params": self.params, "cases": list(cases), "legacy_sources": legacy_sources,
+            "preload_legacy_classes": True,
+        }), encoding="utf-8")
+        cmd = [java_bin, "-cp", str(classes_dir), "com.equivgate.runtime.JdiCallRecorder", str(classes_dir),
+               str(in_path), str(out_path), str(calls_path), str(work_dir / "snapshots")]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            self._kill_process_group(proc)
+            raise SystemRunError(f"Recording the Java legacy system exceeded {timeout_seconds}s") from exc
+        except Exception:
+            self._kill_process_group(proc)
+            raise
+        if proc.returncode != 0:
+            raise SystemRunError(f"Recording the Java legacy system failed: {(stderr or stdout).strip()[-2000:]}")
+        recorded = json.loads(calls_path.read_text(encoding="utf-8"))
+        return {"results": json.loads(out_path.read_text(encoding="utf-8")), **recorded}
+
+
+def _find_node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+@dataclass
+class NodeFunctionSystem:
+    """A legacy system implemented as an exported Node.js function `fn(case, db_path, params)`."""
+
+    module: str
+    function: str
+    code_dir: Path
+    params: dict[str, Any] = field(default_factory=dict)
+    runner_path: Path = field(default_factory=lambda: Path(__file__).resolve().parent / "node_runner" / "runner.js")
+    timeout_seconds: int = 30
+
+    def source_files(self) -> list[Path]:
+        return sorted(self.code_dir.rglob("*.js")) if self.code_dir else []
+
+    def hash_entries(self) -> list[tuple[str, Path]]:
+        entries: list[tuple[str, Path]] = []
+        if self.runner_path.is_file():
+            entries.append((f"runner/{self.runner_path.name}", self.runner_path))
+        if self.code_dir:
+            entries.extend((f"legacy/{p.relative_to(self.code_dir)}", p) for p in self.source_files())
+        return entries
+
+    def with_params(self, extra: dict[str, Any]) -> "NodeFunctionSystem":
+        return NodeFunctionSystem(
+            self.module,
+            self.function,
+            self.code_dir,
+            {**self.params, **extra},
+            self.runner_path,
+            self.timeout_seconds,
+        )
+
+    def _invoke(
+        self, cases: Sequence[Case], state: StateHandle, *, trace_coverage: bool
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
+        node_bin = _find_node()
+        if node_bin is None:
+            raise SystemRunError("Node.js runtime (node) is required to run Node legacy systems")
+        if not self.runner_path.is_file():
+            raise SystemRunError(f"Node legacy runner missing: {self.runner_path}")
+        sources = [str(p.relative_to(self.code_dir)).replace(os.sep, "/") for p in self.source_files()]
+        if not sources:
+            raise SystemRunError(f"No JavaScript source files found in {self.code_dir}")
+        with tempfile.TemporaryDirectory(prefix="equivgate-node-") as tmpdir:
+            tmp = Path(tmpdir)
+            in_path = tmp / "input.json"
+            out_path = tmp / "output.json"
+            cov_path = tmp / "coverage.json"
+            in_path.write_text(
+                json.dumps(
+                    {
+                        "code_dir": str(self.code_dir),
+                        "module": self.module,
+                        "function": self.function,
+                        "db_path": str(state.location),
+                        "params": self.params,
+                        "cases": list(cases),
+                        "sources": sources,
+                        "trace_coverage": trace_coverage,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cmd = [node_bin, str(self.runner_path), str(in_path), str(out_path), str(cov_path)]
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                JavaMethodSystem._kill_process_group(proc)
+                raise SystemRunError(f"Node legacy system exceeded {self.timeout_seconds}s timeout") from exc
+            except Exception:
+                JavaMethodSystem._kill_process_group(proc)
+                raise
+            if proc.returncode != 0:
+                err = (stderr or stdout or f"Exit code {proc.returncode}").strip()
+                raise SystemRunError(f"Node legacy system failed: {err}")
+            try:
+                results = json.loads(out_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError) as exc:
+                raise SystemRunError(f"Node legacy system returned invalid JSON output: {exc}") from exc
+            if not isinstance(results, list):
+                raise SystemRunError(f"Expected list output from Node legacy system, got {type(results).__name__}")
+            if not trace_coverage:
+                return results, set(), set()
+            cov = json.loads(cov_path.read_text(encoding="utf-8"))
+            return results, set(cov.get("total") or []), set(cov.get("covered") or [])
+
+    def record_calls(
+        self, cases: Sequence[Case], state: StateHandle, work_dir: Path, timeout_seconds: int = 300
+    ) -> dict[str, Any]:
+        """Run the cases with every legacy module's exports wrapped: the results plus every call one module makes
+        into another (see swarm/polyglot.py), with database snapshots (in ``work_dir``) around calls given the
+        database handle."""
+        node_bin = _find_node()
+        if node_bin is None:
+            raise SystemRunError("Node.js runtime (node) is required to run Node legacy systems")
+        sources = [str(p.relative_to(self.code_dir)).replace(os.sep, "/") for p in self.source_files()]
+        work_dir = Path(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        in_path, out_path, calls_path = work_dir / "input.json", work_dir / "output.json", work_dir / "calls.json"
+        in_path.write_text(json.dumps({
+            "code_dir": str(self.code_dir), "module": self.module, "function": self.function,
+            "db_path": str(state.location), "params": self.params, "cases": list(cases), "sources": sources,
+            "trace_coverage": False, "record_calls_path": str(calls_path), "snapshot_dir": str(work_dir / "snapshots"),
+        }), encoding="utf-8")
+        proc = subprocess.Popen([node_bin, str(self.runner_path), str(in_path), str(out_path)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            JavaMethodSystem._kill_process_group(proc)
+            raise SystemRunError(f"Recording the Node legacy system exceeded {timeout_seconds}s") from exc
+        except Exception:
+            JavaMethodSystem._kill_process_group(proc)
+            raise
+        if proc.returncode != 0:
+            raise SystemRunError(f"Recording the Node legacy system failed: {(stderr or stdout).strip()[-2000:]}")
+        recorded = json.loads(calls_path.read_text(encoding="utf-8"))
+        return {"results": json.loads(out_path.read_text(encoding="utf-8")), **recorded}
+
+    def run(self, case: Case, state: StateHandle) -> Observation:
+        return self.run_batch([case], state)[0]
+
+    def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
+        return self._invoke(cases, state, trace_coverage=False)[0]
+
+    def run_batch_with_coverage(
+        self, cases: Sequence[Case], state: StateHandle
+    ) -> tuple[list[Observation], set[Any], set[Any]]:
+        return self._invoke(cases, state, trace_coverage=True)
+
 
 @dataclass
 class SandboxedPythonSystem:
@@ -434,7 +618,7 @@ class FixtureInputSource:
 class LegacyWithParamsOracle:
     """Expected outputs under approved rules: the legacy system re-run with the rules' parameters."""
 
-    legacy: PythonFunctionSystem | JavaMethodSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
 
     def expected(self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle) -> list[Observation]:
         return self.expected_with_coverage(cases, rules, state)[0]

@@ -30,6 +30,7 @@ class WorkOrder:
     max_attempts: int
     previous: dict[str, str] = field(default_factory=dict)  # the last submission ({} on attempt 1)
     critique: dict[str, Any] | None = None
+    rules: list[dict[str, Any]] = field(default_factory=list)  # approved rules to apply (a rule round only)
 
 
 class WorkerBrain(Protocol):
@@ -48,7 +49,7 @@ def _resolve_relative(rel: str, level: int, module: str | None) -> str:
     return ".".join([*base, *(module.split(".") if module else [])])
 
 
-def port_module(task: Task, source: str) -> str:
+def port_module(task: Task, source: str, rule_params: dict[str, Any] | None = None) -> str:
     """Rewrite one legacy module's relative imports to the modern module names of the task's map."""
     modern = {_dotted(e["legacy"]): e["module"] for e in task.contract.get("module_map", [])}
     rel = task.legacy_files[0]
@@ -74,7 +75,7 @@ def port_module(task: Task, source: str) -> str:
         lines[start - 1:end] = [text]
     ported = "".join(lines)
     if task.is_entry:
-        params = task.contract.get("legacy_params") or {}
+        params = {**(task.contract.get("legacy_params") or {}), **(rule_params or {})}
         ported += (
             f"\n\ndef {task.contract['entrypoint']}(case, state_path):\n"
             f"    return {task.contract['legacy_entrypoint']}(case, state_path, **{params!r})\n"
@@ -87,7 +88,11 @@ class ReferencePortBrain:
         task = order.task
         if task.kind != "module":
             raise NotImplementedError("The reference port needs a Python legacy system split into modules")
-        return {task.owned_files[0]: port_module(task, order.legacy_sources[task.legacy_files[0]])}
+        # Rules whose oracle is "the legacy system run with these parameters" enter through the entry point.
+        params: dict[str, Any] = {}
+        for rule in order.rules:
+            params.update(rule.get("params") or {})
+        return {task.owned_files[0]: port_module(task, order.legacy_sources[task.legacy_files[0]], params)}
 
 
 @dataclass
@@ -135,10 +140,21 @@ def render_order(order: WorkOrder) -> str:
     if used:
         parts.append(f"Other modules import from this one: {json.dumps(used)}.")
     if contract.get("module_map"):
-        parts.append("Module map (import other modules ONLY by their modern name; each keeps its legacy names):\n"
+        naming = ("each keeps its legacy names" if contract.get("language", "python") == "python"
+                  else "functions use snake_case and UPPER_CASE constants keep their name, matching each module's interface")
+        parts.append(f"Module map (import other modules ONLY by their modern name; {naming}):\n"
                      + "\n".join(f"- legacy {e['legacy']} -> `{e['module']}` ({e['modern']})" for e in contract["module_map"]))
     for rel, source in order.legacy_sources.items():
         parts.append(f"### Legacy source: {rel}\n```\n{source}\n```")
+    if order.rules:
+        parts.append(
+            "## Approved rule change (compliance approved it for this run)\n"
+            "Your module was DONE, but the approved rules change what it must do. Change only what the rules need: "
+            "the verifier now compares against the legacy system run with the rule parameters below, and everything "
+            "else must stay exactly as it is. Apply the rules as defaults; no environment variables or flags.\n"
+            + "\n".join(f"- {r['id']}: {r['title']}. {r.get('hint', '')} Parameters: {json.dumps(r.get('params') or {})}"
+                        for r in order.rules)
+        )
     if order.critique:
         c = order.critique
         parts.append(

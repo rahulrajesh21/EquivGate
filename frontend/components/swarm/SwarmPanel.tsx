@@ -81,6 +81,7 @@ export function SwarmPanel({ runId, token, live }: SwarmPanelProps) {
             {title}
             {latest.tasks.length > 0 && ` · ${done}/${latest.tasks.length} done`}
             {latest.escalated.length > 0 && <span className="text-st-urgent"> · {latest.escalated.length} escalated</span>}
+            {latest.round === "rule" && <span className="text-fg-2"> · rule round</span>}
           </span>
         </>
       }

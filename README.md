@@ -9,7 +9,7 @@ It enforces a strict separation between:
 ## Prerequisites
 - Python 3.12 (`uv` venv at `equivgate/.venv`)
 - Java 21+ JDK (`java`, `javac` with `jdk.jdi`) and `sqlite3` CLI (for Java legacy plug-ins such as `loan_origination`)
-- Node.js 20+ (`frontend/node_modules`)
+- Node.js 22.5+ (`frontend/node_modules`, plus built-in `node:sqlite` & `node:inspector` for `notion_workspace`)
 - Copy `.env.example` to `.env` and configure `OPENAI_API_KEY` (TokenHarbour key), `OPENAI_BASE_URL=https://tokenharbor.ai/v1`, `MODEL_ID=gpt-5.4-mini`, `JWT_VERIFICATION_KEY` (required; the server will not start without it) and `EQUIVGATE_ENV=dev` for the local demo.
 
 ## Start Commands
@@ -133,6 +133,25 @@ One limit the second domain showed: the `legacy_with_params` oracle applies a ru
 | Inputs | 40 training applications (`fixtures/loans_40.json`); per-run hidden holdout (`holdout.py`) with exact credit-line bounds, half-cent banker's-rounding fee traps, revenue-cap clamps, invalid applications, and boundary credit scores |
 | Rule | `rules/fcad-2026-09-s2.1.yaml`: fictional Fair Credit Access Directive lowers the credit score floor from 680 to 640 (`640 <= credit_score < 680`, `BELOW_FLOOR_680` -> `BELOW_FLOOR_640` for `< 640`, boundary scores `639, 640, 679, 680`) |
 
+## A fourth domain & Notion-style JS/HTML/SQLite stack (Phase 8)
+`plugins/notion_workspace/` verifies a **legacy JavaScript + HTML/CSS + SQLite** collaborative workspace engine styled and runnable like Notion (`legacy/server.js` + `legacy/web/` UI backed by six engine modules under `legacy/engine/`), migrated to **modern Python** (`modern_notion_engine.py` + `modern_notion/*`), selected with `EQUIVGATE_PROJECT=plugins/notion_workspace/project.yaml`.
+
+| Piece | Notion workspace plug-in |
+|---|---|
+| Node legacy adapter | `NodeFunctionSystem` (`engine/plugins.py`) + domain-neutral runner (`engine/node_runner/runner.js`): runs CommonJS JS batches in-process with V8 `node:inspector` `Profiler.startPreciseCoverage` multi-file line tracing (`file.js:line`) |
+| Legacy backend engine | six modules in `legacy/engine/`: `entrypoint.js` (`executeNotionAction`), `storage_math.js` (`ROUND_HALF_EVEN` to 0.01 KB), `permissions.js` (`NONE < VIEWER < COMMENTER < EDITOR < OWNER`, `PAGE_LOCKED`), `retention.js` (`15`-day `TRASH_EXPIRED_15D`), `quota.js` (`1000` free blocks, `5` free guests), `page_store.js` (`node:sqlite` `DatabaseSync`) |
+| Runnable Notion UI | Vanilla HTML/CSS/JS workspace (`legacy/web/{index.html,styles.css,app.js}`) served by `node plugins/notion_workspace/legacy/server.js` at `http://127.0.0.1:4100` (sidebar page tree, dark mode, slash commands, inline tables, checkboxes, lock/share modals, trash recovery window selector) |
+| State | `data/notion_master.db` (built by `fixtures/seed_data.py`): verified tables `workspaces`, `pages`, `page_permissions`, `activity_ledger` plus UI presentation tables `page_ui_meta` and `page_blocks` |
+| Inputs | 40 training events (`fixtures/events_40.json`, with `PG-106` trash-restore + knock-on block creation); per-run hidden holdout (`holdout.py`) with free-tier limit boundaries, `.xx5` KB half-even rounding traps, locked pages, and retention boundary ages |
+| Rule | `rules/policy-2026-11-s3.yaml`: fictional Workspace Data Retention Policy 2026-11 extends the trash recovery window from 15 days to 30 days (`15 < days_in_trash <= 30`, `TRASH_EXPIRED_15D` -> `TRASH_EXPIRED_30D` for `> 30`, boundary ages `15, 16, 30, 31`) |
+
+Run the standalone legacy Notion UI anytime:
+```bash
+cd equivgate
+.venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
+node plugins/notion_workspace/legacy/server.js   # opens on http://127.0.0.1:4100
+```
+
 ## Multi-module candidates
 
 Every plug-in's legacy system is split across several files, as a real one would be:
@@ -142,6 +161,7 @@ Every plug-in's legacy system is split across several files, as a real one would
 | insurance-claims | `entrypoint.py`, `intake_router.py`, `depreciation.py`, `deductibles.py`, `settlement.py`, `policy_store.py`, `money.py` | `modern_claims_engine.py` + `modern_claims/…` |
 | payroll-tax | `payroll_calc.py`, `federal.py`, `state_tax.py`, `rates.py`, `ytd_store.py`, `money.py` | `modern_payroll_engine.py` + `modern_payroll/…` |
 | loan-origination (Java) | `LegacyLoanEngine`, `ApplicationScreen`, `DebtCapacity`, `RiskPricing`, `Amortization`, `LoanLedger`, `Money` | `modern_loan_engine.py` + `modern_loans/…` |
+| notion-workspace (JS) | `entrypoint.js`, `storage_math.js`, `permissions.js`, `retention.js`, `quota.js`, `page_store.js` | `modern_notion_engine.py` + `modern_notion/…` |
 
 The generator reads every legacy file (unless `generator.legacy_files` narrows it). Legacy line coverage is traced across all of them and reported as `path:line`. The split did not change behaviour: outputs and final state are identical to the single-file versions on the training set and five holdouts, with and without each rule.
 
@@ -183,8 +203,9 @@ Instead of one modernizer agent, Loop 1 can run a swarm: a **Coordinator**, para
   When the module is equivalent, the Verifier posts **DONE** and tags `@Coordinator`. When it diverges, the Verifier tags the worker with a critique: `function`, `legacy_behavior`, `observed_divergence`, `required_fix`, plus the check and its evidence.
 - **Reviewers (`swarm/reviewer.py`).** The checks above only see behaviour that training cases reach, so a bug in a branch no training case runs passes them. Once they pass, each Verifier's reviewer (its own Agno agent and session) reads the legacy module, the port, the legacy lines training never ran and a few recorded calls. It then proposes concrete calls it suspects behave differently, with literal arguments only (numbers, strings, lists, dicts, `Decimal('...')`; nothing is executed while parsing them). The Verifier makes each call on the legacy function and on the port in the sandbox. A call whose results differ becomes a normal critique (`check: "review"`, with the call and the uncovered legacy lines as evidence) and counts toward the 3 attempts. A concern with no call, or a call whose results match, is posted as a `review_note` that tags no agent and never blocks. A reviewer that fails leaves the deterministic verdict in place. The reviewer is never shown the holdout. Entry points and whole-candidate (Java) tasks are not reviewed.
 - **Safeguards.** The board refuses moves outside the protocol: a wrong role, an overlapping assignment, a file the worker does not own, a critique missing a field, or a fourth attempt. A task gets at most 3 reviews. The third failure is **ESCALATED** to `@Coordinator` for human review. The run then fails with the escalated tasks named, and nothing is submitted.
-- **Integration.** When every task is DONE, the task branches are merged (disjointness is asserted again) into one multi-module candidate (`source: swarm`). That candidate goes through the usual training replay, hidden holdout, rule approval and certificate gates; Loop 2 is unchanged.
-- **Settings.** `EQUIVGATE_SWARM_MAX_WORKERS` (default 4, at most 8). `EQUIVGATE_SWARM_BRAIN=llm` (default) or `reference`: a deterministic port, for demos without a model. `EQUIVGATE_SWARM_REVIEWER=probe` (default: confirmed differences are critiques), `advisory` (everything is a note) or `off`. With `EQUIVGATE_SWARM_BRAIN=reference` there is no model reviewer (set `EQUIVGATE_SWARM_REVIEWER_BRAIN=llm` to add one). The test suite sets the reviewer `off` and uses a scripted reviewer where it needs one.
+- **Integration.** When every task is DONE, the task branches are merged (disjointness is asserted again) into one multi-module candidate (`source: swarm`). That candidate goes through the usual training replay, hidden holdout, rule approval and certificate gates.
+- **Rule round (Loop 2, `run_rule_round`).** Once compliance approves a rule, the same team applies it on the same board; there is no hand-off to the single Modernizer Agent. The approved rules' oracle is the legacy system run with the rules' parameters, so the Verifiers record their reference that way. They then re-check every task's DONE files against it. A task that still passes is not affected and keeps its files. Each affected task is reopened for the worker that owns it. The worker starts from its DONE version, with the rule and the failing check as its brief. Critiques, the reviewer, the 3-attempt cap and escalation work as in Loop 1. The branches are then merged and replayed with the approved rules, and the holdout and certificate follow as usual. For the filing-window rule only the entry point is reopened, because the rule's parameter enters there. The swarm falls back to the Modernizer Agent, and says why on the board, when it cannot run a rule round: the run was not a swarm run, a task never reached DONE, or a rule's oracle is not `legacy_with_params`.
+- **Settings.** `EQUIVGATE_SWARM_MAX_WORKERS` (default 4, at most 8). `EQUIVGATE_SWARM_BRAIN=llm` (default) or `reference`: a deterministic port, for demos without a model. `EQUIVGATE_SWARM_REVIEWER=probe` (default: confirmed differences are critiques), `advisory` (everything is a note) or `off`. With `EQUIVGATE_SWARM_BRAIN=reference` there is no model reviewer (set `EQUIVGATE_SWARM_REVIEWER_BRAIN=llm` to add one). The test suite sets the reviewer `off` and uses a scripted reviewer where it needs one. The tests reset the database they use: point them at a scratch database (`EQUIVGATE_DATABASE_URL=sqlite:////tmp/eg_test.db`) while the backend is running, or its worker will pick up the tests' queued jobs.
 - Database schema v7 adds `swarm_messages` (dev databases are rebuilt automatically).
 
 ## Connecting `os.agno.com`

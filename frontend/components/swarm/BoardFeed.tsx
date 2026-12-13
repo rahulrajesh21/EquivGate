@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { SwarmMessage } from "@/lib/types";
 import { clock } from "./model";
 import { AgentBadge, MessageDetails, MessageText, Routing, StatusChip, detailLabel, hasDetails } from "./parts";
@@ -61,9 +61,28 @@ export function BoardFeed({ messages, inboxOf, onClearInbox, onShowInGraph }: Bo
         {visible.length === 0 ? (
           <p className="p-6 text-center text-[12.5px] text-fg-3">{messages.length ? "No posts match." : "No posts yet."}</p>
         ) : (
-          visible.map((m) => <Post key={m.id} message={m} onShowInGraph={() => onShowInGraph(m.id)} />)
+          visible.map((m) => (
+            <Fragment key={m.id}>
+              {m.kind === "rule_round" && <RoundDivider message={m} />}
+              <Post message={m} onShowInGraph={() => onShowInGraph(m.id)} />
+            </Fragment>
+          ))
         )}
       </div>
+    </div>
+  );
+}
+
+/** Loop 2 starts here: the rules compliance approved, applied by the same team on the same board. */
+function RoundDivider({ message }: { message: SwarmMessage }) {
+  const rules = (message.payload?.rules ?? []) as { id: string }[];
+  return (
+    <div className="flex items-center gap-3 border-b border-line bg-surface-2 px-4 py-1.5 text-[11.5px] text-fg-3">
+      <span className="h-px flex-1 bg-line-strong" />
+      <span>
+        Rule round · <span className="font-mono text-fg-2">{rules.map((r) => r.id).join(", ")}</span> approved
+      </span>
+      <span className="h-px flex-1 bg-line-strong" />
     </div>
   );
 }
@@ -71,6 +90,7 @@ export function BoardFeed({ messages, inboxOf, onClearInbox, onShowInGraph }: Bo
 function Post({ message, onShowInGraph }: { message: SwarmMessage; onShowInGraph: () => void }) {
   const [open, setOpen] = useState(
     message.kind === "critique" || message.kind === "escalation" ||
+      (message.kind === "triage" && message.payload?.affected === true) ||
       (message.kind === "review_note" && message.payload?.outcome === "diverges")
   );
   const escalated = message.status === "ESCALATED";

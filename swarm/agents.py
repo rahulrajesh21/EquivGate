@@ -101,14 +101,27 @@ class Coordinator(AgentRuntime):
             kind="plan", payload={"plan": plan.to_payload(), "max_attempts": self.max_attempts},
         )
 
-    def assign(self) -> None:
+    def assign(self, reopen: dict[str, dict[str, Any]] | None = None) -> None:
+        """Assign every task of the plan. ``reopen`` (a rule round) maps a task id to what its worker
+        starts from: ``files`` (its DONE version), ``critique`` (why the rule changes it) and ``rules``."""
         for task in self.plan.tasks:
             sources = {rel: self.legacy_sources.get(rel, "") for rel in task.legacy_files}
+            extra = (reopen or {}).get(task.id)
+            if extra is None:
+                self.post(
+                    f"@{task.worker} {task.id}: {task.title}. You own {', '.join(task.owned_files)}; "
+                    f"@{task.verifier} reviews it (at most {self.max_attempts} attempts).",
+                    kind="assignment", task_id=task.id, status=p.ASSIGNED,
+                    payload={"task": task.to_payload(), "legacy_sources": sources},
+                )
+                continue
+            rule_ids = ", ".join(r["id"] for r in extra.get("rules") or [])
             self.post(
-                f"@{task.worker} {task.id}: {task.title}. You own {', '.join(task.owned_files)}; "
-                f"@{task.verifier} reviews it (at most {self.max_attempts} attempts).",
+                f"@{task.worker} {task.id} reopened for {rule_ids}: change {', '.join(task.owned_files)} from its "
+                f"DONE version so it follows the approved rule; @{task.verifier} checks it against the legacy system "
+                f"run with the rule (at most {self.max_attempts} attempts).",
                 kind="assignment", task_id=task.id, status=p.ASSIGNED,
-                payload={"task": task.to_payload(), "legacy_sources": sources},
+                payload={"task": task.to_payload(), "legacy_sources": sources, "round": "rule", **extra},
             )
 
     def handle(self, envelope: p.Envelope) -> None:
@@ -164,10 +177,12 @@ class Worker(AgentRuntime):
     def handle(self, envelope: p.Envelope) -> None:
         tid = envelope.task_id
         if envelope.status == p.ASSIGNED and tid:
-            self.tasks[tid] = {"task": p.Task.from_payload(envelope.payload["task"]),
-                               "sources": dict(envelope.payload.get("legacy_sources") or {}),
-                               "files": {}, "attempt": 0}
-            self._attempt(tid, None)
+            payload = envelope.payload
+            self.tasks[tid] = {"task": p.Task.from_payload(payload["task"]),
+                               "sources": dict(payload.get("legacy_sources") or {}),
+                               "files": dict(payload.get("files") or {}),  # a reopened task starts from its DONE files
+                               "rules": list(payload.get("rules") or []), "attempt": 0}
+            self._attempt(tid, payload.get("critique"))
         elif envelope.status == p.REVISION_REQUESTED and tid in self.tasks:
             self._attempt(tid, dict(envelope.payload.get("critique") or {}))
 
@@ -176,7 +191,8 @@ class Worker(AgentRuntime):
         task: p.Task = state["task"]
         state["attempt"] += 1
         attempt = state["attempt"]
-        order = WorkOrder(self.name, task, state["sources"], attempt, self.max_attempts, dict(state["files"]), critique)
+        order = WorkOrder(self.name, task, state["sources"], attempt, self.max_attempts, dict(state["files"]), critique,
+                          list(state["rules"]))
         note = ""
         try:
             files = self.brain.implement(order)
@@ -229,11 +245,14 @@ class Verifier(AgentRuntime):
             review = verdict.summary.get("review") or {}
             reviewed = (f" Reviewer: {review['calls']} proposed call(s) behave identically."
                         if review.get("calls") else "")
+            replay_note = ("full replay deferred to integration" if replay.get("deferred")
+                           else f"{replay.get('matched')}/{replay.get('cases')} training cases equal"
+                                + (" (stubbed modules)" if replay.get("stubbed")
+                                   else f", {replay.get('db_row_diffs', 0)} state row differences"))
             self.post(
                 f"{tid} DONE: {', '.join(task.owned_files)} behaves like legacy {', '.join(task.legacy_files[:3])}"
-                f"{'...' if len(task.legacy_files) > 3 else ''} on attempt {attempt}: {probe.get('probes', 0)} recorded "
-                f"call(s) identical, {replay.get('matched')}/{replay.get('cases')} training cases equal, "
-                f"{replay.get('db_row_diffs', 0)} state row differences.{reviewed} @{p.COORDINATOR}",
+                f"{'...' if len(task.legacy_files) > 3 else ''}{self._with_rules()} on attempt {attempt}: {probe.get('probes', 0)} recorded "
+                f"call(s) identical, {replay_note}.{reviewed} @{p.COORDINATOR}",
                 kind="verdict", task_id=tid, status=p.DONE,
                 payload={"attempt": attempt, "files": files, "evidence": verdict.summary},
             )
@@ -242,7 +261,7 @@ class Verifier(AgentRuntime):
         assert critique is not None
         if attempt < self.max_attempts:
             self.post(
-                f"@{task.worker} {tid} attempt {attempt}/{self.max_attempts} diverges from legacy in "
+                f"@{task.worker} {tid} attempt {attempt}/{self.max_attempts} diverges from legacy{self._with_rules()} in "
                 f"{critique.function} ({critique.check} check): {critique.observed_divergence}",
                 kind="critique", task_id=tid, status=p.REVISION_REQUESTED,
                 payload={"attempt": attempt, "critique": critique.to_payload(), "evidence": verdict.summary},
@@ -255,6 +274,10 @@ class Verifier(AgentRuntime):
                 payload={"attempt": attempt, "critique": critique.to_payload(), "files": files},
             )
 
+
+    def _with_rules(self) -> str:
+        params = self.checker.params
+        return f" (run with the approved rule parameters {params})" if params else ""
 
     def _review(self, task: p.Task, files: dict[str, str], attempt: int, verdict: Verdict) -> Verdict:
         """The reviewer's proposals, run on both versions. Notes go to the board (for humans, no one tagged)."""

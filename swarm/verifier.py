@@ -12,8 +12,14 @@ A submission passes three checks, in order; the first that fails becomes the Wor
             legacy one, re-exported under its modern name), the whole system runs the training cases
             in the sandbox, and every output field and state row must equal the legacy run's.
 
-The entry module's task runs its own entry point with every other module legacy-backed. A legacy
-system modules cannot be swapped into (a Java one) has one "whole" task: check 3 on the whole candidate.
+The entry module's task runs its own entry point with every other module legacy-backed.
+
+A Java or JavaScript legacy system cannot have a Python module swapped in, so its modules are checked
+against a recording instead (swarm/polyglot.py): static, then probe with every other module stubbed by
+the legacy answers recorded at that point (stateful calls also compare the database rows after the call),
+then for the entry module a replay of each training case with every other module stubbed. The whole
+system is first run end to end at integration. Any other legacy system has one "whole" task: check 3
+on the whole candidate.
 
 Only training cases are used: critiques go back to Workers, and the holdout must stay hidden from
 every generator. The integrated candidate still goes through the normal replay and holdout gates.
@@ -39,6 +45,7 @@ from engine.plugins import PythonFunctionSystem, SandboxedPythonSystem, StateHan
 from engine.project import Project
 from engine.replay import strip_tags
 from engine.sandbox_runner import run_candidate_sandbox
+from swarm import polyglot as pg
 from swarm import protocol as p
 from swarm.planner import Plan, _dotted
 from swarm.reviewer import MAX_CALLS_PER_PROPOSAL, MAX_PROPOSALS, Proposal, ReviewerBrain, ReviewRequest, parse_value
@@ -264,11 +271,16 @@ def _defined_names(tree: ast.Module) -> tuple[set[str], bool]:
 
 
 class ModuleVerifier:
-    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front."""
+    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front.
+
+    With ``params`` (the parameters of approved rules, in a rule round) the reference is the legacy
+    system run with those parameters: the same oracle the replay uses once rules are approved."""
 
     def __init__(self, project: Project, plan: Plan, cases: Sequence[dict[str, Any]], baseline: Path,
-                 work_root: Path) -> None:
+                 work_root: Path, params: dict[str, Any] | None = None) -> None:
         self.project = project
+        self.params = dict(params or {})
+        self.legacy = project.legacy.with_params(self.params) if self.params else project.legacy
         self.plan = plan
         self.cases = strip_tags(cases)
         self.baseline = Path(baseline)
@@ -280,13 +292,22 @@ class ModuleVerifier:
         self.probes: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self.unprobed: dict[tuple[str, str], int] = {}
         self.uncovered: dict[str, list[int]] = {}  # legacy file -> lines the training cases never ran
+        self.bridge: pg.BridgeRecording | None = None  # a non-Python legacy system's recorded boundary
+        self.codebase: pg.LegacyCodebase | None = None
         self._lock = threading.Lock()
+
+    @property
+    def reference_name(self) -> str:
+        if not self.params:
+            return "the legacy system"
+        shown = ", ".join(f"{k}={v!r}" for k, v in self.params.items())
+        return f"the legacy system run with the approved rule parameters ({shown})"
 
     # -- the legacy reference ---------------------------------------------------------------------
 
     def prepare(self) -> dict[str, Any]:
         """Run the legacy system once on the training cases, recording calls into every legacy module."""
-        legacy = self.project.legacy
+        legacy = self.legacy
         self.work_root.mkdir(parents=True, exist_ok=True)
         state = self.project.state.fork(self.baseline, self.work_root / "legacy_reference.db")
         if self.plan.mode == "module" and isinstance(legacy, PythonFunctionSystem) and legacy.code_dir:
@@ -305,15 +326,39 @@ class ModuleVerifier:
                 self.expected_results = legacy.run_batch(self.cases, state)
             self.probes, self.unprobed = recorder.probes, recorder.unencodable
             self._trace_uncovered()
+        elif self.plan.mode == "module" and self.plan.language != "python":
+            self._record_bridge(state)
         else:
             self.expected_results = legacy.run_batch(self.cases, state)
         self.expected_snapshot = self.project.state.snapshot(state)
+        if self.bridge is not None:
+            return {
+                "cases": len(self.cases), "language": self.plan.language,
+                "probes": sum(len(v) for v in self.bridge.probes.values()),
+                "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.bridge.probes),
+                "stateful_probes": self.bridge.stateful, "entry_cases": len(self.bridge.entries),
+                "uncovered_lines": None, "params": self.params,
+            }
         return {
             "cases": len(self.cases),
             "probes": sum(len(v) for v in self.probes.values()),
             "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.probes),
             "uncovered_lines": sum(len(v) for v in self.uncovered.values()),
+            "params": self.params,
         }
+
+    def _record_bridge(self, state: StateHandle) -> None:
+        """Run the non-Python legacy system once under its call recorder (see swarm/polyglot.py)."""
+        legacy = self.legacy
+        self.codebase = pg.describe(legacy)
+        self.legacy_sources = dict(self.codebase.sources)
+        raw = legacy.record_calls(self.cases, state, self.work_root / "legacy_recording")
+        self.expected_results = raw["results"]
+        module_of = {e["legacy"]: e["module"] for e in self.plan.module_map}
+        contract = self.project.candidate
+        self.bridge = pg.BridgeRecording.build(raw, self.codebase, module_of, self.cases,
+                                               module_name(contract.filename), contract.entrypoint)
+        shutil.rmtree(self.work_root / "legacy_recording", ignore_errors=True)
 
     def _trace_uncovered(self) -> None:
         """Run the legacy system again under a line tracer (one tracer per thread, so not with the recorder)."""
@@ -321,7 +366,7 @@ class ModuleVerifier:
         files = {rel: self.code_dir / rel for rel in self.legacy_sources if rel.endswith(".py")}
         state = self.project.state.fork(self.baseline, self.work_root / "legacy_coverage.db")
         with trace_files(files) as hits:
-            self.project.legacy.run_batch(self.cases, state)
+            self.legacy.run_batch(self.cases, state)
         for line_id in sorted(executable_lines_in_files(files) - hits):
             rel, _, line = str(line_id).rpartition(":")
             self.uncovered.setdefault(rel, []).append(int(line))
@@ -373,7 +418,7 @@ class ModuleVerifier:
             try:
                 tree = ast.parse(code, filename=path)
             except SyntaxError as exc:
-                return fail("<module>", "The legacy module is valid Python.",
+                return fail("<module>", "Every modern module is valid Python.",
                             f"{path} does not parse: line {exc.lineno}: {exc.msg}.", f"Fix the syntax error in {path}.")
             for node in ast.walk(tree):
                 mods: list[str] = []
@@ -417,6 +462,8 @@ class ModuleVerifier:
         return None
 
     def probe_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        if self.bridge is not None:
+            return self.bridge_probe_check(task, files, attempt)
         if task.kind != "module" or task.is_entry:
             return None, {"probes": 0}
         rel = task.legacy_files[0]
@@ -459,6 +506,10 @@ class ModuleVerifier:
         return critique, stats
 
     def replay_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        if self.bridge is not None:
+            if task.is_entry:
+                return self.bridge_entry_check(task, files, attempt)
+            return None, {"deferred": True}  # the whole system first runs at integration
         root = self._new_dir(task, attempt, "replay")
         contract = self.project.candidate
         try:
@@ -468,7 +519,7 @@ class ModuleVerifier:
                     entry_module, entrypoint = contract.entry_module, contract.entrypoint
                 else:
                     entry_rel = self._entry_legacy() or ""
-                    legacy = self.project.legacy
+                    legacy = self.legacy  # the legacy entry calls the swapped-in module, with any rule parameters
                     assert isinstance(legacy, PythonFunctionSystem)
                     self._write(root, f"{TRANSPLANT_MODULE}.py", (
                         f"from {LEGACY_PKG}.{_dotted(entry_rel)} import {legacy.function} as _legacy_entry\n\n"
@@ -508,13 +559,13 @@ class ModuleVerifier:
             fields = bug.get("fields") or sorted(self.project.comparison.output_fields)
             exp = {f: (bug.get("expected") or {}).get(f) for f in fields}
             act = {f: (bug.get("actual") or {}).get(f) for f in fields}
-            legacy_text = f"For {id_field}={bug['case_id']} the legacy system returns {exp}."
+            legacy_text = f"For {id_field}={bug['case_id']} {self.reference_name} returns {exp}."
             observed = f"With {task.owned_files[0]} swapped in it returns {act}."
         else:
             row = rows[0]
-            legacy_text = f"The legacy system leaves {row['table']} row {row['primary_key']} as {row['expected']}."
+            legacy_text = f"{self.reference_name[0].upper()}{self.reference_name[1:]} leaves {row['table']} row {row['primary_key']} as {row['expected']}."
             observed = f"With {task.owned_files[0]} swapped in the row is {row['actual']}."
-        fix = (f"Make {function} reproduce the legacy behaviour for this input: {len(bugs)} of {report['total']} "
+        fix = (f"Make {function} reproduce the behaviour of {self.reference_name} for this input: {len(bugs)} of {report['total']} "
                f"training cases give different outputs and {len(rows)} state rows differ. The failing input is "
                f"in evidence.case.")
         case = next((c for c in self.cases if str(c.get(id_field)) == str(bugs[0]["case_id"])), None) if bugs else None
@@ -523,6 +574,150 @@ class ModuleVerifier:
             "matched": report["matched"], "total": report["total"],
         })
         return critique, stats
+
+    # -- a non-Python legacy system: recorded calls, stubbed neighbours ---------------------------------
+
+    def _bridge_call(self, task: p.Task, files: dict[str, str], attempt: int, label: str,
+                     items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run items in the sandbox with the worker's files and every other modern module as a stub."""
+        assert self.bridge is not None and self.codebase is not None
+        root = self._new_dir(task, attempt, label)
+        try:
+            for entry in self.plan.module_map:
+                if entry["modern"] in task.owned_files or entry["legacy"] == self.codebase.entry_rel:
+                    continue
+                self._write(root, entry["modern"], pg.stub_module_source(
+                    entry["module"], self.codebase.functions.get(entry["legacy"], []),
+                    self.bridge.constants.get(entry["legacy"], {})))
+            for path, code in files.items():
+                self._write(root, path, code)
+            self._write(root, f"{pg.BRIDGE_MODULE}.py", pg.BRIDGE_HARNESS)
+            state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
+            sendable = [{k: v for k, v in item.items() if k not in ("legacy", "rows_after", "legacy_call")}
+                        for item in items]
+            return run_candidate_sandbox(sendable, state.location, root, "swarm_bridge", SANDBOX_TIMEOUT,
+                                         entry_module=pg.BRIDGE_MODULE)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            (root.parent / f"{root.name}.db").unlink(missing_ok=True)
+
+    def _legacy_name(self, task: p.Task, function: str) -> str:
+        names = {v: k for k, v in (task.contract.get("name_map") or {}).items()}
+        return f"{PurePosixPath(task.legacy_files[0]).stem}.{names.get(function, function)}"
+
+    def bridge_probe_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        assert self.bridge is not None
+        rel = task.legacy_files[0]
+        if task.is_entry:
+            return None, {"probes": 0}
+        probes = [pr for (r, _), batch in sorted(self.bridge.probes.items()) if r == rel for pr in batch]
+        modern = module_name(task.owned_files[0])
+        legacy_consts = {python_name: legacy for legacy, python_name in (task.contract.get("name_map") or {}).items()}
+        probes += [{"kind": "constant", "module": modern, "function": name, "legacy": {"result": value},
+                    "children": [], "compare_rows": False, "args": [],
+                    "legacy_call": f"{PurePosixPath(rel).stem}.{legacy_consts.get(name, name)}"}
+                   for name, value in sorted(self.bridge.constants.get(rel, {}).items())
+                   if name in task.contract.get("constants", [])]
+        if not probes:
+            return None, {"probes": 0}
+        out = self._bridge_call(task, files, attempt, "probe", probes)
+        if not out.get("ok"):
+            return self._crash_critique(task, attempt, "probe", str(out.get("error"))), {"probes": len(probes)}
+        stateful = sum(1 for pr in probes if pr["compare_rows"])
+        stats = {"probes": len(probes), "stateful": stateful, "functions": sorted({pr["function"] for pr in probes})}
+        diverging = []
+        for probe, got in zip(probes, out["results"]):
+            problem = _bridge_problem(probe, got)
+            if problem:
+                diverging.append((probe, got, problem))
+        if not diverging:
+            return None, stats
+        probe, got, problem = diverging[0]
+        fn = probe["function"]
+        if probe["kind"] == "constant":
+            return p.Critique(
+                task.id, attempt, fn, f"legacy {probe['legacy_call']} is {pg.show(probe['legacy']['result'])}",
+                f"{modern}.{fn} {'is ' + pg.show(got['result']) if 'result' in got else _bridge_describe(got)}",
+                f"Define {fn} in {task.owned_files[0]} with exactly the legacy value (same type, and the same scale "
+                f"for a Decimal); other modules use it.", "probe",
+                {"legacy_source": self.legacy_sources.get(rel, "")[:6000]}), stats
+        same_fn = sum(1 for pr, _, _ in diverging if pr["function"] == fn)
+        total_fn = sum(1 for pr in probes if pr["function"] == fn)
+        call = ", ".join(pg.show(a) for a in probe["args"])
+        legacy_text = f"legacy {probe['legacy_call']}({call}) {_bridge_describe(probe['legacy'])}"
+        evidence: dict[str, Any] = {
+            "calls_checked": len(probes), "diverging_calls": len(diverging), "diverging_calls_of_function": same_fn,
+            "legacy_function": probe["legacy_call"], "legacy_source": self.legacy_sources.get(rel, "")[:6000],
+            "legacy_calls_into_other_modules": [_render_child(c) for c in probe["children"]][:20],
+        }
+        if problem == "stub_miss":
+            miss = got["stub_miss"]
+            observed = (f"{modern}.{fn}({call}) called {miss['module']}.{miss['function']}"
+                        f"({', '.join(pg.show(a) for a in miss['args'])}), which the legacy code never did at this point.")
+            fix = (f"Make {fn} call the other modules the way the legacy code does: the same functions with the same "
+                   f"argument values and types (evidence.legacy_calls_into_other_modules lists what the legacy "
+                   f"{probe['legacy_call']} called here), or compute the value itself.")
+        elif problem == "rows":
+            table, missing, extra = pg.first_row_diff(probe["rows_after"], got.get("rows_after") or {})  # type: ignore[misc]
+            legacy_text += f", leaving these {table} rows: {missing or 'none'}"
+            observed = f"{modern}.{fn}({call}) leaves {table} rows {extra or 'none'} instead."
+            fix = (f"Make {fn} write the database exactly as the legacy {probe['legacy_call']} does (same tables, "
+                   f"columns, values and value types; it receives a sqlite3 connection where the legacy code gets its "
+                   f"database handle). {same_fn} of {total_fn} recorded calls of {fn} diverge.")
+            evidence.update(table=table, legacy_rows=missing, modern_rows=extra)
+        else:
+            observed = f"{modern}.{fn}({call}) {_bridge_describe(got)}"
+            fix = (f"Change {fn} in {task.owned_files[0]} so it gives exactly the legacy result for these arguments "
+                   f"(same value and type: Decimal with the same scale where the legacy code returns a BigDecimal or "
+                   f"decimal string, int for integers, dict for maps and objects, None for null, and an exception "
+                   f"where the legacy code throws). {same_fn} of {total_fn} recorded calls of {fn} diverge.")
+        return p.Critique(task.id, attempt, fn, legacy_text, observed, fix, "probe", evidence), stats
+
+    def bridge_entry_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        """Each training case through the worker's entry point, every other module answering as the legacy one did."""
+        assert self.bridge is not None
+        entries = self.bridge.entries
+        if not entries:
+            return None, {"cases": 0}
+        out = self._bridge_call(task, files, attempt, "entry", entries)
+        if not out.get("ok"):
+            return self._crash_critique(task, attempt, "replay", str(out.get("error"))), {"cases": len(entries)}
+        fields = sorted(self.project.comparison.output_fields)
+        failures = []
+        for item, got in zip(entries, out["results"]):
+            problem = _bridge_problem(item, got, fields)
+            if problem:
+                failures.append((item, got, problem))
+        stats = {"cases": len(entries), "matched": len(entries) - len(failures), "db_row_diffs": 0, "stubbed": True}
+        if not failures:
+            return None, stats
+        item, got, problem = failures[0]
+        case = self.cases[item["case_index"]]
+        id_field = self.project.case_id_field
+        entrypoint = task.contract["entrypoint"]
+        legacy_out = _pick(pg.wire(item["legacy"].get("result")), fields)
+        legacy_text = f"For {id_field}={case.get(id_field)} {self.reference_name} returns {legacy_out}."
+        evidence: dict[str, Any] = {
+            "case": case, "matched": stats["matched"], "total": len(entries),
+            "legacy_calls_into_other_modules": [_render_child(c) for c in item["children"]][:25],
+        }
+        if problem == "stub_miss":
+            miss = got["stub_miss"]
+            observed = (f"{entrypoint} called {miss['module']}.{miss['function']}"
+                        f"({', '.join(pg.show(a) for a in miss['args'])}), which the legacy entry point never did "
+                        f"for this case.")
+            fix = ("Call the other modules the way the legacy entry point does for this case: the same functions with "
+                   "the same argument values and types (listed in evidence.legacy_calls_into_other_modules).")
+        elif "result" in got:
+            observed = f"{entrypoint} returns {_pick(pg.wire(got['result']), fields)}."
+            fix = (f"Make {entrypoint} combine the other modules' results exactly as the legacy entry point does: "
+                   f"{len(failures)} of {len(entries)} training cases give different outputs. The other modules "
+                   f"answered as the legacy ones did (evidence.legacy_calls_into_other_modules), so the difference is "
+                   f"in {task.owned_files[0]}.")
+        else:
+            observed = f"{entrypoint} {_bridge_describe(got)}."
+            fix = f"Fix {entrypoint} so it runs this case like the legacy entry point."
+        return p.Critique(task.id, attempt, entrypoint, legacy_text, observed, fix, "replay", evidence), stats
 
     def _suspects(self, task: p.Task) -> str:
         """Which functions a whole-system divergence points at, given that the probes passed."""
@@ -566,8 +761,10 @@ class ModuleVerifier:
 
     def review_request(self, task: p.Task, files: dict[str, str], attempt: int) -> ReviewRequest | None:
         """What the reviewer is shown: both versions, the uncovered legacy lines and recorded training calls."""
-        if task.kind != "module" or task.is_entry:
-            return None  # an entry point or a whole candidate cannot be called with literal arguments
+        if task.kind != "module" or task.is_entry or self.bridge is not None:
+            # an entry point or a whole candidate cannot be called with literal arguments, and a non-Python
+            # legacy function cannot be called from the sandbox
+            return None
         rel, path = task.legacy_files[0], task.owned_files[0]
         functions = {f["name"]: f["signature"] for f in task.contract.get("functions", [])}
         if rel not in self.legacy_sources or path not in files or not functions:
@@ -714,3 +911,47 @@ def _render_args(args: Any, kwargs: Any) -> str:
 
 def decode_pairs(encoded_kwargs: Any) -> list[tuple[str, Any]]:
     return [(k, v) for k, v in (encoded_kwargs or {}).get("__dict__", [])]
+
+
+def _bridge_problem(item: dict[str, Any], got: dict[str, Any], fields: list[str] | None = None) -> str | None:
+    """What differs between a recorded legacy call and the modern one (None: they behave the same)."""
+    if "stub_miss" in got:
+        return "stub_miss"
+    want = item["legacy"]
+    if "raised" in want:
+        return None if "raised" in got else "outcome"  # exception types differ between languages
+    if "result" not in got:
+        return "outcome"
+    if fields:
+        same = pg.canon(_pick_tagged(got["result"], fields)) == pg.canon(_pick_tagged(want.get("result"), fields))
+    else:
+        same = pg.canon(got["result"]) == pg.canon(want.get("result"))
+    if not same:
+        return "outcome"
+    if item.get("compare_rows") and pg.first_row_diff(item["rows_after"], got.get("rows_after") or {}):
+        return "rows"
+    return None
+
+
+def _pick_tagged(value: Any, fields: list[str]) -> Any:
+    if isinstance(value, dict) and "__dict__" in value:
+        return {"__dict__": [kv for kv in value["__dict__"] if kv[0] in fields]}
+    return value
+
+
+def _pick(value: Any, fields: list[str]) -> Any:
+    return {k: v for k, v in value.items() if k in fields} if isinstance(value, dict) and fields else value
+
+
+def _bridge_describe(outcome: dict[str, Any]) -> str:
+    if "result" in outcome:
+        return f"returns {pg.show(outcome['result'])}"
+    if "raised" in outcome:
+        message = outcome.get("message")
+        return f"raises {outcome['raised']}" + (f": {message}" if message else "")
+    return f"could not be called: {outcome.get('import_error') or outcome}"
+
+
+def _render_child(child: dict[str, Any]) -> str:
+    return (f"{child['module']}.{child['function']}({', '.join(pg.show(a) for a in child['args'])}) "
+            f"{_bridge_describe(child['outcome'])}  [legacy {child['legacy']}]")

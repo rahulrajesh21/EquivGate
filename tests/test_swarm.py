@@ -37,7 +37,7 @@ from swarm.brains import BuggyBrain, ReferencePortBrain, WorkOrder
 from swarm.planner import PlanError, assert_disjoint, plan_migration
 from swarm.reviewer import Proposal, ProposedCall, ReviewRequest, ScriptedReviewer, parse_value
 from swarm.router import MentionRouter
-from swarm.runner import MergeConflict, merge_branches, run_swarm
+from swarm.runner import MergeConflict, merge_branches, rule_round_blocker, run_rule_round, run_swarm
 from tests.fakes import RULE_ID, generator
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
@@ -75,6 +75,9 @@ def reference(worker: str, run_id: str) -> ReferencePortBrain:
 
 def buggy(bugs: dict[str, tuple[str, str]], bad_attempts: int):
     return lambda worker, run_id: BuggyBrain(ReferencePortBrain(), bugs, bad_attempts)
+
+
+ENTRY = "modern_claims_engine.py"
 
 
 def swarm_handlers(brain_factory, max_workers: int | None = None) -> dict[str, Any]:
@@ -191,12 +194,34 @@ def test_plan_splits_into_non_overlapping_module_tasks_with_capped_workers() -> 
         assert_disjoint([plan.tasks[0], plan.tasks[0]])
 
 
-def test_java_legacy_is_one_whole_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_java_and_node_legacy_split_into_bridged_module_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
     monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/loan_origination/project.yaml")
-    plan = plan_migration(load_project(), max_workers=4)
-    assert plan.mode == "whole" and len(plan.tasks) == 1 and plan.workers == ["Worker-1"]
-    assert plan.tasks[0].owned_files[0] == "modern_loan_engine.py"
-    assert len(plan.tasks[0].legacy_files) == 7
+    java_plan = plan_migration(load_project(), max_workers=4)
+    assert java_plan.mode == "module" and java_plan.language == "java" and len(java_plan.tasks) == 7
+    assert_disjoint(java_plan.tasks)
+    assert java_plan.workers == ["Worker-1", "Worker-2", "Worker-3", "Worker-4"]
+    assert java_plan.verifiers == ["Verifier-1", "Verifier-2"]
+    assert java_plan.tasks[-1].is_entry and java_plan.tasks[-1].owned_files == ("modern_loan_engine.py",)
+    loan_money = next(t for t in java_plan.tasks if t.owned_files == ("modern_loans/money.py",))
+    assert "ZERO" in loan_money.contract["constants"] and "format" in loan_money.contract["required_names"]
+
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
+    node_plan = plan_migration(load_project(), max_workers=4)
+    assert node_plan.mode == "module" and node_plan.language == "javascript" and len(node_plan.tasks) == 6
+    assert_disjoint(node_plan.tasks)
+    assert node_plan.tasks[-1].is_entry and node_plan.tasks[-1].owned_files == ("modern_notion_engine.py",)
+    perms = next(t for t in node_plan.tasks if t.owned_files == ("modern_notion/permissions.py",))
+    assert "ROLE_RANK" in perms.contract["constants"]
+    assert {"normalize_role", "effective_role", "authorize_action", "ROLE_RANK"} <= set(perms.contract["required_names"])
+
+    # A legacy system without a code_dir still falls back to a single whole-candidate task.
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/insurance_claims/project.yaml")
+    proj = load_project()
+    unsplit = replace(proj, legacy=replace(proj.legacy, code_dir=None))
+    whole_plan = plan_migration(unsplit, max_workers=4)
+    assert whole_plan.mode == "whole" and len(whole_plan.tasks) == 1 and whole_plan.workers == ["Worker-1"]
 
 
 def test_merge_refuses_files_from_two_branches() -> None:
@@ -209,14 +234,17 @@ def test_merge_refuses_files_from_two_branches() -> None:
 # --- the swarm, end to end ------------------------------------------------------------------------------
 
 
-def test_swarm_candidate_is_certified_through_the_normal_gates(client: TestClient) -> None:
+def test_swarm_candidate_is_certified_through_the_normal_gates(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agno_core.jobs import swarm_rule_job
+
+    monkeypatch.setenv("EQUIVGATE_SWARM_BRAIN", "reference")  # the real Loop 2 handler, without a model
     run_id = start(client)
-    worker = Worker(swarm_handlers(reference))
+    worker = Worker({q.LOOP1: swarm_handlers(reference)[q.LOOP1], q.LOOP2: lambda ctx: assert_true(swarm_rule_job(ctx))})
     assert worker.run_once()
     assert RunStore().get(run_id)["state"] == rs.AWAITING_APPROVAL, RunStore().get(run_id)["error"]
 
-    latest = CandidateRegistry().latest(run_id)
-    assert latest["source"] == "swarm" and latest["file_count"] == 7
+    first = CandidateRegistry().latest(run_id)
+    assert first["source"] == "swarm" and first["file_count"] == 7
     board = client.get(f"/api/swarm/{run_id}/board", headers=ENGINEER).json()
     assert [t["status"] for t in board["tasks"]] == [p.DONE] * 7
     assert all(t["attempts"] == 1 for t in board["tasks"])
@@ -226,12 +254,44 @@ def test_swarm_candidate_is_certified_through_the_normal_gates(client: TestClien
     assert "3 case(s) awaiting rule approval" in board["messages"][-1]["text"]
     later = client.get(f"/api/swarm/{run_id}/board?after={board['messages'][-2]['id']}", headers=ENGINEER).json()
     assert len(later["messages"]) == 1 and len(later["tasks"]) == 7
+    assert rule_round_blocker(run_id) == "no rule is approved for this run"
+    loop1_last = board["messages"][-1]["id"]
 
+    approve(client, run_id)
+    assert worker.run_once()  # Loop 2: the swarm's rule round
+    assert RunStore().get(run_id)["state"] == rs.CERTIFIED, RunStore().get(run_id)["error"]
+
+    rule_round = [m for m in read_board(run_id) if m["id"] > loop1_last]
+    assert rule_round[0]["kind"] == "rule_round" and rule_round[0]["payload"]["params"] == {"filing_window_days": 30}
+    triage = {m["task_id"]: m["payload"]["affected"] for m in rule_round if m["kind"] == "triage"}
+    plan = plan_migration(load_project(), 4)
+    entry = next(t for t in plan.tasks if t.owned_files == (ENTRY,))
+    assert triage == {t.id: t.id == entry.id for t in plan.tasks}  # only the entry point changes for this rule
+    reassigned = [m for m in rule_round if m["kind"] == "assignment"]
+    assert [m["task_id"] for m in reassigned] == [entry.id]
+    assert reassigned[0]["mentions"] == [entry.worker, entry.verifier]
+    assert reassigned[0]["payload"]["round"] == "rule" and reassigned[0]["payload"]["rules"][0]["id"] == RULE_ID
+    assert reassigned[0]["payload"]["files"][ENTRY]  # the worker starts from its DONE version
+    submission = next(m for m in rule_round if m["kind"] == "submission")
+    assert "{'filing_window_days': 30}" in submission["payload"]["diff"]
+    done = next(m for m in rule_round if m["status"] == p.DONE)
+    assert done["task_id"] == entry.id and "approved rule parameters" in done["text"]
+    assert "approved rules applied): EQUIVALENT, 50/50" in rule_round[-1]["text"]
+
+    second = CandidateRegistry().latest(run_id)
+    assert (second["seq"], second["source"]) == (first["seq"] + 1, "swarm")
+    before, after = (CandidateRegistry().files(c["sha256"]) for c in (first, second))
+    assert sorted(path for path in after if after[path] != before.get(path)) == [ENTRY]
+
+
+def assert_true(value: Any) -> None:
+    assert value is True
+
+
+def approve(client: TestClient, run_id: str) -> None:
     res = client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": RULE_ID, "rationale": "x"},
                       headers=OFFICER)
     assert res.status_code == 200, res.text
-    assert worker.run_once()
-    assert RunStore().get(run_id)["state"] == rs.CERTIFIED, RunStore().get(run_id)["error"]
 
 
 def test_a_divergent_module_gets_a_structured_critique_and_is_fixed(client: TestClient) -> None:
@@ -441,3 +501,57 @@ def test_advisory_notes_never_block_and_a_failing_reviewer_is_harmless(client: T
     assert (None, "reviewer_error") in notes
     reference = next(m for m in messages if m["kind"] == "reference")
     assert reference["payload"]["review_mode"] == "advisory"
+
+
+# --- Loop 2: the rule round ---------------------------------------------------------------------------
+
+
+def test_a_rule_change_that_ignores_the_rule_gets_a_critique_against_the_rule(client: TestClient) -> None:
+    run_id = start(client)
+    assert Worker(swarm_handlers(reference)).run_once()
+    approve(client, run_id)
+    orders: list[WorkOrder] = []
+
+    class Stubborn(ReferencePortBrain):
+        """Resubmits the DONE version once (ignoring the rule), then applies it."""
+
+        def implement(self, order: WorkOrder) -> dict[str, str]:
+            orders.append(order)
+            return dict(order.previous) if order.attempt == 1 else super().implement(order)
+
+    outcome = run_rule_round(run_id, brain_factory=lambda w, r: Stubborn(), review="off")
+    entry = next(t for t in outcome.plan.tasks if t.owned_files == (ENTRY,))
+    assert outcome.ok and outcome.affected == [entry.id] and outcome.replay["status"] == "EQUIVALENT"
+    assert [o.attempt for o in orders] == [1, 2]
+    assert all(o.rules[0]["params"] == {"filing_window_days": 30} for o in orders)
+    assert orders[0].critique and orders[0].critique["check"] == "replay"  # the triage finding is the first brief
+    assert orders[0].previous == orders[1].previous  # attempt 1 resubmitted the DONE version unchanged
+
+    critique = next(m for m in read_board(run_id) if m["status"] == p.REVISION_REQUESTED)
+    c = critique["payload"]["critique"]
+    assert critique["task_id"] == entry.id and c["check"] == "replay" and critique["mentions"] == [entry.worker]
+    assert "approved rule parameters (filing_window_days=30)" in c["legacy_behavior"]
+    assert "approved rule parameters" in critique["text"]
+
+
+def test_the_rule_brief_reaches_the_model_worker() -> None:
+    from swarm.brains import render_order
+
+    plan = plan_migration(load_project(), 4)
+    entry = next(t for t in plan.tasks if t.owned_files == (ENTRY,))
+    rule = {"id": RULE_ID, "title": "Thirty days", "hint": "Default the window to 30.", "params": {"filing_window_days": 30}}
+    text = render_order(WorkOrder("Worker-1", entry, {}, 1, 3, {ENTRY: "old = 1\n"}, None, [rule]))
+    assert "## Approved rule change" in text and '{"filing_window_days": 30}' in text and "old = 1" in text
+    assert "## Approved rule change" not in render_order(WorkOrder("Worker-1", entry, {}, 1, 3))
+
+
+def test_runs_the_swarm_cannot_handle_go_to_the_single_agent(client: TestClient) -> None:
+    from agno_core.jobs import swarm_rule_job
+
+    escalated = start(client)
+    assert Worker(swarm_handlers(buggy(ROUNDING_BUG, bad_attempts=3))).run_once()
+    assert "never reached DONE" in (rule_round_blocker(escalated) or "")
+
+    single = client.post("/api/runs/start", json={"mode": "SHADOW"}, headers=ENGINEER).json()["run_id"]
+    assert rule_round_blocker(single) == "this run was not generated by the swarm"
+    assert swarm_rule_job(type("Ctx", (), {"run_id": single})()) is False and read_board(single) == []

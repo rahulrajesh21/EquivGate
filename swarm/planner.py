@@ -7,8 +7,10 @@ imports from it. Because each modern module must keep that interface, any one of
 verified on its own by swapping it into the legacy system (swarm/verifier.py), so tasks never wait
 on each other and never share a file.
 
-A legacy system the verifier cannot swap modules into (a Java one, say) becomes a single task that
-writes the whole candidate and is verified as a whole.
+A Java or JavaScript legacy system is split the same way, one task per source file, with the interface
+read from the source (swarm/polyglot.py) under Python names. Those modules are verified against recorded
+legacy calls instead of by swapping them in. Any other legacy system becomes a single task that writes
+the whole candidate and is verified as a whole.
 
 The number of workers is the number of tasks, capped at ``max_workers``; tasks are spread over the
 workers by legacy size (largest first, to the least-loaded worker). There is one Verifier per two
@@ -28,6 +30,7 @@ from control.candidates import CandidateRejected, module_name, normalize_path
 from engine.plugins import PythonFunctionSystem
 from engine.project import Project
 from swarm import protocol as p
+from swarm.polyglot import LegacyCodebase, describe, language_of, module_file_name, python_name
 
 
 class PlanError(ValueError):
@@ -43,10 +46,12 @@ class Plan:
     max_workers: int
     module_map: list[dict[str, Any]] = field(default_factory=list)
     rationale: str = ""
+    language: str = "python"  # the legacy system's language
 
     def to_payload(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
+            "language": self.language,
             "max_workers": self.max_workers,
             "workers": self.workers,
             "verifiers": self.verifiers,
@@ -157,6 +162,8 @@ def plan_migration(project: Project, max_workers: int = p.DEFAULT_MAX_WORKERS) -
     code_dir = getattr(project.legacy, "code_dir", None)
     if isinstance(project.legacy, PythonFunctionSystem) and code_dir:
         return _plan_modules(project, Path(code_dir), layout, max_workers)
+    if language_of(project.legacy) != "python" and code_dir:
+        return _plan_bridged(project, describe(project.legacy), layout, max_workers)
     return _plan_whole(project, layout, max_workers)
 
 
@@ -247,6 +254,90 @@ def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_
         f"one per two workers."
     )
     return Plan(tasks, workers, verifiers, "module", max_workers, module_map, rationale)
+
+
+def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str], max_workers: int) -> Plan:
+    """One task per legacy source file of a non-Python system; each keeps its file's interface under Python names."""
+    contract = project.candidate
+    legacy = project.legacy
+    packages = [PurePosixPath(m).parts[0] for m in layout.values() if "/" in m]
+    default_pkg = packages[0] if packages else f"{PurePosixPath(contract.filename).stem}_modules"
+    # The layout may name a legacy file by its path or, when that is unambiguous, by its file name alone.
+    by_name: dict[str, list[str]] = {}
+    for rel in code.sources:
+        by_name.setdefault(PurePosixPath(rel).name, []).append(rel)
+    layout = {(key if key in code.sources else (by_name.get(key) or [key, key])[0]
+               if len(by_name.get(key) or []) == 1 else key): modern for key, modern in layout.items()}
+    modern_of = {rel: _check_path(contract.filename if rel == code.entry_rel
+                                  else layout.get(rel) or f"{default_pkg}/{module_file_name(rel)}")
+                 for rel in code.sources}
+    if len(set(modern_of.values())) != len(modern_of):
+        raise PlanError("Two legacy files map to the same modern file")
+
+    module_map, interfaces = [], {}
+    for rel in code.sources:
+        names = code.name_map(rel)
+        imported_by = {user: sorted({names.get(n, python_name(n)) for n in used})
+                       for user, used in code.imported_by[rel].items()}
+        functions = code.functions.get(rel, [])
+        constants = [python_name(c) for c in code.constants.get(rel, [])]
+        required = sorted({f["name"] for f in functions} | set(constants)
+                          | {n for used in imported_by.values() for n in used})
+        if rel == code.entry_rel:
+            required = [contract.entrypoint]
+        interfaces[rel] = {"functions": functions, "constants": constants, "imported_by": imported_by,
+                           "required_names": required, "name_map": names}
+        module_map.append({"legacy": rel, "modern": modern_of[rel], "module": module_name(modern_of[rel]),
+                           "names": required})
+    allowed_packages = sorted({module_name(m).split(".")[0] for m in modern_of.values()})
+
+    ordered = [rel for rel in layout if rel in code.sources] + sorted(r for r in code.sources if r not in layout)
+    ordered = [r for r in ordered if r != code.entry_rel] + [code.entry_rel]
+    n_workers = max(1, min(max_workers, len(ordered)))
+    ids = {rel: f"T{i}" for i, rel in enumerate(ordered, 1)}
+    owner = _assign_workers([(ids[rel], len(code.sources[rel].splitlines())) for rel in ordered], n_workers)
+    tasks = []
+    for rel in ordered:
+        iface, worker_n, is_entry = interfaces[rel], owner[ids[rel]], rel == code.entry_rel
+        task_contract: dict[str, Any] = {
+            "language": code.language,
+            "required_names": iface["required_names"],
+            "functions": [] if is_entry else iface["functions"],
+            "constants": iface["constants"],
+            "imported_by": iface["imported_by"],
+            "name_map": iface["name_map"],
+            "module_map": module_map,
+            "allowed_packages": allowed_packages,
+        }
+        if is_entry:
+            task_contract.update(
+                entrypoint=contract.entrypoint,
+                signature=contract.signature,
+                legacy_entrypoint=code.entry_function,
+                legacy_params=dict(getattr(legacy, "params", {}) or {}),
+                note=(f"{contract.signature} must behave exactly like the legacy {code.entry_function} called with "
+                      f"{dict(getattr(legacy, 'params', {}) or {}) or 'no extra parameters'}. Open the database at "
+                      f"the state path with sqlite3 (using sqlite3.Row for dict-like rows, or call the store module's "
+                      f"opener if the legacy code does) and pass the connection where the legacy code passes its "
+                      f"database handle."),
+            )
+        tasks.append(p.Task(
+            id=ids[rel], title=f"Port {rel} -> {modern_of[rel]}", legacy_files=(rel,), owned_files=(modern_of[rel],),
+            kind="module", is_entry=is_entry, contract=task_contract, worker=p.worker_name(worker_n),
+            verifier=p.verifier_name(p.paired_verifier(worker_n)), legacy_lines=len(code.sources[rel].splitlines()),
+        ))
+    assert_disjoint(tasks)
+    workers = [p.worker_name(i) for i in range(1, n_workers + 1)]
+    verifiers = [p.verifier_name(i) for i in range(1, math.ceil(n_workers / 2) + 1)]
+    total_lines = sum(t.legacy_lines for t in tasks)
+    rationale = (
+        f"{len(tasks)} independent module tasks ({code.language} -> Python, {total_lines} legacy lines), one per "
+        f"legacy source file. Each Python module keeps its file's interface under Python names. It is verified "
+        f"alone against the calls the legacy system made into that file, with every other module stubbed by its "
+        f"recorded answers. {n_workers} worker(s) (cap {max_workers}), balanced by legacy size; "
+        f"{len(verifiers)} verifier(s), one per two workers."
+    )
+    return Plan(tasks, workers, verifiers, "module", max_workers, module_map, rationale, code.language)
 
 
 def _plan_whole(project: Project, layout: dict[str, str], max_workers: int) -> Plan:

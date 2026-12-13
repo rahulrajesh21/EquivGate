@@ -150,11 +150,11 @@ def test_payroll_holdout_catches_a_rounding_bug_training_missed(client: TestClie
 def test_each_plugin_is_self_contained() -> None:
     """No plug-in reaches into any other; all load through the same core loader."""
     projects = {p.parent.name: load_project(p) for p in sorted((ROOT_DIR / "plugins").glob("*/project.yaml"))}
-    assert {"insurance_claims", "payroll_tax", "loan_origination"} <= set(projects)
+    assert {"insurance_claims", "payroll_tax", "loan_origination", "notion_workspace"} <= set(projects)
     for name, project in projects.items():
         others = set(projects) - {name}
         for path in (ROOT_DIR / "plugins" / name).rglob("*"):
-            if path.suffix in {".py", ".java", ".yaml", ".md"}:
+            if path.suffix in {".py", ".java", ".js", ".html", ".css", ".yaml", ".md"}:
                 text = path.read_text(encoding="utf-8")
                 for other in others:
                     assert f"plugins.{other}" not in text and f"plugins/{other}" not in text, path

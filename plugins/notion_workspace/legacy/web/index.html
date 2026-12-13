@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notion — Acme Workspace</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="theme-light">
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="workspace-header">
+        <div class="workspace-badge" id="ws-avatar">A</div>
+        <div class="workspace-meta">
+          <div class="workspace-name-row">
+            <span id="ws-name" class="workspace-name">Acme Workspace</span>
+            <span id="ws-plan" class="plan-pill">FREE</span>
+          </div>
+          <span class="workspace-sub" id="ws-sub">owner@acme.io</span>
+        </div>
+        <button id="collapse-sidebar-btn" class="icon-btn" title="Close sidebar">«</button>
+      </div>
+
+      <div class="sidebar-quick">
+        <button class="sidebar-item" id="open-search-btn">
+          <span class="item-icon">⌕</span><span>Search</span><kbd>⌘K</kbd>
+        </button>
+        <button class="sidebar-item" id="open-updates-btn">
+          <span class="item-icon">◷</span><span>Updates</span>
+        </button>
+        <button class="sidebar-item" id="open-settings-btn">
+          <span class="item-icon">⚙</span><span>Settings &amp; members</span>
+        </button>
+        <button class="sidebar-item" id="new-root-page-btn">
+          <span class="item-icon">＋</span><span>New page</span>
+        </button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div id="favorites-section" class="nav-group hidden">
+          <div class="nav-group-label">Favorites</div>
+          <div id="favorites-list"></div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">
+            <span>Workspace</span>
+            <button id="add-ws-page-btn" class="mini-plus" title="Add a page">＋</button>
+          </div>
+          <div id="page-tree"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="sidebar-item" id="open-trash-btn">
+          <span class="item-icon">🗑</span>
+          <span>Trash</span>
+          <span id="trash-count" class="count-pill">0</span>
+        </button>
+        <div class="quota-bar-wrap" id="quota-summary">
+          <div class="quota-labels">
+            <span>Blocks used</span>
+            <span id="quota-text">0 / 1000</span>
+          </div>
+          <div class="quota-track"><div id="quota-fill" class="quota-fill"></div></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Document Workspace -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="expand-sidebar-btn" class="icon-btn hidden" title="Open sidebar">☰</button>
+          <nav id="breadcrumbs" class="breadcrumbs"></nav>
+          <span id="locked-pill" class="locked-pill hidden">🔒 Locked</span>
+        </div>
+
+        <div class="topbar-right">
+          <label class="control-chip" title="Simulate Notion user role">
+            <span>Role</span>
+            <select id="role-select">
+              <option value="OWNER">Owner</option>
+              <option value="EDITOR">Editor</option>
+              <option value="COMMENTER">Commenter</option>
+              <option value="VIEWER">Viewer</option>
+            </select>
+          </label>
+          <label class="control-chip" title="Trash retention rule">
+            <span>Retention</span>
+            <select id="retention-select">
+              <option value="15">15d (legacy)</option>
+              <option value="30">30d (policy)</option>
+            </select>
+          </label>
+          <button id="share-btn" class="topbar-btn">Share</button>
+          <button id="fav-btn" class="icon-btn" title="Add to Favorites">☆</button>
+          <button id="theme-btn" class="icon-btn" title="Toggle light/dark mode">◐</button>
+          <div class="menu-wrap">
+            <button id="more-btn" class="icon-btn" title="Page actions">⋯</button>
+            <div id="more-menu" class="popover-menu hidden">
+              <button class="menu-item" id="toggle-lock-btn">🔒 Toggle page lock</button>
+              <button class="menu-item" id="export-md-btn">⬇ Export as Markdown</button>
+              <div class="menu-sep"></div>
+              <button class="menu-item danger" id="trash-current-btn">🗑 Move to Trash</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div id="trashed-banner" class="trashed-banner hidden">
+        <span>This page is in Trash (<span id="trashed-days">0</span> days ago).</span>
+        <div class="trashed-actions">
+          <button id="banner-restore-btn" class="banner-btn primary">Restore page</button>
+        </div>
+      </div>
+
+      <div id="doc-scroller" class="doc-scroller">
+        <!-- Cover Banner -->
+        <div id="page-cover" class="page-cover gradient-slate">
+          <div class="cover-controls">
+            <button id="change-cover-btn" class="cover-chip">Change cover</button>
+          </div>
+        </div>
+
+        <div class="doc-container">
+          <!-- Page Icon & Hover Actions -->
+          <div class="page-icon-row">
+            <button id="page-icon-btn" class="page-icon-btn" title="Change icon">📄</button>
+            <div class="page-hover-bar">
+              <button id="cycle-icon-btn" class="subtle-action">☺ Change icon</button>
+              <button id="cycle-cover-btn" class="subtle-action">🖼 Change cover</button>
+            </div>
+          </div>
+
+          <!-- Title -->
+          <h1 id="page-title" class="page-title" contenteditable="true" spellcheck="false" data-placeholder="Untitled"></h1>
+
+          <!-- Notion Page Properties -->
+          <div class="page-props" id="page-props"></div>
+
+          <!-- Blocks -->
+          <div id="blocks-root" class="blocks-root"></div>
+
+          <button id="append-block-btn" class="append-block-btn">+ Click to add a block or type <code>/</code></button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Slash Command Palette -->
+  <div id="slash-menu" class="slash-menu hidden" role="listbox">
+    <div class="slash-header">Basic blocks</div>
+    <div id="slash-options"></div>
+  </div>
+
+  <!-- Share & Permissions Modal -->
+  <div id="share-popover" class="modal-backdrop hidden">
+    <div class="notion-modal">
+      <div class="modal-head">
+        <span>Share "<span id="share-page-name">Page</span>"</span>
+        <button class="icon-btn" data-close="share-popover">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="share-invite-row">
+          <input id="share-email" type="email" placeholder="Add people, emails, or guests..." />
+          <select id="share-role">
+            <option value="EDITOR">Can edit</option>
+            <option value="COMMENTER">Can comment</option>
+            <option value="VIEWER">Can view</option>
+            <option value="OWNER">Full access</option>
+          </select>
+          <label class="guest-check">
+            <input type="checkbox" id="share-is-guest" checked /> Guest
+          </label>
+          <button id="send-invite-btn" class="primary-btn">Invite</button>
+        </div>
+        <div class="share-public-row">
+          <div>
+            <div class="share-label">Share to web</div>
+            <div class="share-desc">Anyone with the link can view this page</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="public-toggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="perm-list-title">People with access</div>
+        <div id="perm-list" class="perm-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Trash Modal -->
+  <div id="trash-modal" class="modal-backdrop hidden">
+    <div class="notion-modal">
+      <div class="modal-head">
+        <span>Trash · Retention window: <strong id="trash-window-label">15 days</strong></span>
+        <button class="icon-btn" data-close="trash-modal">✕</button>
+      </div>
+      <div class="modal-body" id="trash-list"></div>
+    </div>
+  </div>
+
+  <!-- Quick Find (Cmd+K) Modal -->
+  <div id="search-modal" class="modal-backdrop hidden">
+    <div class="notion-modal search-modal">
+      <div class="search-input-row">
+        <span>⌕</span>
+        <input id="search-input" type="text" placeholder="Search pages in Acme Workspace..." />
+      </div>
+      <div id="search-results" class="search-results"></div>
+    </div>
+  </div>
+
+  <!-- Settings & Updates Modal -->
+  <div id="info-modal" class="modal-backdrop hidden">
+    <div class="notion-modal">
+      <div class="modal-head">
+        <span id="info-title">Workspace</span>
+        <button class="icon-btn" data-close="info-modal">✕</button>
+      </div>
+      <div class="modal-body" id="info-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
