@@ -22,6 +22,7 @@ import yaml
 from engine.comparison import ComparisonSpec
 from engine.plugins import (
     FixtureInputSource,
+    JavaMethodSystem,
     LegacyWithParamsOracle,
     PythonFunctionSystem,
     SandboxedPythonSystem,
@@ -41,10 +42,16 @@ class ProjectConfigError(ValueError):
 
 @dataclass(frozen=True)
 class CandidateContract:
-    filename: str
+    filename: str  # the entry module's path inside the candidate, e.g. modern_engine.py or modern/engine.py
     entrypoint: str
     signature: str
     template: Path | None
+    layout: tuple[dict[str, Any], ...] = ()  # optional guidance: which legacy files become which modules
+
+    @property
+    def entry_module(self) -> str:
+        parts = self.filename.removesuffix(".py").split("/")
+        return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
 @dataclass
@@ -53,7 +60,7 @@ class Project:
     config: dict[str, Any]
     rules: dict[str, Rule]
     sha256: str
-    legacy: PythonFunctionSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem
     candidate: CandidateContract
     state: SqliteFileState
     inputs: FixtureInputSource
@@ -87,7 +94,8 @@ class Project:
         return str((self.config.get("approvals") or {}).get("approver_label", "Approver"))
 
     def candidate_system(self, code_path: Path) -> SandboxedPythonSystem:
-        return SandboxedPythonSystem(Path(code_path), self.candidate.entrypoint)
+        """code_path: a directory holding the candidate's modules, or the entry module alone."""
+        return SandboxedPythonSystem(Path(code_path), self.candidate.entrypoint, entry_module=self.candidate.entry_module)
 
     def case_key_tables(self) -> dict[str, str]:
         """table -> column holding the case id, for tables whose rows each belong to one case."""
@@ -125,7 +133,8 @@ class Project:
             "sha256": self.sha256,
             "case": {"id_field": self.case_id_field, "noun": self.case_noun,
                      "noun_plural": self.config["case"].get("noun_plural", f"{self.case_noun}s")},
-            "candidate": {"filename": self.candidate.filename, "signature": self.candidate.signature},
+            "candidate": {"filename": self.candidate.filename, "signature": self.candidate.signature,
+                          "entry_module": self.candidate.entry_module, "layout": list(self.candidate.layout)},
             "comparison": {"fields": sorted(self.comparison.output_fields), "drift_field": self.comparison.drift_field},
             "state_tables": sorted(self.state.tables),
             "rules": [r.summary() for r in self.rules.values()],
@@ -149,12 +158,16 @@ def _project_hash(config: dict[str, Any], rules: dict[str, Rule]) -> str:
 
 def _build(path: Path) -> Project:
     config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    for key in ("id", "case.id_field", "systems.legacy.module", "systems.legacy.function", "systems.candidate.filename",
+    for key in ("id", "case.id_field", "systems.legacy", "systems.candidate.filename",
                 "systems.candidate.entrypoint", "state.baseline", "state.tables", "inputs.train",
                 "inputs.holdout_generator", "comparison.outputs.fields", "rules_dir"):
         _require(config, key)
-    for sys_type, expected in ((config["systems"]["legacy"].get("type", "python_function"), "python_function"),
-                               (config["systems"]["candidate"].get("type", "sandboxed_python"), "sandboxed_python"),
+    legacy_type = config["systems"]["legacy"].get("type", "python_function")
+    if legacy_type not in {"python_function", "java_method"}:
+        raise ProjectConfigError(
+            f"Adapter type '{legacy_type}' is not available in this build (expected python_function or java_method)"
+        )
+    for sys_type, expected in ((config["systems"]["candidate"].get("type", "sandboxed_python"), "sandboxed_python"),
                                (config["state"].get("type", "sqlite_file"), "sqlite_file")):
         if sys_type != expected:
             raise ProjectConfigError(f"Adapter type '{sys_type}' is not available in this build (expected {expected})")
@@ -163,11 +176,37 @@ def _build(path: Path) -> Project:
         return (ROOT_DIR / p) if p else None
 
     legacy_cfg = config["systems"]["legacy"]
-    legacy = PythonFunctionSystem(
-        module=legacy_cfg["module"], function=legacy_cfg["function"], params=dict(legacy_cfg.get("params") or {}),
-        code_dir=resolve(legacy_cfg.get("code_dir")),
-    )
+    legacy: PythonFunctionSystem | JavaMethodSystem
+    if legacy_type == "java_method":
+        for key in ("systems.legacy.main_class", "systems.legacy.method", "systems.legacy.code_dir"):
+            _require(config, key)
+        code_dir = resolve(legacy_cfg.get("code_dir"))
+        if code_dir is None:
+            raise ProjectConfigError("Project config is missing 'systems.legacy.code_dir'")
+        legacy = JavaMethodSystem(
+            main_class=legacy_cfg["main_class"],
+            method=legacy_cfg["method"],
+            code_dir=code_dir,
+            params=dict(legacy_cfg.get("params") or {}),
+        )
+    else:
+        for key in ("systems.legacy.module", "systems.legacy.function"):
+            _require(config, key)
+        legacy = PythonFunctionSystem(
+            module=legacy_cfg["module"], function=legacy_cfg["function"], params=dict(legacy_cfg.get("params") or {}),
+            code_dir=resolve(legacy_cfg.get("code_dir")),
+        )
     cand = config["systems"]["candidate"]
+    filename = str(cand["filename"])
+    parts = filename.split("/")
+    if (not filename.endswith(".py") or filename.startswith("/")
+            or not all(p.isidentifier() for p in [*parts[:-1], parts[-1].removesuffix(".py")])):
+        raise ProjectConfigError(
+            f"systems.candidate.filename '{filename}' must be a relative .py path of importable names"
+        )
+    layout = cand.get("layout") or []
+    if not isinstance(layout, list) or not all(isinstance(item, dict) for item in layout):
+        raise ProjectConfigError("systems.candidate.layout must be a list of mappings")
     rules = load_rules(ROOT_DIR / config["rules_dir"])
     return Project(
         path=path,
@@ -176,9 +215,10 @@ def _build(path: Path) -> Project:
         sha256=_project_hash(config, rules),
         legacy=legacy,
         candidate=CandidateContract(
-            filename=cand["filename"], entrypoint=cand["entrypoint"],
+            filename=filename, entrypoint=cand["entrypoint"],
             signature=cand.get("signature", f"{cand['entrypoint']}(case, state_path)"),
             template=resolve(cand.get("template")),
+            layout=tuple(dict(item) for item in layout),
         ),
         state=SqliteFileState(config["state"]["tables"]),
         inputs=FixtureInputSource(ROOT_DIR / config["inputs"]["train"], config["inputs"]["holdout_generator"]),

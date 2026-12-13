@@ -130,16 +130,19 @@ def test_payroll_holdout_catches_a_rounding_bug_training_missed(client: TestClie
 
 
 def test_each_plugin_is_self_contained() -> None:
-    """Neither plug-in reaches into the other; both load through the same core loader."""
+    """No plug-in reaches into any other; all load through the same core loader."""
     projects = {p.parent.name: load_project(p) for p in sorted((ROOT_DIR / "plugins").glob("*/project.yaml"))}
-    assert set(projects) == {"insurance_claims", "payroll_tax"}
+    assert {"insurance_claims", "payroll_tax", "loan_origination"} <= set(projects)
     for name, project in projects.items():
-        other = ({"insurance_claims", "payroll_tax"} - {name}).pop()
+        others = set(projects) - {name}
         for path in (ROOT_DIR / "plugins" / name).rglob("*"):
-            if path.suffix in {".py", ".yaml", ".md"}:
-                assert f"plugins.{other}" not in path.read_text() and f"plugins/{other}" not in path.read_text(), path
-        assert project.baseline_path.name != projects[other].baseline_path.name
-        assert not set(project.rules) & set(projects[other].rules)
+            if path.suffix in {".py", ".java", ".yaml", ".md"}:
+                text = path.read_text(encoding="utf-8")
+                for other in others:
+                    assert f"plugins.{other}" not in text and f"plugins/{other}" not in text, path
+        for other in others:
+            assert project.baseline_path.name != projects[other].baseline_path.name
+            assert not set(project.rules) & set(projects[other].rules)
 
 
 def test_without_a_selection_two_installed_plugins_are_ambiguous(monkeypatch: pytest.MonkeyPatch) -> None:

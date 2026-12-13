@@ -29,7 +29,12 @@ export interface ProjectInfo {
   title: string;
   sha256: string;
   case: { id_field: string; noun: string; noun_plural: string };
-  candidate: { filename: string; signature: string };
+  candidate: {
+    filename: string;
+    signature: string;
+    entry_module?: string;
+    layout?: Record<string, string>[];
+  };
   comparison: { fields: string[]; drift_field: string | null };
   state_tables: string[];
   rules: RuleSummary[];
@@ -177,6 +182,8 @@ export interface CutoverCertificateResponse {
       sha256: string;
       seq?: number | null;
       line_count: number;
+      entry?: { path: string; module: string; function: string } | null;
+      files?: { path: string; sha256: string; lines: number }[];
     };
     rules?: Array<{
       id: string;
@@ -215,4 +222,22 @@ export interface CutoverCertificateResponse {
   /** Release controller's live check of the signed certificate against the ledger and stored code. */
   verification?: { ok: boolean; problems: string[]; certificate_sha256: string | null } | null;
   release_log?: VirtualWriteRecord[];
+}
+
+/** One module of a candidate. */
+export interface CandidateFile {
+  path: string;
+  code: string;
+  line_count: number;
+}
+
+/** GET /api/workspace/modern-code: the run's latest candidate, every module. */
+export interface ModernCodeResponse {
+  exists: boolean;
+  code: string;
+  entry: string | null;
+  line_count: number;
+  sha256: string | null;
+  seq: number;
+  files: CandidateFile[];
 }

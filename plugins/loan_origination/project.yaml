@@ -1,0 +1,88 @@
+# EquivGate project: commercial loan origination & amortization, legacy Java engine -> modern Python candidate.
+id: loan-origination
+title: Commercial loan origination & amortization (Java legacy -> Python)
+case:
+  id_field: loan_id
+  noun: loan
+  noun_plural: loans
+
+systems:
+  legacy:
+    type: java_method
+    main_class: com.equivgate.loans.LegacyLoanEngine
+    method: adjudicateLoan
+    params: { min_credit_score: 680 }
+    code_dir: plugins/loan_origination/legacy
+  candidate:
+    type: sandboxed_python
+    filename: modern_loan_engine.py
+    entrypoint: adjudicate_modern_loan
+    signature: adjudicate_modern_loan(loan, db_path)
+
+state:
+  type: sqlite_file
+  baseline: data/loan_master.db
+  seed: plugins.loan_origination.fixtures.seed_data:seed_baseline
+  tables:
+    borrower_accounts:
+      key: account_id
+      columns: [account_id, credit_limit, principal_outstanding, ytd_fees_paid, loans_count, last_loan_id]
+    loan_ledger:
+      key: loan_id
+      case_key: loan_id
+      columns: [loan_id, account_id, origination_date, status, reason_code, approved_principal, apr_bps,
+                origination_fee, monthly_payment, total_interest, credit_score, collateral_tier]
+
+inputs:
+  train: plugins/loan_origination/fixtures/loans_40.json
+  holdout_generator: plugins.loan_origination.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      status: exact
+      reason_code: exact
+      approved_principal: decimal(places=2)
+      apr_bps: exact
+      origination_fee: decimal(places=2)
+      monthly_payment: decimal(places=2)
+      total_interest: decimal(places=2)
+    drift_field: monthly_payment
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: reason_code
+  partitions:
+    credit_score:
+      - { label: "under 640", max: 639 }
+      - { label: "640-679", min: 640, max: 679 }
+      - { label: "680+", min: 680 }
+  categorical: [collateral_tier, term_months]
+
+rules_dir: plugins/loan_origination/rules
+
+generator:
+  legacy_files: [com/equivgate/loans/LegacyLoanEngine.java]
+  documents: [plugins/loan_origination/docs/fair_credit_directive_2026_09.md]
+  discovery_brief: >-
+    Document every underwriting and amortization rule in LegacyLoanEngine.java: invalid application
+    checks (requested_principal <= 0, term_months <= 0 or > 120, annual_revenue <= 0), the 680 credit
+    score floor (BELOW_FLOOR_680), the 40% annual revenue debt-capacity cap (ROUND_DOWN), credit line
+    carry-over across loans, risk-based APR bps bands (760+ 650, 720+ 775, 680+ 925, else 1150,
+    +75 if term_months > 36, -50 if SECURED, min 500), HALF_EVEN origination fee (1.5% SECURED / 2.25%
+    UNSECURED), monthly compounding factor (scale 10 rate / scale 12 factor per step HALF_EVEN),
+    HALF_UP monthly_payment and total_interest, and exact updates to borrower_accounts and loan_ledger.
+  audit_brief: >-
+    Compare Fair Credit Access Directive 2026-09 Section 2.1 (minimum credit score floor 640) with
+    the legacy 680 floor in LegacyLoanEngine.java, and list which loan applications it changes.
+  build_brief: >-
+    Translate LegacyLoanEngine.java into self-contained Python using sqlite3 and decimal.Decimal.
+    Preserve each rounding mode and scale: ROUND_DOWN (2 dp) for revenue cap and approved_principal,
+    ROUND_HALF_EVEN (2 dp) for origination_fee, scale-10 ROUND_HALF_EVEN for monthly_rate and
+    iterative scale-12 ROUND_HALF_EVEN for the compounding factor, and ROUND_HALF_UP (2 dp) for
+    monthly_payment and total_interest. Keep the 680 floor (BELOW_FLOOR_680) unless a rule approval
+    says otherwise.
+
+approvals:
+  approver_label: Lending Compliance

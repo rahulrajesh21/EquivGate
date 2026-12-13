@@ -66,7 +66,7 @@ def _bucket(value: float, buckets: list[dict[str, Any]]) -> str:
 def coverage_report(
     cases: list[dict[str, Any]],
     expected_results: list[dict[str, Any]],
-    legacy_func: Callable[..., Any],
+    legacy_func: Callable[..., Any] | set[int] | frozenset[int],
     legacy_hits: set[int],
     required_boundary_cases: dict[str, list[Any]],
     config: dict[str, Any] | None = None,
@@ -74,7 +74,7 @@ def coverage_report(
     """`config` is the project's coverage section: {partitions: {field: [{label, min, max}]},
     categorical: [field], outcome_field: field}."""
     config = config or {}
-    total_lines = executable_lines(legacy_func)
+    total_lines = set(legacy_func) if isinstance(legacy_func, (set, frozenset)) else executable_lines(legacy_func)
     covered = total_lines & legacy_hits
     partitions: dict[str, dict[str, int]] = {}
     for field, buckets in (config.get("partitions") or {}).items():

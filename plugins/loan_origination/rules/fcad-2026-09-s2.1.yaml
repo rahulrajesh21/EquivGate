@@ -1,0 +1,22 @@
+id: FCAD-2026-09-S2.1
+title: Lower minimum qualifying commercial credit score floor from 680 to 640
+source: plugins/loan_origination/docs/fair_credit_directive_2026_09.md#section-21--minimum-credit-score-floor
+effective_from: 2026-09-01
+effective_date_field: origination_date
+applies_when: "640 <= credit_score < 680"
+expected_change:
+  oracle: legacy_with_params
+  params: { min_credit_score: 640 }
+also_changes:
+  - when: "credit_score < 640"
+    field: reason_code
+    from: BELOW_FLOOR_680
+    to: BELOW_FLOOR_640
+required_boundary_cases:
+  field: credit_score
+  values: [639, 640, 679, 680]
+approver_role: compliance_officer
+generator_hint: >-
+  Lower the minimum credit score threshold from 680 to 640 without environment variables:
+  applications with 640 <= credit_score < 680 are eligible for underwriting (base 1150 bps APR),
+  and applications with credit_score < 640 return reason_code BELOW_FLOOR_640 instead of BELOW_FLOOR_680.

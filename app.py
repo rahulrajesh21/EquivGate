@@ -358,23 +358,28 @@ def get_modern_code(
     run_id: str | None = None,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
 ) -> dict[str, Any]:
-    """Return the run's latest candidate (by hash) for the DiffInspector code tab."""
-    empty = {"exists": False, "run_id": run_id, "code": "", "line_count": 0, "sha256": None, "seq": 0}
+    """Return the run's latest candidate (by hash) for the DiffInspector code tab: every module,
+    with `code` holding the entry module."""
+    empty = {"exists": False, "run_id": run_id, "code": "", "line_count": 0, "sha256": None, "seq": 0,
+             "entry": None, "files": []}
     if not run_id:
         return empty
     registry = CandidateRegistry()
     latest = registry.latest(run_id)
     if latest is None:
         return empty
-    code = registry.code(latest["sha256"])
+    files = registry.files(latest["sha256"])
+    entry = registry.manifest(latest["sha256"])["entry"]["path"]
     return {
         "exists": True,
         "run_id": run_id,
         "path": f"candidates/{run_id}/{latest['seq']}",
         "sha256": latest["sha256"],
         "seq": latest["seq"],
-        "code": code,
-        "line_count": len(code.splitlines()),
+        "entry": entry,
+        "code": files.get(entry, ""),
+        "line_count": sum(len(code.splitlines()) for code in files.values()),
+        "files": [{"path": path, "code": code, "line_count": len(code.splitlines())} for path, code in files.items()],
     }
 
 

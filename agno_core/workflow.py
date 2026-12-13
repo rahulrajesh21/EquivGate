@@ -70,12 +70,14 @@ def run_replay_step(step_input: StepInput, run_context: RunContext | None = None
         hints = [f"{rid}: {project.rules[rid].generator_hint}" for rid in compact_summary["approved_rules"]
                  if rid in project.rules]
         compact_summary["instruction"] = (
-            "Apply the approved rules (read_candidate first) and save via write_candidate(python_code=...). "
+            "Apply the approved rules (read_candidate first) and submit via write_candidate(python_code=...), or "
+            "write_candidate_file(...) for each changed module then submit_candidate(). "
             + " ".join(hints)
         )
     elif not apply_approved and int(report.get("migration_bug_count", 0)) > 0:
         compact_summary["instruction"] = (
-            "Patch ONLY the migration_bugs and db_row_diffs via write_candidate(python_code=...). "
+            "Patch ONLY the migration_bugs and db_row_diffs, then submit (write_candidate, or write_candidate_file "
+            "for each changed module followed by submit_candidate()). "
             "Do not apply any registered rule; none is approved yet."
         )
 

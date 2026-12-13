@@ -36,12 +36,13 @@ CORE = [
     ROOT_DIR / "app.py",
     *(ROOT_DIR / "frontend" / d for d in ("app", "components", "lib")),
 ]
-CORE_SUFFIXES = {".py", ".ts", ".tsx"}
+CORE_SUFFIXES = {".py", ".ts", ".tsx", ".java"}
 # Plain English words a domain may also use for its own fields; they say nothing about insurance.
 GENERIC = {"status", "state", "name", "id"}
 # Insurance words that might appear in the core without being one of the plug-in's identifiers.
+# r"\bpolicy" keeps camelCase JDI names like "SuspendPolicy" from tripping on "policy".
 INSURANCE_WORDS = [
-    "insurance", "insurer", "claimant", "claim_id", "claims_50", "policy", "policies", "deductible", "payout",
+    "insurance", "insurer", "claimant", "claim_id", "claims_50", r"\bpolicy", "policies", "deductible", "payout",
     "premium", "underwrit", "adjudicat", "hurricane", "storm", "depreciat", "bulletin", "filing", "carrier",
     "late_filing", "legacy_master",
 ]
@@ -49,13 +50,20 @@ INSURANCE_WORDS = [
 # Matched at the start of a word ("fica" is inside "certificate").
 PAYROLL_WORDS = [r"\b" + w for w in ("payroll", "paystub", "withholding", "medicare", "social.security", r"fica\b",
                                      "salar", "employee", "wage", "senior", "pretax", "revenue.notice")]
+# And for the third domain (Java loan origination): core must have no loan terms either.
+LOAN_WORDS = [r"\b" + w for w in (
+    "loan", "borrower", "amortiz", "origination", "apr_bps", "collateral", "credit_score", "credit_limit",
+    "below_floor", "fair_credit", "principal_outstanding", "monthly_payment", "total_interest",
+)]
 
 
 def _plugin_vocabulary(name: str = "insurance_claims") -> set[str]:
     """Identifiers that only one plug-in defines: fields, tables, columns, codes, functions."""
     project = load_project(ROOT_DIR / "plugins" / name / "project.yaml")
     cfg = project.config
-    words = {project.case_id_field, cfg["systems"]["legacy"]["function"], cfg["systems"]["candidate"]["entrypoint"],
+    legacy_cfg = cfg["systems"]["legacy"]
+    legacy_name = legacy_cfg.get("function") or legacy_cfg.get("method", "")
+    words = {project.case_id_field, legacy_name, cfg["systems"]["candidate"]["entrypoint"],
              Path(cfg["systems"]["candidate"]["filename"]).stem, project.coverage.get("outcome_field", "")}
     words |= set(project.state.tables)
     for table in project.state.tables.values():
@@ -80,11 +88,12 @@ def _core_files() -> list[Path]:
 
 
 def test_core_has_no_insurance_terms() -> None:
-    vocabulary = _plugin_vocabulary() | _plugin_vocabulary("payroll_tax")
+    vocabulary = _plugin_vocabulary() | _plugin_vocabulary("payroll_tax") | _plugin_vocabulary("loan_origination")
     assert {"claim_id", "deductible_applied", "filing_lag_days", "policy_accumulators"} <= vocabulary  # sanity
     assert {"stub_id", "employee_ytd", "net_pay", "age", "SENIOR_67"} <= vocabulary
+    assert {"loan_id", "borrower_accounts", "monthly_payment", "credit_score", "BELOW_FLOOR_680"} <= vocabulary
     exact = re.compile(r"\b(" + "|".join(sorted(map(re.escape, vocabulary), key=len, reverse=True)) + r")\b")
-    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS), re.IGNORECASE)
+    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS + LOAN_WORDS), re.IGNORECASE)
     hits = []
     for path in _core_files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

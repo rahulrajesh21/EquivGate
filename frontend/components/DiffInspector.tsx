@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import type { ProjectInfo, ReplayReport } from "@/lib/types";
+import type { ModernCodeResponse, ProjectInfo, ReplayReport } from "@/lib/types";
 
 interface DiffInspectorProps {
   report: ReplayReport | null;
-  modernCode: string;
+  modernCode: ModernCodeResponse | null;
   project: ProjectInfo | null;
 }
 
@@ -17,6 +17,12 @@ function show(value: unknown): string {
 
 export function DiffInspector({ report, modernCode, project }: DiffInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>("outputs");
+  const [chosenFile, setChosenFile] = useState<string | null>(null);
+  const files = modernCode?.files ?? [];
+  const entry = modernCode?.entry ?? null;
+  // The chosen module if the candidate still has it, otherwise its entry module.
+  const shownFile =
+    files.find((f) => f.path === chosenFile) ?? files.find((f) => f.path === entry) ?? files[0] ?? null;
   const noun = project?.case.noun ?? "case";
   const driftField = project?.comparison.drift_field ?? null;
   const tables = project?.state_tables.join(" and ") ?? "State tables";
@@ -62,7 +68,7 @@ export function DiffInspector({ report, modernCode, project }: DiffInspectorProp
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            Generated Code
+            Generated Code{files.length > 1 ? ` (${files.length} modules)` : ""}
           </button>
         </div>
       </div>
@@ -158,10 +164,40 @@ export function DiffInspector({ report, modernCode, project }: DiffInspectorProp
       )}
 
       {activeTab === "code" && (
-        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608] p-3">
-          <pre className="font-mono text-[11px] leading-relaxed text-slate-200">
-            {modernCode || `# ${project?.candidate.filename ?? "The candidate"} has not been generated yet.`}
-          </pre>
+        <div className="flex max-h-[340px] overflow-hidden rounded-md border border-[#1e2638] bg-[#050608]">
+          {files.length > 1 && (
+            <ul
+              aria-label="Candidate modules"
+              className="w-48 shrink-0 overflow-auto border-r border-[#1e2638] py-2"
+            >
+              {files.map((f) => (
+                <li key={f.path}>
+                  <button
+                    type="button"
+                    onClick={() => setChosenFile(f.path)}
+                    aria-current={shownFile?.path === f.path}
+                    className={`block w-full truncate px-3 py-1 text-left font-mono text-[11px] ${
+                      shownFile?.path === f.path ? "bg-sky-500/15 text-sky-300" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                    title={`${f.path} (${f.line_count} lines)`}
+                  >
+                    {f.path}
+                    {f.path === entry ? " (entry)" : ""}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="min-w-0 flex-1 overflow-auto p-3">
+            {shownFile && files.length > 1 && (
+              <p className="mb-2 font-mono text-[10px] text-slate-500">
+                {shownFile.path} · {shownFile.line_count} lines
+              </p>
+            )}
+            <pre className="font-mono text-[11px] leading-relaxed text-slate-200">
+              {shownFile?.code || `# ${project?.candidate.filename ?? "The candidate"} has not been generated yet.`}
+            </pre>
+          </div>
         </div>
       )}
     </section>

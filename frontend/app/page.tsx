@@ -22,6 +22,7 @@ import {
 import type {
   CutoverCertificateResponse,
   DemoTokensResponse,
+  ModernCodeResponse,
   ProjectInfo,
   ReplayReport,
   RoleKey,
@@ -35,7 +36,7 @@ export default function HomePage() {
   const [mode, setMode] = useState<RuntimeMode>("SHADOW");
   const [runId, setRunId] = useState<string | null>(null);
   const [runStatus, setRunStatus] = useState<RunStatusResponse | null>(null);
-  const [modernCode, setModernCode] = useState<string>("");
+  const [modernFiles, setModernFiles] = useState<ModernCodeResponse | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
   const [rbacError, setRbacError] = useState<string | null>(null);
@@ -82,7 +83,7 @@ export default function HomePage() {
       setRunStatus(status);
       if (activeToken && status.run_id) {
         fetchModernCode(activeToken, status.run_id)
-          .then((res) => setModernCode(res.code))
+          .then((res) => setModernFiles(res))
           .catch(() => {});
       }
     },
@@ -117,7 +118,7 @@ export default function HomePage() {
       await resetDemo(activeToken);
       setRunId(null);
       setRunStatus(null);
-      setModernCode("");
+      setModernFiles(null);
     } catch (err) {
       setBackendError(err instanceof Error ? err.message : String(err));
     }
@@ -226,7 +227,7 @@ export default function HomePage() {
 
         {/* Center Column */}
         <div className="flex flex-col gap-4 lg:col-span-6">
-          <DiffInspector report={latestReport} modernCode={modernCode} project={project} />
+          <DiffInspector report={latestReport} modernCode={modernFiles} project={project} />
           <ComplianceGateCard
             project={project}
             conflicts={latestReport?.regulatory_conflicts ?? []}

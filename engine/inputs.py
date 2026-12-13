@@ -36,10 +36,10 @@ class InputsNotPinned(RuntimeError):
 
 
 def legacy_code_sha256(project: Project | None = None) -> str:
-    code_dir = (project or load_project()).legacy.code_dir
+    legacy = (project or load_project()).legacy
     digest = hashlib.sha256()
-    for path in sorted(code_dir.rglob("*.py")) if code_dir else []:
-        digest.update(str(path.relative_to(code_dir)).encode() + b"\0" + path.read_bytes() + b"\0")
+    for rel, path in legacy.hash_entries():
+        digest.update(rel.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()
 
 

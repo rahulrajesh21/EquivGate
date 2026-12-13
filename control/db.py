@@ -109,7 +109,8 @@ candidates = Table(
     Column("seq", Integer, nullable=False),
     Column("sha256", String(64), nullable=False),
     Column("source", String(64), nullable=False),
-    Column("line_count", Integer, nullable=False),
+    Column("line_count", Integer, nullable=False),  # all files of the candidate
+    Column("file_count", Integer, nullable=False, server_default="1"),
     Column("created_at", String(40), nullable=False),
     UniqueConstraint("run_id", "seq", name="uq_candidates_run_seq"),
 )
@@ -215,7 +216,7 @@ schema_meta = Table(
     Column("version", Integer, nullable=False),
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 GENESIS_HASH = "0" * 64
 
 ALL_TABLES = [

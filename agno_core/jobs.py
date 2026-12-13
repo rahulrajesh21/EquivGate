@@ -36,7 +36,7 @@ def loop2_input(run_id: str) -> str:
     return (
         "These rules are now APPROVED for this run:\n" + "\n".join(lines) + "\n"
         "Call read_candidate(), patch the candidate to apply exactly these rules, and submit it via "
-        "write_candidate(python_code=...)."
+        "write_candidate(python_code=...) or, for several modules, write_candidate_file(...) then submit_candidate()."
     )
 
 

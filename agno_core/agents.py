@@ -10,11 +10,14 @@ from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIChat
 
 from agno_core.tools import (
+    delete_candidate_file,
     inspect_baseline_state,
     read_candidate,
     read_legacy_files,
     read_rules_and_documents,
+    submit_candidate,
     write_candidate,
+    write_candidate_file,
 )
 from engine.project import load_project
 
@@ -50,6 +53,16 @@ def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
     noun = project.case_noun
     contract = project.candidate
     rule_lines = [f"{r.id}: {r.title} (applies when {r.applies_when.source})" for r in project.rules.values()]
+    layout_lines = [
+        ", ".join(f"{k}: {v}" for k, v in item.items()) for item in contract.layout
+    ]
+    structure = (
+        f"The candidate may be one module or several. Its entry module is {contract.filename}, which must define "
+        f"{contract.signature}; other modules are imported from it by their package path "
+        f"(e.g. modern/rates.py is `from modern import rates`). Use the standard library only."
+    )
+    if layout_lines:
+        structure += " Suggested layout (legacy -> modern): " + "; ".join(layout_lines) + "."
 
     legacy_archaeologist = Agent(
         id="legacy-archaeologist",
@@ -83,14 +96,19 @@ def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
     modernizer_agent = Agent(
         id="modernizer-agent",
         name="Modernizer Agent",
-        role=f"Generates and patches the candidate module {contract.filename}",
+        role=f"Generates and patches the candidate (entry module {contract.filename})",
         model=model,
         db=shared_db,
-        tools=[write_candidate, read_candidate, read_legacy_files, inspect_baseline_state],
+        tools=[write_candidate, write_candidate_file, delete_candidate_file, submit_candidate, read_candidate,
+               read_legacy_files, inspect_baseline_state],
         instructions=[
-            f"You MUST call write_candidate(python_code=...) with the complete, runnable module defining {contract.signature}.",
-            "If a candidate already exists, call read_candidate() first so you only patch what is needed.",
-            "Do NOT just paste code in your text reply; always invoke write_candidate(python_code=...).",
+            structure,
+            f"For a single module, call write_candidate(python_code=...) with the complete, runnable entry module. "
+            f"For several modules, stage each with write_candidate_file(path=..., python_code=...) and then call "
+            f"submit_candidate() once; only submitted candidates are replayed.",
+            "If a candidate already exists, call read_candidate() first (and read_candidate(path=...) for a module) "
+            "so you only patch what is needed; modules you do not rewrite are kept.",
+            "Do NOT just paste code in your text reply; always submit it with the tools.",
             f"Replay feedback covers training {noun}s only; certification uses a hidden holdout set of different "
             f"{noun}s and boundary cases. Implement the legacy rules in general: never special-case IDs or amounts.",
             brief.get("build_brief", "Reproduce the legacy outputs and state changes exactly."),

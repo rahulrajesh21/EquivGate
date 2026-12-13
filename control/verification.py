@@ -47,7 +47,8 @@ def replay_latest_candidate(
         return {
             "status": "NO_CANDIDATE",
             "error": f"No candidate submitted. Call write_candidate(python_code=...) with the complete module "
-                     f"defining {project.candidate.signature}.",
+                     f"defining {project.candidate.signature}, or stage modules with write_candidate_file(...) "
+                     f"and call submit_candidate().",
             "stop": False,
         }
 
@@ -58,7 +59,10 @@ def replay_latest_candidate(
         run_id=run_id,
         iteration=iteration,
         cases=load_cases(pinned, split),
-        candidate_code=registry.artifact_path(candidate["sha256"]),
+        # Every file is read back from the store and hash-checked before it reaches the sandbox.
+        candidate_code=registry.materialize(
+            candidate["sha256"], CLONES_ROOT / run_id / f"candidate_{candidate['seq']}_iter_{iteration}_{split}"
+        ),
         clones_dir=CLONES_ROOT / run_id,
         approved_rules=approved,
         baseline=baseline_path(pinned),
