@@ -6,21 +6,22 @@ any follow-up job in one transaction, so a crash can never leave half a step beh
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import insert, select
 
 from control import db
+from control.candidates import CandidateRegistry
 from control import queue as q
 from control import runs as rs
 from control.release import verify_run_certificate
 from engine import ledger
 from engine.audit_store import AuditStore
+from engine.project import load_project
 
 
-ENFORCE_30D = "ENFORCE_2026_30D"
-ALLOWED_DECISIONS = {ENFORCE_30D}
 RELEASE_MODES = {"SHADOW", "PRODUCTION"}
 
 
@@ -40,17 +41,32 @@ def _require_run(store: AuditStore, run_id: str, conn: Any = None) -> dict[str, 
     return run
 
 
-def _latest_replay(store: AuditStore, run_id: str) -> dict[str, Any] | None:
-    runs = store.get_replay_runs(run_id)
-    return runs[-1] if runs else None
+def latest_train_and_holdout(store: AuditStore, run_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The latest training replay, and the latest holdout replay recorded after it."""
+    replays = store.get_replay_runs(run_id)
+    train = next((r for r in reversed(replays) if r.get("split", "train") == "train"), None)
+    holdout = next(
+        (r for r in reversed(replays) if r.get("split") == "holdout" and train is not None and r["id"] > train["id"]),
+        None,
+    )
+    return train, holdout
 
 
-def has_enforce_ruling(store: AuditStore, run_id: str) -> bool:
-    return any(r["decision"] == ENFORCE_30D for r in store.get_compliance_rulings(run_id))
+def approved_rule_ids(store: AuditStore, run_id: str, conn: Any = None) -> list[str]:
+    return sorted({r["rule_id"] for r in store.get_compliance_rulings(run_id, conn=conn)})
+
+
+def pending_rule_ids(store: AuditStore, run_id: str) -> set[str]:
+    """Rules that explain differences in the latest training or holdout replay and still need approval."""
+    pending: set[str] = set()
+    for replay in latest_train_and_holdout(store, run_id):
+        if replay is not None:
+            pending |= set((json.loads(replay["report_json"]).get("awaiting_rules") or {}).keys())
+    return pending - set(approved_rule_ids(store, run_id))
 
 
 def is_awaiting_approval(replay: dict[str, Any] | None) -> bool:
-    """Loop 1 finished cleanly except for differences that need a compliance ruling."""
+    """A replay that is clean except for differences waiting on rule approvals."""
     return bool(
         replay
         and replay["status"] != "SANDBOX_ERROR"
@@ -70,56 +86,83 @@ def _require_state(run: dict[str, Any], allowed: set[str], action: str) -> None:
 # -- approval --------------------------------------------------------------------------------
 
 
-def check_can_approve(store: AuditStore, run_id: str, decision: str, approver_sub: str, rationale: str) -> dict[str, Any]:
-    """A ruling needs a run awaiting approval (by state and by evidence), and an approver who did not submit it."""
-    if decision not in ALLOWED_DECISIONS:
-        raise GateError(422, f"Unsupported decision '{decision}'. Allowed: {sorted(ALLOWED_DECISIONS)}")
+def check_can_approve(
+    store: AuditStore, run_id: str, rule_id: str, approver_sub: str, approver_role: str | None, rationale: str
+) -> dict[str, Any]:
+    """An approval names a registry rule that the run's evidence is waiting on, comes from the rule's
+    approver role, and is not by the run's submitter."""
+    project = load_project()
+    if rule_id not in project.rules:
+        raise GateError(422, f"Unknown rule '{rule_id}'. Known rules: {sorted(project.rules)}")
+    rule = project.rules[rule_id]
     if not rationale.strip():
-        raise GateError(422, "A rationale is required for every compliance ruling.")
+        raise GateError(422, "A rationale is required for every rule approval.")
+    if approver_role != rule.approver_role:
+        raise GateError(403, f"Rule {rule_id} must be approved by the '{rule.approver_role}' role.")
     run = _require_run(store, run_id)
     if run["submitter_sub"] == approver_sub:
         raise GateError(403, "Separation of duties: the submitter of a run cannot approve it.")
-    if has_enforce_ruling(store, run_id):
-        raise GateError(409, f"Run '{run_id}' already has an {ENFORCE_30D} ruling.")
+    if rule_id in approved_rule_ids(store, run_id):
+        raise GateError(409, f"Rule {rule_id} is already approved for run '{run_id}'.")
     _require_state(run, {rs.AWAITING_APPROVAL}, "approval")
-    if not is_awaiting_approval(_latest_replay(store, run_id)):
+    train, holdout = latest_train_and_holdout(store, run_id)
+    if not (is_awaiting_approval(train) or (train and train["status"] == "EQUIVALENT")) or not (
+        is_awaiting_approval(holdout) or (holdout and holdout["status"] == "EQUIVALENT")
+    ):
         raise GateError(
             409,
-            f"Run '{run_id}' evidence does not support approval: the latest replay must have zero migration bugs, "
-            "zero DB row differences and at least one regulatory conflict.",
+            f"Run '{run_id}' evidence does not support approval: the latest training and holdout replays must have "
+            "zero migration bugs and zero DB row differences.",
         )
+    if rule_id not in pending_rule_ids(store, run_id):
+        raise GateError(409, f"Run '{run_id}' has no differences waiting on rule {rule_id}.")
     return run
 
 
 def apply_approval(
-    store: AuditStore, run_id: str, decision: str, approver_sub: str, rationale: str, job_payload: dict[str, Any]
+    store: AuditStore,
+    run_id: str,
+    rule_id: str,
+    approver_sub: str,
+    rationale: str,
+    job_payload: dict[str, Any],
+    approver_role: str | None = None,
 ) -> dict[str, Any]:
-    """Record the ruling, move the run to APPROVED and queue Loop 2, atomically."""
-    run = check_can_approve(store, run_id, decision, approver_sub, rationale)
+    """Record the rule approval. Once every rule the evidence waits on is approved, move the run to
+    APPROVED and queue Loop 2 in the same transaction."""
+    run = check_can_approve(store, run_id, rule_id, approver_sub, approver_role, rationale)
+    rule = load_project().rules[rule_id]
+    still_pending = pending_rule_ids(store, run_id) - {rule_id}
+    latest = CandidateRegistry(store.engine).latest(run_id)
     runs, queue = rs.RunStore(store.engine), q.JobQueue(store.engine)
+    job_id = None
     try:
         with ledger.transaction(store.engine) as conn:
-            ruling_id = store.record_compliance_ruling(run_id, decision, approver_sub, rationale, conn=conn)
-            runs.transition(
-                run_id, rs.APPROVED, approver_sub, f"{decision} approved", expected_from={rs.AWAITING_APPROVAL},
-                conn=conn, stage="Approved: queued Loop 2",
+            ruling_id = store.record_compliance_ruling(
+                run_id, rule_id, approver_sub, rationale, conn=conn, rule_sha256=rule.sha256,
+                candidate_sha256=latest["sha256"] if latest else None,
             )
-            job_id = queue.enqueue(run_id, q.LOOP2, {**job_payload, "mode": run["mode"]}, conn=conn)
+            if not still_pending:
+                runs.transition(
+                    run_id, rs.APPROVED, approver_sub, f"rule {rule_id} approved", expected_from={rs.AWAITING_APPROVAL},
+                    conn=conn, stage="Approved: queued Loop 2",
+                )
+                job_id = queue.enqueue(run_id, q.LOOP2, {**job_payload, "mode": run["mode"]}, conn=conn)
     except (rs.IllegalTransition, rs.ConcurrentUpdate, q.DuplicateActiveJob) as exc:
         raise GateError(409, f"Run '{run_id}' changed while approving: {exc}") from exc
-    return {"ruling_id": ruling_id, "job_id": job_id}
+    return {"ruling_id": ruling_id, "job_id": job_id, "pending_rules": sorted(still_pending)}
 
 
 # -- Loop 2 ----------------------------------------------------------------------------------
 
 
 def check_can_start_post_approval(store: AuditStore, run_id: str | None) -> dict[str, Any]:
-    """Loop 2 runs only for an existing run that has an approved ruling and is past approval."""
+    """Loop 2 runs only for an existing run that has approved rules and is past approval."""
     if not run_id:
         raise GateError(422, "run_id is required to continue a run after approval.")
     run = _require_run(store, run_id)
-    if not has_enforce_ruling(store, run_id):
-        raise GateError(403, f"Run '{run_id}' has no approved {ENFORCE_30D} ruling; Loop 2 cannot start.")
+    if not approved_rule_ids(store, run_id):
+        raise GateError(403, f"Run '{run_id}' has no approved rules; Loop 2 cannot start.")
     _require_state(run, {rs.APPROVED, rs.VERIFYING}, "Loop 2")
     return run
 

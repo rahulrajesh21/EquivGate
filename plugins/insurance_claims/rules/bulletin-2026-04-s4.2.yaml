@@ -1,0 +1,21 @@
+id: BULLETIN-2026-04-S4.2
+title: Extend timely-filing window from 15 to 30 days
+source: plugins/insurance_claims/docs/bulletin_2026_04.md#section-42--30-day-filing-window-mandate
+effective_from: 2026-06-01        # compared with each claim's loss_date, when the input has one
+effective_date_field: loss_date
+applies_when: "15 < filing_lag_days <= 30"
+expected_change:
+  oracle: legacy_with_params
+  params: { filing_window_days: 30 }
+also_changes:
+  - when: "filing_lag_days > 30"
+    field: reason_code
+    from: LATE_FILING_15D
+    to: LATE_FILING_30D
+required_boundary_cases:
+  field: filing_lag_days
+  values: [15, 16, 30, 31]
+approver_role: compliance_officer
+generator_hint: >-
+  Change the default filing window to 30 days without requiring environment variables:
+  filing_lag_days > 30 returns LATE_FILING_30D instead of LATE_FILING_15D.

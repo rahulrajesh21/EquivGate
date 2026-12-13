@@ -25,7 +25,7 @@ from engine.artifacts import ArtifactIntegrityError, ArtifactStore
 from engine import ledger
 from engine.audit_store import AuditStore
 from scripts.reset_demo import reset_demo_state
-from tests.fakes import ENGINE_15D, ENGINE_BUGGY, generator
+from tests.fakes import ENGINE_15D, ENGINE_BUGGY, generator, latest_replay
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
@@ -91,8 +91,8 @@ def test_two_concurrent_runs_keep_their_own_candidates_state_and_outcome(client:
         assert all(r["candidate_sha256"] in {c["sha256"] for c in cands} for r in replays)
         assert (run_workspace(run_id) / "modern_claims_engine.py").read_text() == registry.code(cands[-1]["sha256"])
     assert registry.latest(good)["sha256"] != registry.latest(buggy)["sha256"]
-    assert store.get_replay_runs(good)[-1]["migration_bug_count"] == 0
-    assert store.get_replay_runs(buggy)[-1]["migration_bug_count"] > 0
+    assert latest_replay(store.get_replay_runs(good))["migration_bug_count"] == 0
+    assert latest_replay(store.get_replay_runs(buggy))["migration_bug_count"] > 0
 
 
 def test_jobs_are_claimed_exactly_once_under_contention(client: TestClient) -> None:
@@ -167,7 +167,7 @@ def test_job_abandoned_by_a_dead_worker_is_reclaimed_after_restart(client: TestC
 
     status = client.get(f"/api/runs/{run_id}/status", headers=ENGINEER).json()
     assert status["meta"]["state"] == "AWAITING_APPROVAL"
-    assert status["replay_runs"][-1]["regulatory_conflict_count"] == 3
+    assert latest_replay(status["replay_runs"])["regulatory_conflict_count"] == 3
 
 
 def test_job_that_keeps_dying_fails_the_run_instead_of_looping(client: TestClient) -> None:

@@ -1,6 +1,7 @@
 import type {
   CutoverCertificateResponse,
   DemoTokensResponse,
+  ProjectInfo,
   RunStatusResponse,
   RuntimeMode,
 } from "./types";
@@ -44,17 +45,16 @@ export async function fetchDemoTokens(): Promise<DemoTokensResponse> {
 export async function startRun(
   token: string,
   mode: RuntimeMode,
-  enforce30dRuling: boolean,
   runId?: string
 ): Promise<{ ok: boolean; run_id: string; status: string; mode: string }> {
   return requestJson("/api/runs/start", token, {
     method: "POST",
-    body: JSON.stringify({
-      mode,
-      enforce_30d_ruling: enforce30dRuling,
-      ...(runId ? { run_id: runId } : {}),
-    }),
+    body: JSON.stringify({ mode, ...(runId ? { run_id: runId } : {}) }),
   });
+}
+
+export async function fetchProject(token: string): Promise<ProjectInfo> {
+  return requestJson<ProjectInfo>("/api/project", token);
 }
 
 export async function resetDemo(token: string): Promise<{ ok: boolean; message: string }> {
@@ -67,15 +67,15 @@ export async function fetchRunStatus(runId: string, token: string): Promise<RunS
   return requestJson<RunStatusResponse>(`/api/runs/${encodeURIComponent(runId)}/status`, token);
 }
 
-export async function submitComplianceRuling(
+export async function submitRuleApproval(
   runId: string,
-  decision: string,
+  ruleId: string,
   rationale: string,
   token: string
-): Promise<{ ok: boolean; ruling_id: number; decision: string; officer_sub: string }> {
+): Promise<{ ok: boolean; ruling_id: number; rule_id: string; job_id: number | null; pending_rules: string[] }> {
   return requestJson("/api/compliance/ruling", token, {
     method: "POST",
-    body: JSON.stringify({ run_id: runId, decision, rationale }),
+    body: JSON.stringify({ run_id: runId, rule_id: ruleId, rationale }),
   });
 }
 

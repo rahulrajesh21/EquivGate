@@ -15,13 +15,12 @@ from sqlalchemy import Connection, Engine, insert, select
 
 from control import db
 from engine import ledger, signing
+from engine.project import load_project
 from engine.audit_store import AuditStore
 
 
-CERTIFICATE_VERSION = 2
-EVIDENCE_KINDS = {"RUN_CREATED", "CANDIDATE_SUBMITTED", "REPLAY_RECORDED", "RULING_RECORDED"}
-DEFAULT_CLAUSES = ["Bulletin 2026-04 Sec 4.2 (30-Day Filing Window)"]
-DEFAULT_LEGACY_MODULES = ["legacy/entrypoint.py", "legacy/intake_router.py"]
+CERTIFICATE_VERSION = 4
+EVIDENCE_KINDS = {"RUN_CREATED", "INPUTS_PINNED", "CANDIDATE_SUBMITTED", "REPLAY_RECORDED", "RULING_RECORDED"}
 
 
 class CertificateError(RuntimeError):
@@ -32,29 +31,62 @@ def build_certificate_body(engine: Engine, run_id: str, conn: Connection | None 
     """Unsigned certificate body, derived from the run's ledger entries."""
     evidence = ledger.entries(engine, run_id=run_id, kinds=EVIDENCE_KINDS, conn=conn)
     created = next((e for e in evidence if e["kind"] == "RUN_CREATED"), None)
+    pinned_entry = next((e for e in reversed(evidence) if e["kind"] == "INPUTS_PINNED"), None)
+    pinned = pinned_entry["payload"] if pinned_entry else {}
     candidates = [e for e in evidence if e["kind"] == "CANDIDATE_SUBMITTED"]
     replays = [e for e in evidence if e["kind"] == "REPLAY_RECORDED"]
     rulings = [e for e in evidence if e["kind"] == "RULING_RECORDED"]
 
-    final = replays[-1]["payload"] if replays else None
+    train_entry = next((r for r in reversed(replays) if r["payload"].get("split", "train") == "train"), None)
+    holdout_entry = next(
+        (r for r in reversed(replays)
+         if r["payload"].get("split") == "holdout" and train_entry is not None and r["id"] > train_entry["id"]),
+        None,
+    )
+    final = train_entry["payload"] if train_entry else None
+    holdout = holdout_entry["payload"] if holdout_entry else None
     latest_candidate = candidates[-1]["payload"] if candidates else None
     final_sha = final.get("candidate_sha256") if final else None
     certified_candidate = next((c["payload"] for c in reversed(candidates) if c["payload"]["sha256"] == final_sha), None)
-    has_enforce = any(r["payload"]["decision"] == "ENFORCE_2026_30D" for r in rulings)
+    pinned_rules = pinned.get("rules") or {}
+    # Approvals that count: for a pinned rule, and for the exact rule version pinned at creation.
+    approvals = {
+        r["payload"]["rule_id"]: r for r in rulings
+        if pinned_rules.get(r["payload"]["rule_id"]) and r["payload"].get("rule_sha256") == pinned_rules[r["payload"]["rule_id"]]
+    }
+    used_rules = sorted((final or {}).get("approved_rules") or [])
+
+    def clean(replay: dict[str, Any] | None, split: str) -> bool:
+        inputs = (replay or {}).get("inputs") or {}
+        return bool(
+            replay
+            and replay["status"] == "EQUIVALENT"
+            and int(replay["matched"]) == int(replay["total"])
+            and int(replay["db_row_mismatch_count"]) == 0
+            and replay.get("candidate_sha256") == final_sha
+            # Replayed on exactly the inputs pinned when the run was created.
+            and inputs.get("cases_sha256") == pinned.get(f"{split}_sha256")
+            and inputs.get("baseline_db_sha256") == pinned.get("baseline_db_sha256")
+            and inputs.get("legacy_code_sha256") == pinned.get("legacy_code_sha256")
+            and inputs.get("project_sha256") == pinned.get("project_sha256")
+            and sorted(replay.get("approved_rules") or []) == used_rules
+        )
 
     cutover_ready = bool(
         final
-        and final["status"] == "EQUIVALENT"
-        and int(final["matched"]) == int(final["total"])
-        and int(final["db_row_mismatch_count"]) == 0
+        and pinned
         and final_sha
+        and clean(final, "train")
+        # The hidden holdout must also pass, and must have tested the rule's boundary cases.
+        and clean(holdout, "holdout")
+        and ((holdout or {}).get("coverage") or {}).get("boundary_cases_complete")
         # The verified candidate must still be the run's latest: no code change after verification.
         and latest_candidate is not None
         and latest_candidate["sha256"] == final_sha
-        # A replay verified against the 30-day rule only counts if that rule was approved.
-        and (not final.get("enforce_30d_ruling") or has_enforce)
+        # Every rule the expected outputs relied on was approved, in the version pinned for this run.
+        and all(rule_id in approvals for rule_id in used_rules)
     )
-    latest_ruling = rulings[-1] if rulings else None
+    project = load_project()
     current_head = ledger.head(engine, conn=conn)
 
     return {
@@ -63,32 +95,48 @@ def build_certificate_body(engine: Engine, run_id: str, conn: Connection | None 
         "run_id": run_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "submitter_sub": created["payload"]["submitter_sub"] if created else None,
-        "bulletin_clauses": DEFAULT_CLAUSES,
-        "legacy_modules": DEFAULT_LEGACY_MODULES,
+        "project": {"id": pinned.get("project_id"), "sha256": pinned.get("project_sha256")},
+        "legacy_code_sha256": pinned.get("legacy_code_sha256"),
         "modern_artifact": {
             "sha256": final_sha or "",
             "seq": certified_candidate["seq"] if certified_candidate else None,
             "line_count": certified_candidate["line_count"] if certified_candidate else 0,
             "path": f"artifacts/sha256/{final_sha[:2]}/{final_sha}" if final_sha else "",
         },
-        "inputs": (final or {}).get("inputs") or {},
-        "compliance_ruling": (
-            {**latest_ruling["payload"], "id": latest_ruling["payload"]["ruling_id"],
-             "ledger_entry_id": latest_ruling["id"], "entry_hash": latest_ruling["entry_hash"]}
-            if latest_ruling else None
-        ),
+        "inputs": pinned,
+        "coverage": {
+            "train": (final or {}).get("coverage"),
+            "holdout": (holdout or {}).get("coverage"),
+        },
+        "rules": [
+            {
+                "id": rule_id,
+                "title": project.rules[rule_id].title if rule_id in project.rules else None,
+                "source": project.rules[rule_id].source if rule_id in project.rules else None,
+                "sha256": rule_sha,
+                "applied": rule_id in used_rules,
+                "approval": (
+                    {**approvals[rule_id]["payload"], "ledger_entry_id": approvals[rule_id]["id"],
+                     "entry_hash": approvals[rule_id]["entry_hash"]}
+                    if rule_id in approvals else None
+                ),
+            }
+            for rule_id, rule_sha in sorted(pinned_rules.items())
+        ],
         "replay_iterations": [
             {
                 "ledger_entry_id": r["id"],
                 "entry_hash": r["entry_hash"],
+                "split": r["payload"].get("split", "train"),
                 **{k: r["payload"][k] for k in (
                     "iteration", "status", "matched", "total", "migration_bug_count", "regulatory_conflict_count",
                     "db_row_mismatch_count", "total_dollar_drift", "candidate_sha256", "report_sha256",
-                    "enforce_30d_ruling",
                 )},
+                "approved_rules": r["payload"].get("approved_rules") or [],
             }
             for r in replays
         ],
+        "holdout_replay_entry_id": holdout_entry["id"] if holdout_entry else None,
         "evidence": {
             "ledger_entries": [{"id": e["id"], "kind": e["kind"], "entry_hash": e["entry_hash"]} for e in evidence],
             "ledger_head": {"entry_id": current_head["seq"], "entry_hash": current_head["head_hash"]},
@@ -105,9 +153,13 @@ def render_markdown(body: dict[str, Any], signature: dict[str, Any] | None = Non
         f"- **Generated At:** {body['generated_at']}",
         f"- **Cutover Ready:** `{body['cutover_ready']}`",
         f"- **Modern Artifact:** candidate #{art['seq']} (`{art['line_count']}` lines, sha256 `{art['sha256']}`)",
-        f"- **Legacy Modules:** {', '.join(body['legacy_modules'])}",
-        f"- **Regulatory Clauses:** {', '.join(body['bulletin_clauses'])}",
-        f"- **Inputs:** " + ", ".join(f"{k}=`{v[:16]}…`" for k, v in sorted(body["inputs"].items())),
+        f"- **Project:** `{body['project']['id']}` (config sha256 `{(body['project']['sha256'] or '')[:16]}…`)",
+        f"- **Legacy code sha256:** `{(body['legacy_code_sha256'] or '')[:16]}…`",
+        "- **Inputs (pinned at creation):** " + ", ".join(
+            f"{k}=`{str(v)[:16]}…`" for k, v in sorted(body["inputs"].items()) if k.endswith("_sha256")
+        ),
+        f"- **Cases:** {body['inputs'].get('train_count', '?')} training (visible to the generator), "
+        f"{body['inputs'].get('holdout_count', '?')} holdout (hidden, generated for this run)",
         f"- **Ledger head at issuance:** entry `{body['evidence']['ledger_head']['entry_id']}` "
         f"(`{body['evidence']['ledger_head']['entry_hash'][:16]}…`)",
     ]
@@ -118,21 +170,34 @@ def render_markdown(body: dict[str, Any], signature: dict[str, Any] | None = Non
         ]
     else:
         lines.append("- **Signature:** _unsigned preview (run not certified)_")
-    lines += ["", "## Compliance Officer Ruling"]
-    ruling = body["compliance_ruling"]
-    if ruling:
-        lines += [
-            f"- **Ruling ID:** `{ruling['ruling_id']}` (ledger entry `{ruling['ledger_entry_id']}`)",
-            f"- **Decision:** `{ruling['decision']}`",
-            f"- **Officer (`sub`):** `{ruling['officer_sub']}`",
-            f"- **Rationale:** {ruling['rationale']}",
-        ]
-    else:
-        lines.append("- None recorded.")
+    lines += ["", "## Rules"]
+    for rule in body["rules"]:
+        approval = rule["approval"]
+        lines.append(
+            f"- `{rule['id']}` {rule['title'] or ''}: "
+            + ("applied" if rule["applied"] else "not applied")
+            + (f"; approved by `{approval['officer_sub']}` (ledger entry `{approval['ledger_entry_id']}`): "
+               f"{approval['rationale']}" if approval else "; not approved")
+        )
+    if not body["rules"]:
+        lines.append("- None registered.")
+    lines += ["", "## Coverage"]
+    for split in ("train", "holdout"):
+        cov = (body.get("coverage") or {}).get(split)
+        if cov:
+            missing = cov.get("boundary_cases_missing") or {}
+            lines.append(
+                f"- {split.title()}: {cov['cases']} cases, legacy decision lines {cov['legacy_lines_percent']}% "
+                f"(uncovered {cov['legacy_lines_uncovered'] or 'none'}), outcomes "
+                + ", ".join(f"{k}×{v}" for k, v in cov["outcomes"].items())
+                + ("" if split == "train" else f", boundary cases {'complete' if not missing else f'missing {missing}'}")
+            )
+        else:
+            lines.append(f"- {split.title()}: no replay")
     lines += ["", "## Replay Iteration Proofs"]
     for r in body["replay_iterations"]:
         lines.append(
-            f"- Iter {r['iteration']}: `{r['status']}` ({r['matched']}/{r['total']}, bugs={r['migration_bug_count']}, "
+            f"- Iter {r['iteration']} ({r['split']}): `{r['status']}` ({r['matched']}/{r['total']}, bugs={r['migration_bug_count']}, "
             f"conflicts={r['regulatory_conflict_count']}, db_diffs={r['db_row_mismatch_count']}, "
             f"drift=${r['total_dollar_drift']}) candidate `{(r['candidate_sha256'] or '')[:12]}` "
             f"ledger entry `{r['ledger_entry_id']}`"

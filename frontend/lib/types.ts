@@ -13,24 +13,48 @@ export interface DemoTokensResponse {
   compliance_officer: PersonaTokenInfo;
 }
 
-export interface MigrationBug {
-  claim_id: string;
-  classification: string;
-  reason: string;
-  expected?: Record<string, unknown> | null;
-  actual?: Record<string, unknown> | null;
-  payout_drift?: string;
-  deductible_drift?: string;
+export interface RuleSummary {
+  id: string;
+  title: string;
+  source: string;
+  applies_when: string;
+  approver_role: string;
+  generator_hint: string;
+  sha256: string;
 }
 
-export interface RegulatoryConflict {
-  claim_id: string;
-  policy_id: string;
-  filing_lag_days: number;
+/** GET /api/project: naming and config of the active project (no case data). */
+export interface ProjectInfo {
+  id: string;
+  title: string;
+  sha256: string;
+  case: { id_field: string; noun: string; noun_plural: string };
+  candidate: { filename: string; signature: string };
+  comparison: { fields: string[]; drift_field: string | null };
+  state_tables: string[];
+  rules: RuleSummary[];
+  approver_label: string;
+}
+
+export interface MigrationBug {
+  case_id: string;
   classification: string;
-  clause: string;
-  legacy_output?: Record<string, unknown> | null;
-  modern_output?: Record<string, unknown> | null;
+  reason: string;
+  fields?: string[];
+  expected?: Record<string, unknown> | null;
+  actual?: Record<string, unknown> | null;
+  drift?: string;
+}
+
+/** A case whose right answer depends on a rule that is not approved yet. */
+export interface RegulatoryConflict {
+  case_id: string;
+  classification: string;
+  rule_id: string;
+  rule_title: string;
+  source: string;
+  expected?: Record<string, unknown> | null;
+  actual?: Record<string, unknown> | null;
   detail: string;
 }
 
@@ -53,12 +77,38 @@ export interface ReplayReport {
   db_row_diffs: DbRowDiff[];
   regulatory_conflicts: RegulatoryConflict[];
   error?: string;
+  split?: "train" | "holdout";
+  /** True when the caller may not see holdout cases (generators, and approvers who submitted the run). */
+  details_hidden?: boolean;
+  coverage?: CoverageSummary | CoverageReport | null;
+  awaiting_rules?: Record<string, number>;
+  approved_rules?: string[];
+  expected_change_count?: number;
+}
+
+export interface CoverageSummary {
+  cases: number;
+  legacy_lines_percent: number;
+  legacy_lines_uncovered: number[];
+  outcomes: Record<string, number>;
+  boundary_cases_complete: boolean;
+  boundary_cases_missing: Record<string, number[]>;
+}
+
+export interface CoverageReport {
+  cases: number;
+  legacy_lines: { covered: number; total: number; percent: number; uncovered: number[] };
+  outcomes: Record<string, number>;
+  partitions: Record<string, Record<string, number>>;
+  required_boundary_cases: Record<string, { required: number[]; missing: number[] }>;
+  boundary_cases_complete: boolean;
 }
 
 export interface ReplayRunRecord {
   id: number;
   run_id: string;
   iteration: number;
+  split?: "train" | "holdout";
   ts: string;
   status: string;
   matched: number;
@@ -74,7 +124,9 @@ export interface ComplianceRulingRecord {
   id: number;
   ts: string;
   run_id: string;
-  decision: string;
+  rule_id: string;
+  rule_sha256?: string | null;
+  candidate_sha256?: string | null;
   officer_sub: string;
   rationale: string;
 }
@@ -101,7 +153,7 @@ export interface RunStatusResponse {
     state?: string;
     submitter_sub?: string;
     mode?: string;
-    enforce_30d_ruling?: boolean;
+    approved_rules?: string[];
     current_stage?: string;
     current_agent?: string;
     stage_history?: string[];
@@ -118,15 +170,22 @@ export interface CutoverCertificateResponse {
     certificate_type: string;
     run_id: string;
     generated_at: string;
-    bulletin_clauses: string[];
-    legacy_modules: string[];
+    project?: { id: string; sha256: string };
+    legacy_code_sha256?: string;
     modern_artifact: {
       path: string;
       sha256: string;
       seq?: number | null;
       line_count: number;
     };
-    compliance_ruling: ComplianceRulingRecord | null;
+    rules?: Array<{
+      id: string;
+      title: string | null;
+      source: string | null;
+      sha256: string;
+      applied: boolean;
+      approval: (Partial<ComplianceRulingRecord> & { ledger_entry_id: number }) | null;
+    }>;
     replay_iterations: Array<{
       iteration: number;
       status: string;

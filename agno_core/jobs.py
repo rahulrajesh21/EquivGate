@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from control import queue as q
+from control.gates import approved_rule_ids
 from control.worker import Handler, JobContext
+from engine.audit_store import AuditStore
+from engine.project import load_project
 
 
 STEP_TO_AGENT: dict[str, str] = {
@@ -13,29 +16,39 @@ STEP_TO_AGENT: dict[str, str] = {
     "Regulatory Audit": "Regulatory Auditor",
     "Phase 1: Discovery & Regulatory Audit": "Legacy Archaeologist + Regulatory Auditor",
     "Modernize Code": "Modernizer Agent",
-    "Patch 30d Ruling": "Modernizer Agent",
+    "Apply Approved Rules": "Modernizer Agent",
     "Forked Replay Verification": "Deterministic Replay Engine",
     "Post-Approval Replay": "Deterministic Replay Engine",
 }
 
-LOOP1_INPUT = "Run EquivGate Phase 1 discovery and Loop 1 modernization (keep 15-day statutory cutoff)."
-LOOP2_INPUT = (
-    "COMPLIANCE RULING ENFORCE_2026_30D APPROVED by Compliance Officer. Call read_modern_module(), "
-    "patch the candidate so the default filing window is 30 days (filing_lag_days > 30 returns "
-    "LATE_FILING_30D instead of LATE_FILING_15D) without requiring any environment variable, and "
-    "submit it via write_modern_module(python_code=...)."
+LOOP1_INPUT = (
+    "Run EquivGate discovery and Loop 1 modernization. Reproduce the legacy behaviour exactly; "
+    "do not apply any registered rule (none is approved yet)."
 )
 
 
-def _stream_workflow(ctx: JobContext, workflow: Any, enforce_30d: bool, message: str) -> None:
+def loop2_input(run_id: str) -> str:
+    """Instructions for the approved rules only, taken from the rule registry."""
+    project = load_project()
+    approved = approved_rule_ids(AuditStore(), run_id)
+    lines = [f"- {rid}: {project.rules[rid].title}. {project.rules[rid].generator_hint}".strip()
+             for rid in approved if rid in project.rules]
+    return (
+        "These rules are now APPROVED for this run:\n" + "\n".join(lines) + "\n"
+        "Call read_candidate(), patch the candidate to apply exactly these rules, and submit it via "
+        "write_candidate(python_code=...)."
+    )
+
+
+def _stream_workflow(ctx: JobContext, workflow: Any, apply_approved: bool, message: str) -> None:
     payload = ctx.payload
     events = workflow.run(
         input=message,
-        session_id=f"{ctx.run_id}-post" if enforce_30d else ctx.run_id,
+        session_id=f"{ctx.run_id}-post" if apply_approved else ctx.run_id,
         session_state={
             "run_id": ctx.run_id,
             "mode": payload.get("mode", "SHADOW"),
-            "enforce_30d_ruling": enforce_30d,
+            "apply_approved_rules": apply_approved,
             "actor_role": payload.get("role", "engineer"),
         },
         dependencies={"scopes": payload.get("scopes", []), "role": payload.get("role"), "sub": payload.get("sub")},
@@ -62,5 +75,5 @@ def build_job_handlers(pre_approval: Any | None = None, post_approval: Any | Non
 
     return {
         q.LOOP1: lambda ctx: _stream_workflow(ctx, pre_approval, False, LOOP1_INPUT),
-        q.LOOP2: lambda ctx: _stream_workflow(ctx, post_approval, True, LOOP2_INPUT),
+        q.LOOP2: lambda ctx: _stream_workflow(ctx, post_approval, True, loop2_input(ctx.run_id)),
     }

@@ -120,6 +120,7 @@ replay_runs = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("run_id", String(64), nullable=False, index=True),
     Column("iteration", Integer, nullable=False),
+    Column("split", String(16), nullable=False, server_default="train"),
     Column("ts", String(40), nullable=False),
     Column("status", String(32), nullable=False),
     Column("matched", Integer, nullable=False),
@@ -152,7 +153,9 @@ compliance_rulings = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("ts", String(40), nullable=False),
     Column("run_id", String(64), nullable=False, index=True),
-    Column("decision", String(64), nullable=False),
+    Column("rule_id", String(128), nullable=False),
+    Column("rule_sha256", String(64), nullable=True),
+    Column("candidate_sha256", String(64), nullable=True),
     Column("officer_sub", String(255), nullable=False),
     Column("rationale", Text, nullable=False),
 )
@@ -212,7 +215,7 @@ schema_meta = Table(
     Column("version", Integer, nullable=False),
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 GENESIS_HASH = "0" * 64
 
 ALL_TABLES = [

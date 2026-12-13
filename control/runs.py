@@ -16,6 +16,7 @@ from sqlalchemy import Connection, Engine, insert, select, update
 
 from control import db
 from engine import ledger
+from engine.inputs import pin_inputs
 
 
 CREATED = "CREATED"
@@ -129,6 +130,8 @@ class RunStore:
             conn, run_id, "RUN_CREATED", submitter_sub,
             {"submitter_sub": submitter_sub, "submitter_role": submitter_role, "mode": mode, "state": CREATED},
         )
+        # Pin the train set, a fresh hidden holdout set and the baseline by hash, in the same transaction.
+        pin_inputs(conn, run_id, submitter_sub)
         return True
 
     # -- reads -------------------------------------------------------------------------------
@@ -147,6 +150,11 @@ class RunStore:
         with self.engine.connect() as conn:
             return [dict(r._mapping) for r in conn.execute(select(t).where(t.c.run_id == run_id).order_by(t.c.id))]
 
+    def approved_rules(self, run_id: str) -> list[str]:
+        t = db.compliance_rulings
+        with self.engine.connect() as conn:
+            return sorted({r.rule_id for r in conn.execute(select(t.c.rule_id).where(t.c.run_id == run_id))})
+
     def meta(self, run_id: str) -> dict[str, Any]:
         """Run summary in the shape the UI polls (`status` is the coarse legacy projection)."""
         run = self.get(run_id)
@@ -158,7 +166,7 @@ class RunStore:
             "status": LEGACY_STATUS[run["state"]],
             "mode": run["mode"],
             "submitter_sub": run["submitter_sub"],
-            "enforce_30d_ruling": run["state"] in {APPROVED, VERIFYING, CERTIFIED, SHADOW_RELEASED, RELEASED},
+            "approved_rules": self.approved_rules(run_id),
             "current_stage": run["current_stage"],
             "current_agent": run["current_agent"],
             "stage_history": json.loads(run["stage_history"] or "[]"),

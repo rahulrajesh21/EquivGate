@@ -100,6 +100,21 @@ export function EquivalenceMeter({
   const drift = latestReport?.total_dollar_drift ?? "0.00";
   const dbDiffs = latestReport?.db_row_mismatch_count ?? 0;
   const replayRuns: ReplayRunRecord[] = runStatus?.replay_runs ?? [];
+  const holdoutRun = [...replayRuns].reverse().find((r) => r.split === "holdout");
+  const holdoutReport: ReplayReport | null = (() => {
+    if (!holdoutRun) return null;
+    try {
+      return JSON.parse(holdoutRun.report_json) as ReplayReport;
+    } catch {
+      return null;
+    }
+  })();
+  const holdoutCoverage = holdoutReport?.coverage ?? null;
+  const holdoutBoundaryComplete = holdoutCoverage?.boundary_cases_complete ?? false;
+  const holdoutLinePct =
+    holdoutCoverage && "legacy_lines" in holdoutCoverage
+      ? holdoutCoverage.legacy_lines.percent
+      : (holdoutCoverage as { legacy_lines_percent?: number } | null)?.legacy_lines_percent;
   const currentStage = runStatus?.meta?.current_stage ?? "Idle";
   const currentAgent = runStatus?.meta?.current_agent ?? "None";
   const stageHistory = runStatus?.meta?.stage_history ?? [];
@@ -200,6 +215,36 @@ export function EquivalenceMeter({
         </div>
       </div>
 
+      {/* Hidden holdout: decides certification; the generator never sees it */}
+      <div className="rounded-md border border-[#1e2638] bg-[#050608] p-3 font-mono text-xs">
+        <div className="mb-1 flex items-center justify-between text-[11px] uppercase text-slate-400">
+          <span>Holdout (hidden from generator)</span>
+          {holdoutReport?.details_hidden ? <span className="text-slate-500">details: approvers only</span> : null}
+        </div>
+        {holdoutRun ? (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-300">
+            <span
+              className={
+                holdoutRun.migration_bug_count + holdoutRun.db_row_mismatch_count === 0
+                  ? "text-emerald-300"
+                  : "text-rose-300"
+              }
+            >
+              {holdoutRun.matched}/{holdoutRun.total} matched
+            </span>
+            <span>bugs={holdoutRun.migration_bug_count}</span>
+            <span>db_diffs={holdoutRun.db_row_mismatch_count}</span>
+            <span>conf={holdoutRun.regulatory_conflict_count}</span>
+            <span className={holdoutBoundaryComplete ? "text-emerald-300" : "text-amber-300"}>
+              boundary cases {holdoutBoundaryComplete ? "covered" : "missing"}
+            </span>
+            {holdoutLinePct !== undefined ? <span>legacy lines {holdoutLinePct}%</span> : null}
+          </div>
+        ) : (
+          <p className="text-slate-500">Runs after the generator finishes.</p>
+        )}
+      </div>
+
       {/* Iteration Timeline */}
       <div className="rounded-md border border-[#1e2638] bg-[#050608] p-3">
         <div className="mb-2 font-mono text-[11px] uppercase text-slate-400">
@@ -215,7 +260,7 @@ export function EquivalenceMeter({
                 className="flex items-center justify-between rounded border border-[#1e2638] bg-[#0b0e14] px-2.5 py-1.5 font-mono text-xs"
               >
                 <span className="text-slate-300">
-                  Iter {r.iteration}
+                  Iter {r.iteration} · {r.split === "holdout" ? "holdout" : "train"}
                   {r.status === "EQUIVALENT" ? " (Post-Approval)" : ""}
                 </span>
                 <span className="text-slate-400">

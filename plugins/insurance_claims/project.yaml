@@ -1,0 +1,79 @@
+# EquivGate project: property claims adjudication, legacy Python engine -> modern candidate.
+# Everything domain-specific lives here and in this plug-in package; the core reads only this file.
+id: insurance-claims
+title: Property claims adjudication
+case:
+  id_field: claim_id
+  noun: claim
+  noun_plural: claims
+
+systems:
+  legacy:
+    type: python_function
+    module: plugins.insurance_claims.legacy.entrypoint
+    function: adjudicate_legacy_claim
+    params: { filing_window_days: 15 }
+    code_dir: plugins/insurance_claims/legacy
+  candidate:
+    type: sandboxed_python
+    filename: modern_claims_engine.py
+    entrypoint: adjudicate_modern_claim
+    signature: adjudicate_modern_claim(claim, db_path)
+    template: plugins/insurance_claims/workspace/modern_claims_engine.py
+
+state:
+  type: sqlite_file
+  baseline: data/legacy_master.db
+  seed: plugins.insurance_claims.fixtures.seed_data:seed_all
+  tables:
+    policy_accumulators:
+      key: policy_id
+      columns: [policy_id, annual_limit, annual_payout_used, deductible_remaining, claims_count, last_claim_id]
+    claim_ledger:
+      key: claim_id
+      case_key: claim_id            # rows belong to one case (ignored while that case awaits approval)
+      columns: [claim_id, policy_id, status, payout_amount, deductible_applied, reason_code, filing_lag_days, state, storm_tier]
+
+inputs:
+  train: plugins/insurance_claims/fixtures/claims_50.json
+  holdout_generator: plugins.insurance_claims.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      status: exact
+      reason_code: exact
+      payout_amount: decimal(places=2)
+      deductible_applied: decimal(places=2)
+    drift_field: payout_amount       # summed absolute difference, reported as total drift
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: reason_code
+  partitions:
+    filing_lag_days:
+      - { label: "0-15", max: 15 }
+      - { label: "16-30", min: 16, max: 30 }
+      - { label: "31+", min: 31 }
+  categorical: [state, storm_tier]
+
+rules_dir: plugins/insurance_claims/rules
+
+generator:
+  legacy_files: [entrypoint.py, intake_router.py]
+  documents: [plugins/insurance_claims/docs/bulletin_2026_04.md]
+  discovery_brief: >-
+    Document every business rule: per-item ROUND_DOWN depreciation, the FL H2 50% hurricane deductible
+    waiver, annual payout caps, the 15-day filing cutoff, and the exact SQLite updates to
+    policy_accumulators and claim_ledger.
+  audit_brief: >-
+    Identify conflicts between Bulletin 2026-04 Sec 4.2 (30-day filing window) and the legacy
+    15-day cutoff (LATE_FILING_15D) in legacy/intake_router.py.
+  build_brief: >-
+    Preserve exact Decimal arithmetic, per-item ROUND_DOWN depreciation, the FL H2 50% deductible
+    waiver, annual payout caps, and the exact updates to policy_accumulators and claim_ledger.
+    Keep the 15-day cutoff (LATE_FILING_15D) unless a rule approval says otherwise.
+
+approvals:
+  approver_label: Compliance Officer

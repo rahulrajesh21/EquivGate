@@ -56,7 +56,7 @@ Runs no longer live in the web process. Restarting the API or a worker loses not
 | Run state machine: `CREATED → GENERATING → AWAITING_APPROVAL → APPROVED → VERIFYING → CERTIFIED → SHADOW_RELEASED → RELEASED` (or `FAILED` / `CANCELLED`). Illegal moves are refused; a version check means only one writer wins; every move is logged in `run_transitions` | `control/runs.py` |
 | Durable job queue: leases plus heartbeats, reclaim after a worker dies, retries (`max_attempts`), timeouts, cancellation, at most one active job per run (partial unique index) | `control/queue.py` |
 | Workers settle each run from evidence (the latest replay), not from what the generator says. Loop 2 is queued by the server when a ruling is approved | `control/worker.py`, `agno_core/jobs.py` |
-| Candidates must parse and define `adjudicate_modern_claim`. They are stored by SHA-256 (immutable, checked on read), numbered per run, and copied to `workspace/runs/<run_id>/`. Code is no longer scraped from agent prose | `control/candidates.py`, `engine/artifacts.py` |
+| Candidates must parse and define the project's candidate entrypoint (`adjudicate_modern_claim` in the insurance plug-in). They are stored by SHA-256 (immutable, checked on read), numbered per run, and copied to `workspace/runs/<run_id>/`. Code is no longer scraped from agent prose | `control/candidates.py`, `engine/artifacts.py` |
 | Each replay records the candidate hash it ran; the certificate describes that exact candidate | `agno_core/workflow.py`, `engine/certificate.py` |
 
 API additions: `POST /api/runs/{run_id}/cancel`; `/api/runs/{run_id}/status` now includes `meta.state` and `jobs`; `/api/workspace/modern-code?run_id=` returns that run's latest candidate; `/api/audit/ledger` includes `transitions`. Release order is enforced: SHADOW first, then PRODUCTION.
@@ -68,7 +68,7 @@ Changing the code after verification invalidates the certificate, and so does ch
 |---|---|
 | **Evidence ledger**: every run creation, transition, candidate, replay, ruling, write, certificate and release approval is one entry. Each entry stores the SHA-256 of its payload and of the previous entry. Appends lock one chain-head row, so the chain stays strictly ordered across processes | `engine/ledger.py` |
 | **Append-only in the database**: triggers reject UPDATE, DELETE (and TRUNCATE on Postgres) on all evidence tables, even for the owner. `deploy/postgres_roles.sql` gives the app role INSERT/SELECT only | `control/db.py`, `deploy/postgres_roles.sql` |
-| **Certificate service**: builds the certificate from ledger entries only, never from mutable tables. It lists the candidate hash, input-set hashes (claims, baseline DB, legacy code), every ledger entry it relies on and the ledger head, and is signed with Ed25519. It is issued in the same transaction that moves the run to `CERTIFIED`; with no signature there is no certification | `engine/certificate.py`, `engine/signing.py` |
+| **Certificate service**: builds the certificate from ledger entries only, never from mutable tables. It lists the candidate hash, input-set hashes (cases, baseline DB, legacy code), every ledger entry it relies on and the ledger head, and is signed with Ed25519. It is issued in the same transaction that moves the run to `CERTIFIED`; with no signature there is no certification | `engine/certificate.py`, `engine/signing.py` |
 | **Release controller**: before any release write it checks the signature, the certificate hash, the whole ledger chain, the cited entries and head, that no newer candidate exists (in the ledger and in the registry), that the artifact bytes still hash to the certified value, and that the inputs are unchanged | `control/release.py` |
 | **Second approver**: a PRODUCTION release needs `POST /api/releases/{run_id}/approve`, bound to the certificate hash, from someone other than the submitter and the committer | `control/gates.py` |
 
@@ -78,6 +78,35 @@ Export for WORM storage: `python scripts/export_ledger.py OUT_DIR [--from-id N]`
 
 To verify a certificate offline: remove `signature` from `json`, serialise the rest as canonical JSON (sorted keys, separators `,` and `:`, UTF-8), and check the Ed25519 signature with the public key.
 
+## Honest verification (migration Phase 4)
+A candidate that hard-codes claim IDs fails the holdout, so passing the tests the generator learned from is not enough.
+
+| Piece | Where |
+|---|---|
+| **Pinned inputs**: when a run is created, its training set (`plugins/insurance_claims/fixtures/claims_50.json`), a freshly generated holdout set and the baseline DB are stored by hash, and an `INPUTS_PINNED` ledger entry records them. Replays read inputs by hash, never from mutable files | `engine/inputs.py` |
+| **Hidden holdout**: about 43 claims per run, generated from a random seed that is never stored. They have unpredictable claim IDs and include: the rule's required boundary cases (filing lag 15, 16, 30, 31); edge cases built from the baseline policies (ACV exactly at the deductible, one cent over, a payout that exactly exhausts the annual cap, a half-cent ROUND_DOWN trap on FL H2, depreciation clamped to zero, no items); and 30 random claims | `plugins/insurance_claims/holdout.py`, `engine/inputs.py` |
+| **Training-only feedback**: the generator's loop replays the training set only. The worker runs the holdout replay itself after the generator finishes, and never hands the result back | `control/verification.py`, `control/worker.py` |
+| **Certification needs both**: training and holdout replays of the same final candidate must show no unexplained difference, on the pinned inputs, with every required boundary case present. A failed holdout fails the run, with counts only in the reason | `control/worker.py`, `engine/certificate.py` |
+| **Coverage report**: every replay records the share of legacy decision lines executed while computing the expected outputs (traced), how often each outcome occurred, input partitions, and any missing boundary cases. The certificate carries the train and holdout coverage | `engine/coverage.py` |
+| **Who sees the holdout**: holdout cases and per-claim outputs are shown only to approvers who did not submit the run. Everyone else, including every generator (agent or developer), sees counts and coverage only | `control/verification.py`, `app.py` |
+
+The coverage report already found one gap: the fixed training set never produces a `BELOW_DEDUCTIBLE` outcome, while every holdout set does.
+
+## Plug-ins (migration Phase 5)
+The core has no insurance terms in it: everything about claims lives in `plugins/insurance_claims/`, and a test (`tests/test_phase5_plugins.py`) fails if an insurance word or one of the plug-in's identifiers shows up in `control/`, `engine/`, `auth/`, `agno_core/`, `scripts/`, `app.py` or the frontend.
+
+| Piece | Where |
+|---|---|
+| **Project config**: one YAML file names the systems, state, inputs, comparison spec, coverage partitions, rule registry and generator briefs. `EQUIVGATE_PROJECT` selects it (optional while only one `plugins/*/project.yaml` is installed). Its SHA-256 is pinned per run, so a release is refused if the config or any rule changed since certification | `plugins/insurance_claims/project.yaml`, `engine/project.py` |
+| **Four interfaces**: `SystemAdapter` (`PythonFunctionSystem` for the legacy code, `SandboxedPythonSystem` for candidates), `StateAdapter` (`SqliteFileState`: fork a baseline, snapshot tables), `InputSource` (training fixture plus the plug-in's holdout generator), `Oracle` (`LegacyWithParamsOracle`: legacy code with a rule's parameters, run as one batch since state carries across cases) | `engine/plugins.py` |
+| **Comparison spec as config**: per-field `exact`, `decimal(places=N)`, `ignore`, `unordered`, or `normalise(<name>)`; a drift field; per-table column comparators | `engine/comparison.py` |
+| **Rules as data**: each rule is a YAML file with `applies_when` (a restricted expression: comparisons, `and`/`or`/`not`, arithmetic; no calls or attributes), the oracle and parameters for the expected change, `also_changes`, `required_boundary_cases` and `approver_role` | `plugins/insurance_claims/rules/`, `engine/rules.py` |
+| **Generic classifier**: a difference no rule explains is a bug; a case an unapproved rule applies to is awaiting approval; once a rule is approved, the oracle's output becomes the expected output | `engine/classifier.py`, `engine/replay.py` |
+| **Approvals per rule**: `POST /api/compliance/ruling` takes `{run_id, rule_id, rationale}`. The approver must hold the rule's `approver_role` and must not be the submitter. Loop 2 is queued once every rule the evidence waits on is approved; the certificate lists every rule, its hash and its approval | `control/gates.py`, `engine/certificate.py` |
+| **Domain-neutral UI and generator**: `GET /api/project` gives the UI its nouns, fields, tables and rules; agent briefs and tools come from the project's `generator` section | `app.py`, `frontend/`, `agno_core/` |
+
+Approving a rule can move expected outputs beyond the cases its condition names: in the training set, approving the 30-day window lets two claims on `POL-013` pay out, which uses up its deductible, so a later 1-day claim on that policy is expected to pay $1,000 more.
+
 ## Connecting `os.agno.com`
 1. Ensure the backend is running on `http://localhost:7777` (`GET /health` and `GET /config` return `200 OK`).
 2. Open `https://os.agno.com/?endpoint=http%3A%2F%2Flocalhost%3A7777` (or click the `os.agno.com (localhost:7777)` badge in the dashboard top bar) to inspect live AgentOS traces, agents, and workflow runs. Inspection is read-only: running agents or workflows from there is blocked unless `EQUIVGATE_EXPOSE_AGENTOS_RUNS=1` in dev.
@@ -85,10 +114,10 @@ To verify a certificate offline: remove `signature` from `json`, serialise the r
 ## 5-Minute Demo Checklist
 1. **Reset & Verify**: Run `.venv/bin/python scripts/reset_demo.py` and open `http://localhost:3000`.
 2. **Role & Mode**: Confirm Top Bar shows `Engineer` role (`workflows:run, agents:run, replay:read`) and `SHADOW` mode.
-3. **Run Proof (Loop 1)**: Click `Run Modernization & Equivalence Proof` (the run is queued and picked up by a worker). Watch Loop 1 converge migration bugs to `0` (`47/50`), leaving 3 `REGULATORY_CONFLICT` claims (16-30d lag) flagged against Bulletin 2026-04 Sec 4.2.
+3. **Run Proof (Loop 1)**: Click `Run Modernization & Equivalence Proof` (the run is queued and picked up by a worker). Watch Loop 1 converge migration bugs to `0` (`47/50`), leaving 3 claims (16-30 day lag) awaiting rule `BULLETIN-2026-04-S4.2`.
 4. **Test RBAC Gate (`403` -> `200`)**:
-   - While `Engineer` is selected, click `Approve: Enforce 2026 30-Day Rule` -> observe live `HTTP 403 Forbidden` from Agno `AuthMiddleware`.
-   - Switch role to `Compliance Officer` and click `Approve: Enforce 2026 30-Day Rule` -> returns `200 OK`, records the ruling, moves the run to `APPROVED` and queues Loop 2 on the server,, and drives Loop 2 to `50/50` (`$0.00` drift, `0` DB row diffs). The run must be started as `Engineer`: separation of duties refuses an approval from the run's own submitter.
+   - While `Engineer` is selected, click `Approve rule BULLETIN-2026-04-S4.2` -> observe live `HTTP 403 Forbidden` from Agno `AuthMiddleware`.
+   - Switch role to `Compliance Officer` and click `Approve rule BULLETIN-2026-04-S4.2` -> returns `200 OK`, records the ruling, moves the run to `APPROVED` and queues Loop 2 on the server, which drives Loop 2 to `50/50` (`$0.00` drift, `0` DB row diffs). The run must be started as `Engineer`: separation of duties refuses an approval from the run's own submitter.
 5. **Shadow Write Interception & Certificate**:
    - Click `Invoke commit_cutover_release (SHADOW)` -> logged as `INTERCEPTED_SHADOW` in `virtual_write_ledger`, and the run moves to `SHADOW_RELEASED` (a PRODUCTION release is only accepted after this).
    - Click `View & Export Cutover Certificate` -> inspect and export JSON/Markdown proof.

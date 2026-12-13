@@ -1,17 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import type { ReplayReport } from "@/lib/types";
+import type { ProjectInfo, ReplayReport } from "@/lib/types";
 
 interface DiffInspectorProps {
   report: ReplayReport | null;
   modernCode: string;
+  project: ProjectInfo | null;
 }
 
-type InspectorTab = "claims" | "db" | "code";
+type InspectorTab = "outputs" | "db" | "code";
 
-export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTab>("claims");
+function show(value: unknown): string {
+  return value === undefined || value === null ? "-" : String(value);
+}
+
+export function DiffInspector({ report, modernCode, project }: DiffInspectorProps) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>("outputs");
+  const noun = project?.case.noun ?? "case";
+  const driftField = project?.comparison.drift_field ?? null;
+  const tables = project?.state_tables.join(" and ") ?? "State tables";
 
   const bugs = report?.migration_bugs ?? [];
   const dbDiffs = report?.db_row_diffs ?? [];
@@ -25,14 +33,14 @@ export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
         <div className="flex items-center gap-1 rounded-md border border-[#1e2638] bg-[#050608] p-1">
           <button
             type="button"
-            onClick={() => setActiveTab("claims")}
+            onClick={() => setActiveTab("outputs")}
             className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
-              activeTab === "claims"
+              activeTab === "outputs"
                 ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            Claim Output Diffs ({bugs.length})
+            Output Diffs ({bugs.length})
           </button>
           <button
             type="button"
@@ -68,38 +76,41 @@ export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
         </div>
       )}
 
-      {activeTab === "claims" && (
+      {activeTab === "outputs" && (
         <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608]">
           {bugs.length === 0 ? (
             <div className="p-4 font-mono text-xs text-slate-400">
-              {report ? "0 migration output diffs detected." : "Start a proof run to inspect claim output diffs."}
+              {report ? "0 migration output diffs detected." : `Start a proof run to inspect ${noun} output diffs.`}
             </div>
           ) : (
             <table className="w-full text-left font-mono text-xs">
               <thead className="border-b border-[#1e2638] bg-[#0b0e14] text-[11px] text-slate-400">
                 <tr>
-                  <th className="px-3 py-2">Claim ID</th>
-                  <th className="px-3 py-2">Legacy Payout</th>
-                  <th className="px-3 py-2">Modern Payout</th>
-                  <th className="px-3 py-2">Delta</th>
-                  <th className="px-3 py-2">Status / Reason</th>
+                  <th className="px-3 py-2">{project?.case.id_field ?? "Case"}</th>
+                  <th className="px-3 py-2">Differing fields</th>
+                  <th className="px-3 py-2">Expected</th>
+                  <th className="px-3 py-2">Candidate</th>
+                  <th className="px-3 py-2">{driftField ? `Drift (${driftField})` : "Drift"}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1e2638]">
                 {bugs.map((bug) => {
-                  const expPayout = String(bug.expected?.payout_amount ?? "-");
-                  const actPayout = String(bug.actual?.payout_amount ?? "-");
-                  const expReason = String(bug.expected?.reason_code ?? "-");
-                  const actReason = String(bug.actual?.reason_code ?? "-");
+                  const fields = bug.fields && bug.fields.length > 0 ? bug.fields : [bug.reason];
                   return (
-                    <tr key={bug.claim_id} className="hover:bg-[#0b0e14]/70">
-                      <td className="px-3 py-2 text-sky-300">{bug.claim_id}</td>
-                      <td className="px-3 py-2 text-emerald-300">${expPayout}</td>
-                      <td className="px-3 py-2 text-rose-300">${actPayout}</td>
-                      <td className="px-3 py-2 text-amber-300">${bug.payout_drift ?? "0.00"}</td>
-                      <td className="px-3 py-2 text-[11px] text-slate-300">
-                        {expReason} vs {actReason}
+                    <tr key={bug.case_id} className="align-top hover:bg-[#0b0e14]/70">
+                      <td className="px-3 py-2 text-sky-300">{bug.case_id}</td>
+                      <td className="px-3 py-2 text-[11px] text-slate-300">{fields.join(", ")}</td>
+                      <td className="px-3 py-2 text-[11px] text-emerald-300">
+                        {(bug.fields ?? []).map((f) => (
+                          <div key={f}>{f}: {show(bug.expected?.[f])}</div>
+                        ))}
                       </td>
+                      <td className="px-3 py-2 text-[11px] text-rose-300">
+                        {(bug.fields ?? []).map((f) => (
+                          <div key={f}>{f}: {show(bug.actual?.[f])}</div>
+                        ))}
+                      </td>
+                      <td className="px-3 py-2 text-amber-300">{bug.drift ?? "0.00"}</td>
                     </tr>
                   );
                 })}
@@ -114,7 +125,7 @@ export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
           {dbDiffs.length === 0 ? (
             <div className="p-4 font-mono text-xs text-slate-400">
               {report
-                ? "policy_accumulators and claim_ledger are at 100% row parity."
+                ? `${tables} are at 100% row parity.`
                 : "Start a proof run to inspect forked SQLite row diffs."}
             </div>
           ) : (
@@ -149,7 +160,7 @@ export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
       {activeTab === "code" && (
         <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608] p-3">
           <pre className="font-mono text-[11px] leading-relaxed text-slate-200">
-            {modernCode || "# workspace/modern_claims_engine.py has not been generated yet."}
+            {modernCode || `# ${project?.candidate.filename ?? "The candidate"} has not been generated yet.`}
           </pre>
         </div>
       )}

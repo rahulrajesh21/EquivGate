@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -14,7 +13,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from control import db, settings
 from engine.artifacts import ArtifactStore
-from fixtures.seed_data import CLAIMS_50_PATH, MASTER_DB_PATH, seed_all
+from engine.plugins import StateHandle
+from engine.project import load_project
 
 
 CLONES_DIR = ROOT_DIR / "data" / "clones"
@@ -39,30 +39,20 @@ def reset_demo_state() -> dict[str, object]:
     # 2. Every control-plane table, including the append-only ledger (dev only: drop and recreate)
     db.reset_schema(db.get_engine())
 
-    # 4. Re-verify data/legacy_master.db and fixtures/claims_50.json
-    if not MASTER_DB_PATH.exists() or not CLAIMS_50_PATH.exists():
-        seed_all()
-
-    claims = json.loads(CLAIMS_50_PATH.read_text(encoding="utf-8"))
-    if len(claims) != 50:
-        seed_all()
-        claims = json.loads(CLAIMS_50_PATH.read_text(encoding="utf-8"))
-
-    conn = sqlite3.connect(str(MASTER_DB_PATH))
-    try:
-        policy_count = conn.execute("SELECT COUNT(*) FROM policy_accumulators").fetchone()[0]
-        ledger_count = conn.execute("SELECT COUNT(*) FROM claim_ledger").fetchone()[0]
-    finally:
-        conn.close()
+    # 3. The active project's baseline state and training fixture exist (its seed rebuilds them)
+    project = load_project()
+    if not project.baseline_path.exists() or not project.inputs.train_path.exists():
+        project.seed()
+    snapshot = project.state.snapshot(StateHandle(project.baseline_path))
 
     return {
         "ok": True,
         "clones_cleared": True,
         "run_workspaces_cleared": True,
         "control_db_cleared": True,
-        "master_policies": policy_count,
-        "master_ledger_rows": ledger_count,
-        "claims_count": len(claims),
+        "project": project.id,
+        "baseline_rows": {table: len(rows) for table, rows in snapshot.items()},
+        "train_cases": len(project.inputs.cases("train")),
     }
 
 

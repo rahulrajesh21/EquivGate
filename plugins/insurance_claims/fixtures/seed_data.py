@@ -7,9 +7,9 @@ import sqlite3
 from pathlib import Path
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[3]
 DATA_DIR = ROOT_DIR / "data"
-FIXTURES_DIR = ROOT_DIR / "fixtures"
+FIXTURES_DIR = Path(__file__).resolve().parent
 MASTER_DB_PATH = DATA_DIR / "legacy_master.db"
 CLAIMS_50_PATH = FIXTURES_DIR / "claims_50.json"
 
