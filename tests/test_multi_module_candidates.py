@@ -20,8 +20,10 @@ from control.candidates import (
     CandidateRejected,
     check_bundle,
     module_name,
+    normalize_path,
     run_workspace,
 )
+from engine.project import ROOT_DIR
 from control.release import verify_run_certificate
 from control.worker import Worker
 from control import db
@@ -248,3 +250,47 @@ def test_drafts_stage_modules_and_keep_the_rest(tmp_path) -> None:
     with pytest.raises(CandidateRejected):
         drafts.write(run_id, "../evil.py", "X = 1\n")
     drafts.discard(run_id)
+
+
+# --- Every plug-in's legacy system is several files --------------------------------------------------
+
+PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").glob("*/project.yaml"))
+
+
+@pytest.mark.parametrize("project_file", PROJECTS)
+def test_legacy_systems_span_several_files_and_are_traced_across_all(project_file: str, monkeypatch, tmp_path) -> None:
+    import json as _json
+
+    from agno_core.tools import read_legacy_files
+    from engine.coverage import coverage_report
+    from engine.project import load_project
+
+    monkeypatch.setenv("EQUIVGATE_PROJECT", project_file)
+    project = load_project()
+    project.seed()
+    code_dir = project.legacy.code_dir
+    sources = [p.relative_to(code_dir).as_posix() for p in project.legacy.source_files()]
+    logic = [s for s in sources if not s.endswith("__init__.py")]
+    assert len(logic) >= 5, logic
+
+    # The generator reads every legacy file by default.
+    assert set(_json.loads(read_legacy_files.entrypoint())) == set(sources)
+
+    # Coverage is traced in every legacy file, not just the entry point's.
+    cases = project.inputs.cases("holdout", seed=7, baseline=project.baseline_path,
+                                 required_boundary_cases=project.required_boundary_cases())
+    clean = [{k: v for k, v in c.items() if not k.startswith("_")} for c in cases]
+    state = project.state.fork(project.baseline_path, tmp_path / "state.db")
+    results, total, hits = project.legacy.run_batch_with_coverage(clean, state)
+    traced = {str(t).rpartition(":")[0] for t in total}  # files with function lines (not constants-only)
+    assert traced <= set(logic) and len(traced) >= 4, traced
+    assert {str(h).rpartition(":")[0] for h in hits & total} == traced
+    report = coverage_report(cases, results, total, hits, {}, project.coverage)
+    assert report["legacy_lines"]["percent"] >= 95.0
+    assert all(":" in str(u) for u in report["legacy_lines"]["uncovered"])
+
+    # The suggested layout names real legacy files and valid modern module paths, entry module included.
+    layout = project.candidate.layout
+    assert {item["legacy"].rpartition("/")[2] for item in layout} == {s.rpartition("/")[2] for s in logic}
+    modern = [normalize_path(item["modern"]) for item in layout]
+    assert project.candidate.filename in modern and len(set(modern)) == len(modern)

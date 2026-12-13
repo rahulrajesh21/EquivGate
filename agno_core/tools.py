@@ -24,10 +24,13 @@ from engine.project import load_project
 
 @tool
 def read_legacy_files() -> str:
-    """Read the legacy system's source files (as configured for this project) as JSON."""
+    """Read the legacy system's source files as JSON: every file in its code directory, or the
+    project's generator.legacy_files when configured."""
     project = load_project()
     code_dir = project.legacy.code_dir
-    names = project.generator.get("legacy_files") or []
+    names = project.generator.get("legacy_files") or (
+        [p.relative_to(code_dir).as_posix() for p in project.legacy.source_files()] if code_dir else []
+    )
     files: dict[str, str] = {}
     for name in names:
         path = (code_dir / name).resolve() if code_dir else None

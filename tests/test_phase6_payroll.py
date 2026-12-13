@@ -29,14 +29,32 @@ ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
 SECOND = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='release-approver')}"}
 
-# Fake generator output: candidates are self-contained copies of the legacy logic (the sandbox cannot
-# import plug-in code), one keeping the age-67 exemption and one applying the approved rule.
-_LEGACY = (ROOT_DIR / "plugins/payroll_tax/legacy/payroll_calc.py").read_text(encoding="utf-8")
-PAYROLL_67 = _LEGACY.replace("def calculate_legacy_paystub(", "def calculate_modern_paystub(")
-PAYROLL_65 = PAYROLL_67.replace("senior_exemption_age: int = 67", "senior_exemption_age: int = 65")
-# A migration bug only the holdout exposes: state tax rounded half up instead of half to even.
-PAYROLL_HALF_UP = PAYROLL_67.replace("quantize(CENT, rounding=ROUND_HALF_EVEN)", "quantize(CENT, rounding=ROUND_HALF_UP)")
+# Fake generator output: multi-module candidates that are self-contained copies of the legacy package
+# (the sandbox cannot import plug-in code): every legacy module under modern_payroll/, plus an entry
+# module. One keeps the age-67 exemption and one applies the approved rule.
+_LEGACY_DIR = ROOT_DIR / "plugins/payroll_tax/legacy"
+_PACKAGE = {f"modern_payroll/{p.name}": p.read_text(encoding="utf-8") for p in sorted(_LEGACY_DIR.glob("*.py"))}
 
+
+def _payroll_candidate(age: int, package: dict[str, str] = _PACKAGE) -> dict[str, str]:
+    entry = (
+        "from modern_payroll.payroll_calc import calculate_legacy_paystub\n\n\n"
+        "def calculate_modern_paystub(stub, db_path):\n"
+        f"    return calculate_legacy_paystub(stub, db_path, senior_exemption_age={age})\n"
+    )
+    return {**package, "modern_payroll_engine.py": entry}
+
+
+PAYROLL_67 = _payroll_candidate(67)
+PAYROLL_65 = _payroll_candidate(65)
+# A migration bug only the holdout exposes: state tax rounded half up instead of half to even.
+_STATE = _PACKAGE["modern_payroll/state_tax.py"]
+assert "quantize(CENT, rounding=ROUND_HALF_EVEN)" in _STATE
+PAYROLL_HALF_UP = _payroll_candidate(67, {
+    **_PACKAGE,
+    "modern_payroll/state_tax.py": _STATE.replace("import ROUND_DOWN, ROUND_HALF_EVEN,", "import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP,")
+    .replace("quantize(CENT, rounding=ROUND_HALF_EVEN)", "quantize(CENT, rounding=ROUND_HALF_UP)"),
+})
 
 @pytest.fixture()
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:

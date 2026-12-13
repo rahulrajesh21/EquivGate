@@ -113,27 +113,37 @@ Approving a rule can move expected outputs beyond the cases its condition names:
 
 | Piece | Payroll plug-in |
 |---|---|
-| Legacy system | `legacy/payroll_calc.py`: Social Security up to the wage base (YTD carry-over), Medicare and Additional Medicare above 200,000.00 YTD, state withholding with per-period allowances, a senior exemption with an annual cap, two brackets and half-to-even rounding |
+| Legacy system | six modules in `legacy/`: `payroll_calc.py` (entry point), `federal.py`, `state_tax.py`, `rates.py`, `ytd_store.py`, `money.py`. Social Security up to the wage base (YTD carry-over), Medicare and Additional Medicare above 200,000.00 YTD, state withholding with per-period allowances, a senior exemption with an annual cap, two brackets and half-to-even rounding |
 | State | `data/payroll_master.db` (built by `fixtures/seed_data.py`): `employee_ytd` (16 employees at mid-year, some near the wage base or the Medicare threshold) and `paystub_ledger` |
 | Inputs | 40 training paystubs (`fixtures/paystubs_40.json`); a hidden holdout of about 44 per run (`holdout.py`) with exact-threshold edge cases (wage base reached and one cent over, Medicare threshold, zero taxable wages, a half-cent state tax, senior exemption exhausted, rejected stubs), boundary ages and random stubs |
 | Rule | `rules/dor-2026-07-s3.yaml`: a fictional Revenue Notice lowers the senior exemption age from 67 to 65 (`65 <= age < 67`, code `SENIOR_67` becomes `SENIOR_65`, boundary ages 64-67) |
 
-In `tests/test_phase6_payroll.py` a payroll run goes through the API and worker to a signed certificate and a production release. A candidate that rounds state tax half up instead of half to even passes training but fails the holdout's half-cent case. The core-terms test now rejects payroll words and identifiers as well as insurance ones.
+In `tests/test_phase6_payroll.py` a payroll run goes through the API and worker to a signed certificate and a production release, with multi-module candidates (`modern_payroll/…` plus the entry module). A candidate that rounds state tax half up instead of half to even passes training but fails the holdout's half-cent case. The core-terms test now rejects payroll words and identifiers as well as insurance ones.
 
 One limit the second domain showed: the `legacy_with_params` oracle applies a rule's parameters to every case in the batch, so it does not honour `effective_from` for cases dated before it. Both plug-ins' inputs are all dated after their rule takes effect. A rule that splits a batch by date needs an oracle that does.
 
 ## A third domain & Java legacy stack (Phase 7)
-`plugins/loan_origination/` verifies a **legacy Java** commercial loan origination and amortization engine (`LegacyLoanEngine.java`) migrated to a **modern Python** candidate (`modern_loan_engine.py`), selected with `EQUIVGATE_PROJECT=plugins/loan_origination/project.yaml`.
+`plugins/loan_origination/` verifies a **legacy Java** commercial loan origination and amortization engine (entry point `LegacyLoanEngine.java` and six helper classes) migrated to a **modern Python** candidate (`modern_loan_engine.py`), selected with `EQUIVGATE_PROJECT=plugins/loan_origination/project.yaml`.
 
 | Piece | Loan origination plug-in |
 |---|---|
 | Java legacy adapter | `JavaMethodSystem` (`engine/plugins.py`) + domain-neutral runner (`engine/java_runner/`): compiles `.java` sources with `javac -g` (content-addressed cache under `data/java_cache/`), runs batches over SQLite via persistent `sqlite3`, and collects line coverage via JDI (`jdk.jdi` `JdiLineTracer`) |
-| Legacy system | `legacy/com/equivgate/loans/LegacyLoanEngine.java`: 40% annual revenue debt-capacity cap (`ROUND_DOWN`), credit-line carry-over across loans, risk-based APR bps bands (+75 bps >36m, -50 bps `SECURED`), `ROUND_HALF_EVEN` origination fees, iterative scale-12 `ROUND_HALF_EVEN` monthly compounding, and `ROUND_HALF_UP` monthly payment / total interest |
+| Legacy system | seven classes in `legacy/com/equivgate/loans/`: `LegacyLoanEngine` (entry point), `ApplicationScreen`, `DebtCapacity`, `RiskPricing`, `Amortization`, `LoanLedger`, `Money`. 40% annual revenue debt-capacity cap (`ROUND_DOWN`), credit-line carry-over across loans, risk-based APR bps bands (+75 bps >36m, -50 bps `SECURED`), `ROUND_HALF_EVEN` origination fees, iterative scale-12 `ROUND_HALF_EVEN` monthly compounding, and `ROUND_HALF_UP` monthly payment / total interest |
 | State | `data/loan_master.db` (built by `fixtures/seed_data.py`): `borrower_accounts` (16 commercial accounts) and `loan_ledger` |
 | Inputs | 40 training applications (`fixtures/loans_40.json`); per-run hidden holdout (`holdout.py`) with exact credit-line bounds, half-cent banker's-rounding fee traps, revenue-cap clamps, invalid applications, and boundary credit scores |
 | Rule | `rules/fcad-2026-09-s2.1.yaml`: fictional Fair Credit Access Directive lowers the credit score floor from 680 to 640 (`640 <= credit_score < 680`, `BELOW_FLOOR_680` -> `BELOW_FLOOR_640` for `< 640`, boundary scores `639, 640, 679, 680`) |
 
 ## Multi-module candidates
+
+Every plug-in's legacy system is split across several files, as a real one would be:
+
+| Plug-in | Legacy files | Suggested modern layout |
+|---|---|---|
+| insurance-claims | `entrypoint.py`, `intake_router.py`, `depreciation.py`, `deductibles.py`, `settlement.py`, `policy_store.py`, `money.py` | `modern_claims_engine.py` + `modern_claims/…` |
+| payroll-tax | `payroll_calc.py`, `federal.py`, `state_tax.py`, `rates.py`, `ytd_store.py`, `money.py` | `modern_payroll_engine.py` + `modern_payroll/…` |
+| loan-origination (Java) | `LegacyLoanEngine`, `ApplicationScreen`, `DebtCapacity`, `RiskPricing`, `Amortization`, `LoanLedger`, `Money` | `modern_loan_engine.py` + `modern_loans/…` |
+
+The generator reads every legacy file (unless `generator.legacy_files` narrows it). Legacy line coverage is traced across all of them and reported as `path:line`. The split did not change behaviour: outputs and final state are identical to the single-file versions on the training set and five holdouts, with and without each rule.
 
 A legacy system is rarely one file, so a candidate need not be one module. A candidate is a bundle of Python files (`{relative_path: source}`), for example one modern module per legacy file:
 

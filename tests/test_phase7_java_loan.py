@@ -478,11 +478,12 @@ public final class MultiMain {
     )
     res_partial, total_partial, hits_partial = adapter.run_batch_with_coverage([{"x": 5}], StateHandle(db_file))
     assert res_partial == [{"val": 6}]
-    # HelperPricing.java is file index 0 (stride 100_000): line 6 (`return x * 2;`) was NOT hit, line 8 was hit.
-    assert 100006 in total_partial and 100006 not in hits_partial
-    assert 100008 in hits_partial
-    # MultiMain.java is file index 1 (stride 200_000): all executed lines covered.
-    assert any(line >= 200000 for line in hits_partial)
+    # Lines are labelled "path:line" across files: line 6 of the helper (`return x * 2;`) was NOT hit, line 8 was.
+    helper = "com/example/HelperPricing.java"
+    assert f"{helper}:6" in total_partial and f"{helper}:6" not in hits_partial
+    assert f"{helper}:8" in hits_partial
+    # The main class is traced too.
+    assert any(str(line).startswith("com/example/MultiMain.java:") for line in hits_partial)
 
     res_full, total_full, hits_full = adapter.run_batch_with_coverage(
         [{"x": 5}, {"x": 20}], StateHandle(db_file)
