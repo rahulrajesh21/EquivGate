@@ -45,6 +45,10 @@ class LeaseLost(Exception):
     """Another worker reclaimed this job; stop without touching state."""
 
 
+class GeneratorStopped(Exception):
+    """The generator gave up for a reason a retry would not change (e.g. tasks escalated for human review)."""
+
+
 class JobContext:
     """What a handler can see and do: its run, its payload, progress reports and stop checks."""
 
@@ -154,7 +158,7 @@ class Worker:
                 self.queue.cancel(job["id"], self.worker_id, conn=conn)
                 self._transition_quiet(run_id, rs.CANCELLED, "cancelled on request", conn=conn)
             return
-        except JobTimedOut as exc:
+        except (JobTimedOut, GeneratorStopped) as exc:
             self.queue.fail(job["id"], self.worker_id, str(exc), retry=False)
             self._fail_run(run_id, str(exc))
             return

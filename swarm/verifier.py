@@ -1,0 +1,561 @@
+"""Module verification against the legacy system's behaviour. Deterministic: no LLM decides a verdict.
+
+A submission passes three checks, in order; the first that fails becomes the Worker's critique.
+
+1. static   the owned files parse, import only the standard library and the modern package, and
+            define every name the task's contract requires (the legacy module's interface).
+2. probe    function by function: every call the legacy system made into the legacy module while
+            running the training cases is recorded (arguments and result, with Decimal scale and
+            types kept). The same calls are made to the Worker's functions in the sandbox and the
+            results must be identical (or raise the same exception type).
+3. replay   the Worker's module is swapped into the legacy system (every other module stays the
+            legacy one, re-exported under its modern name), the whole system runs the training cases
+            in the sandbox, and every output field and state row must equal the legacy run's.
+
+The entry module's task runs its own entry point with every other module legacy-backed. A legacy
+system modules cannot be swapped into (a Java one) has one "whole" task: check 3 on the whole candidate.
+
+Only training cases are used: critiques go back to Workers, and the holdout must stay hidden from
+every generator. The integrated candidate still goes through the normal replay and holdout gates.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import sys
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Sequence
+
+from control.candidates import module_name
+from engine.classifier import classify
+from engine.plugins import PythonFunctionSystem, SandboxedPythonSystem, StateHandle, SystemRunError
+from engine.project import Project
+from engine.replay import strip_tags
+from engine.sandbox_runner import run_candidate_sandbox
+from swarm import protocol as p
+from swarm.planner import Plan, _dotted
+
+
+LEGACY_PKG = "eg_legacy_ref"  # the legacy package's name inside a verification bundle (never importable by workers)
+PROBE_MODULE = "swarm_probe_harness"
+TRANSPLANT_MODULE = "swarm_transplant_harness"
+MAX_PROBES_PER_FUNCTION = 40
+SANDBOX_TIMEOUT = 30
+
+# One codec, used both here and inside the sandbox, so recorded and replayed values compare exactly.
+CODEC_SOURCE = '''
+from decimal import Decimal as _Dec
+
+
+class Unencodable(Exception):
+    pass
+
+
+def encode(value, depth=0):
+    if depth > 24:
+        raise Unencodable("nested too deeply")
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return {"__float__": repr(value)}
+    if isinstance(value, _Dec):
+        return {"__decimal__": str(value)}
+    if isinstance(value, tuple):
+        return {"__tuple__": [encode(v, depth + 1) for v in value]}
+    if isinstance(value, list):
+        return [encode(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        if not all(isinstance(k, str) for k in value):
+            raise Unencodable("a dict key is not a string")
+        return {"__dict__": sorted([k, encode(v, depth + 1)] for k, v in value.items())}
+    raise Unencodable(type(value).__name__)
+
+
+def decode(value):
+    if isinstance(value, list):
+        return [decode(v) for v in value]
+    if isinstance(value, dict):
+        if "__decimal__" in value:
+            return _Dec(value["__decimal__"])
+        if "__float__" in value:
+            return float(value["__float__"])
+        if "__tuple__" in value:
+            return tuple(decode(v) for v in value["__tuple__"])
+        if "__dict__" in value:
+            return {k: decode(v) for k, v in value["__dict__"]}
+    return value
+'''
+
+PROBE_HARNESS = CODEC_SOURCE + '''
+import importlib
+
+
+def swarm_probe(case, db_path):
+    try:
+        fn = getattr(importlib.import_module(case["module"]), case["function"])
+    except Exception as exc:
+        return {"import_error": type(exc).__name__ + ": " + str(exc)}
+    try:
+        out = fn(*decode(case["args"]), **decode(case["kwargs"]))
+    except Exception as exc:
+        return {"raised": type(exc).__name__, "message": str(exc)[:300]}
+    try:
+        return {"result": encode(out)}
+    except Unencodable as exc:
+        return {"unencodable": str(exc)}
+'''
+
+_codec: dict[str, Any] = {}
+exec(compile(CODEC_SOURCE, "<swarm-codec>", "exec"), _codec)  # noqa: S102 - our own constant source
+encode: Callable[[Any], Any] = _codec["encode"]
+decode: Callable[[Any], Any] = _codec["decode"]
+Unencodable: type[Exception] = _codec["Unencodable"]
+
+
+def show(encoded: Any) -> str:
+    """A recorded value as Python would print it (Decimal('1.50'), not 1.5)."""
+    text = repr(decode(encoded))
+    return text if len(text) <= 400 else text[:400] + "..."
+
+
+def _canon(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+# --- recording legacy calls ---------------------------------------------------------------------
+
+
+class CallRecorder:
+    """Records calls into chosen legacy functions (args at entry, then the result or exception type).
+
+    Uses this thread's trace function only, so concurrent work elsewhere is not affected."""
+
+    def __init__(self, targets: dict[str, tuple[str, set[str]]], cap: int = MAX_PROBES_PER_FUNCTION) -> None:
+        self.targets = targets  # absolute filename -> (legacy rel path, function names)
+        self.cap = cap
+        self.probes: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.unencodable: dict[tuple[str, str], int] = {}
+        self._seen: set[str] = set()
+
+    @staticmethod
+    def _arguments(frame: Any) -> tuple[list[Any], dict[str, Any]]:
+        code, local = frame.f_code, frame.f_locals
+        names = code.co_varnames
+        npos, nkw = code.co_argcount, code.co_kwonlyargcount
+        args = [local[n] for n in names[:npos]]
+        kwargs = {n: local[n] for n in names[npos:npos + nkw]}
+        i = npos + nkw
+        if code.co_flags & 0x04:  # *args
+            args += list(local[names[i]])
+            i += 1
+        if code.co_flags & 0x08:  # **kwargs
+            kwargs.update(local[names[i]])
+        return args, kwargs
+
+    def _global(self, frame: Any, event: str, arg: Any) -> Any:
+        if event != "call":
+            return None
+        target = self.targets.get(frame.f_code.co_filename)
+        if target is None or frame.f_code.co_name not in target[1]:
+            return None
+        key = (target[0], frame.f_code.co_name)
+        try:
+            args, kwargs = self._arguments(frame)
+            enc_args, enc_kwargs = encode(args), encode(kwargs)
+        except Unencodable:
+            self.unencodable[key] = self.unencodable.get(key, 0) + 1
+            return None
+        raised: list[str | None] = [None]
+
+        def local(f: Any, ev: str, a: Any) -> Any:
+            if ev == "exception":
+                raised[0] = a[0].__name__
+            elif ev == "line":
+                raised[0] = None  # the exception was caught inside the function
+            elif ev == "return":
+                if raised[0] is not None and a is None:
+                    outcome = {"raised": raised[0]}
+                else:
+                    try:
+                        outcome = {"result": encode(a)}
+                    except Unencodable:
+                        self.unencodable[key] = self.unencodable.get(key, 0) + 1
+                        return local
+                self._add(key, enc_args, enc_kwargs, outcome)
+            return local
+
+        return local
+
+    def _add(self, key: tuple[str, str], args: Any, kwargs: Any, outcome: dict[str, Any]) -> None:
+        sig = _canon([key, args, kwargs])
+        bucket = self.probes.setdefault(key, [])
+        if sig in self._seen or len(bucket) >= self.cap:
+            return
+        self._seen.add(sig)
+        bucket.append({"legacy_file": key[0], "function": key[1], "args": args, "kwargs": kwargs, "legacy": outcome})
+
+    def __enter__(self) -> "CallRecorder":
+        self._previous = sys.gettrace()
+        sys.settrace(self._global)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        sys.settrace(self._previous)
+
+
+# --- verification -----------------------------------------------------------------------------------
+
+
+@dataclass
+class Verdict:
+    ok: bool
+    critique: p.Critique | None = None
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+def _shim(target: str) -> str:
+    return (
+        f'"""Verification shim: re-exports {target}."""\n'
+        "import importlib as _il\n"
+        f"_m = _il.import_module({target!r})\n"
+        "globals().update({k: v for k, v in vars(_m).items() if not (k.startswith('__') and k.endswith('__'))})\n"
+    )
+
+
+def _function_source(source: str, name: str) -> str:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return ast.get_source_segment(source, node) or ""
+    return ""
+
+
+def _defined_names(tree: ast.Module) -> tuple[set[str], bool]:
+    names: set[str] = set()
+    star = False
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                names |= {n.id for n in ast.walk(t) if isinstance(n, ast.Name)}
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name == "*":
+                    star = True
+                else:
+                    names.add((alias.asname or alias.name).split(".")[0])
+    return names, star
+
+
+class ModuleVerifier:
+    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front."""
+
+    def __init__(self, project: Project, plan: Plan, cases: Sequence[dict[str, Any]], baseline: Path,
+                 work_root: Path) -> None:
+        self.project = project
+        self.plan = plan
+        self.cases = strip_tags(cases)
+        self.baseline = Path(baseline)
+        self.work_root = Path(work_root)
+        self.legacy_sources: dict[str, str] = {}
+        self.code_dir: Path | None = None
+        self.expected_results: list[dict[str, Any]] = []
+        self.expected_snapshot: dict[str, list[dict[str, Any]]] = {}
+        self.probes: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.unprobed: dict[tuple[str, str], int] = {}
+        self._lock = threading.Lock()
+
+    # -- the legacy reference ---------------------------------------------------------------------
+
+    def prepare(self) -> dict[str, Any]:
+        """Run the legacy system once on the training cases, recording calls into every legacy module."""
+        legacy = self.project.legacy
+        self.work_root.mkdir(parents=True, exist_ok=True)
+        state = self.project.state.fork(self.baseline, self.work_root / "legacy_reference.db")
+        if self.plan.mode == "module" and isinstance(legacy, PythonFunctionSystem) and legacy.code_dir:
+            self.code_dir = Path(legacy.code_dir)
+            for path in legacy.source_files():
+                self.legacy_sources[path.relative_to(self.code_dir).as_posix()] = path.read_text(encoding="utf-8")
+            targets: dict[str, tuple[str, set[str]]] = {}
+            for task in self.plan.tasks:
+                if task.is_entry:
+                    continue
+                rel = task.legacy_files[0]
+                fns = {f["name"] for f in task.contract.get("functions", [])}
+                targets[str((self.code_dir / rel).resolve())] = (rel, fns)
+                targets[str(self.code_dir / rel)] = (rel, fns)
+            with CallRecorder(targets) as recorder:
+                self.expected_results = legacy.run_batch(self.cases, state)
+            self.probes, self.unprobed = recorder.probes, recorder.unencodable
+        else:
+            self.expected_results = legacy.run_batch(self.cases, state)
+        self.expected_snapshot = self.project.state.snapshot(state)
+        return {
+            "cases": len(self.cases),
+            "probes": sum(len(v) for v in self.probes.values()),
+            "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.probes),
+        }
+
+    # -- bundles -------------------------------------------------------------------------------------
+
+    def _new_dir(self, task: p.Task, attempt: int, label: str) -> Path:
+        path = self.work_root / f"{task.id}_a{attempt}_{label}_{uuid.uuid4().hex[:8]}"
+        path.mkdir(parents=True)
+        return path
+
+    def _write(self, root: Path, rel: str, text: str) -> None:
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def _module_bundle(self, task: p.Task, files: dict[str, str], root: Path, swap_in: bool) -> None:
+        """Legacy package + the worker's module + every other modern module re-exporting its legacy one."""
+        legacy_rel = task.legacy_files[0]
+        for rel, source in self.legacy_sources.items():
+            self._write(root, f"{LEGACY_PKG}/{rel}", source)
+        if not (root / LEGACY_PKG / "__init__.py").exists():
+            self._write(root, f"{LEGACY_PKG}/__init__.py", "")
+        for entry in task.contract.get("module_map", []):
+            if entry["modern"] in task.owned_files or entry["legacy"] == self._entry_legacy():
+                continue
+            self._write(root, entry["modern"], _shim(f"{LEGACY_PKG}.{_dotted(entry['legacy'])}"))
+        for path, code in files.items():
+            self._write(root, path, code)
+        if swap_in and not task.is_entry:
+            self._write(root, f"{LEGACY_PKG}/{legacy_rel}", _shim(module_name(task.owned_files[0])))
+
+    def _entry_legacy(self) -> str | None:
+        return next((t.legacy_files[0] for t in self.plan.tasks if t.is_entry and t.kind == "module"), None)
+
+    # -- checks ------------------------------------------------------------------------------------
+
+    def static_check(self, task: p.Task, files: dict[str, str], attempt: int) -> p.Critique | None:
+        def fail(function: str, legacy: str, observed: str, fix: str, **evidence: Any) -> p.Critique:
+            return p.Critique(task.id, attempt, function, legacy, observed, fix, "static", evidence)
+
+        required_files = task.owned_files if task.kind == "module" else (self.project.candidate.filename,)
+        missing = [f for f in required_files if f not in files]
+        if missing:
+            return fail("<module>", f"The task must deliver {list(required_files)}.", f"Missing: {missing}.",
+                        f"Submit {missing[0]} with write_module(path=..., python_code=...).")
+        allowed = set(task.contract.get("allowed_packages") or [])
+        for path, code in files.items():
+            try:
+                tree = ast.parse(code, filename=path)
+            except SyntaxError as exc:
+                return fail("<module>", "The legacy module is valid Python.",
+                            f"{path} does not parse: line {exc.lineno}: {exc.msg}.", f"Fix the syntax error in {path}.")
+            for node in ast.walk(tree):
+                mods: list[str] = []
+                if isinstance(node, ast.Import):
+                    mods = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    mods = [node.module]
+                for mod in mods:
+                    top = mod.split(".")[0]
+                    if top not in sys.stdlib_module_names and top not in allowed:
+                        return fail(
+                            "<imports>", "The modern system may use the standard library and its own modules only.",
+                            f"{path} imports {mod}.",
+                            f"Remove the import of {mod}; import sibling modules by their modern names "
+                            f"({', '.join(sorted(allowed))}) or reimplement the logic.",
+                        )
+        if task.kind != "module":
+            entry = files[self.project.candidate.filename]
+            names, _ = _defined_names(ast.parse(entry))
+            if self.project.candidate.entrypoint not in names:
+                return fail(self.project.candidate.entrypoint, f"The candidate exposes {task.contract['signature']}.",
+                            "It is not defined in the entry module.", f"Define {task.contract['signature']}.")
+            return None
+        path = task.owned_files[0]
+        names, star = _defined_names(ast.parse(files[path]))
+        if star:
+            return None
+        signatures = {f["name"]: f["signature"] for f in task.contract.get("functions", [])}
+        if task.is_entry:
+            signatures[task.contract["entrypoint"]] = task.contract["signature"]
+        for name in task.contract.get("required_names", []):
+            if name not in names:
+                users = [u for u, used in task.contract.get("imported_by", {}).items() if name in used]
+                return fail(
+                    name,
+                    f"Legacy {task.legacy_files[0]} defines {signatures.get(name, name)}"
+                    + (f", which {', '.join(users)} import(s)." if users else "."),
+                    f"{path} does not define {name}.",
+                    f"Define {signatures.get(name, name)} at module level in {path}, behaving like the legacy one.",
+                )
+        return None
+
+    def probe_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        if task.kind != "module" or task.is_entry:
+            return None, {"probes": 0}
+        rel = task.legacy_files[0]
+        probes = [pr for (r, _), batch in self.probes.items() if r == rel for pr in batch]
+        if not probes:
+            return None, {"probes": 0}
+        modern = module_name(task.owned_files[0])
+        root = self._new_dir(task, attempt, "probe")
+        try:
+            self._module_bundle(task, files, root, swap_in=False)
+            self._write(root, f"{PROBE_MODULE}.py", PROBE_HARNESS)
+            state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
+            cases = [{"module": modern, "function": pr["function"], "args": pr["args"], "kwargs": pr["kwargs"]}
+                     for pr in probes]
+            out = run_candidate_sandbox(cases, state.location, root, "swarm_probe", SANDBOX_TIMEOUT,
+                                        entry_module=PROBE_MODULE)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            (root.parent / f"{root.name}.db").unlink(missing_ok=True)
+        if not out.get("ok"):
+            return self._crash_critique(task, attempt, "probe", str(out.get("error"))), {"probes": len(probes)}
+
+        diverging: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for probe, got in zip(probes, out["results"]):
+            want = probe["legacy"]
+            same = (("raised" in want and got.get("raised") == want["raised"])
+                    or ("result" in want and "result" in got and _canon(got["result"]) == _canon(want["result"])))
+            if not same:
+                diverging.append((probe, got))
+        stats = {"probes": len(probes), "functions": sorted({pr["function"] for pr in probes})}
+        if not diverging:
+            return None, stats
+        probe, got = diverging[0]
+        fn = probe["function"]
+        same_fn = sum(1 for pr, _ in diverging if pr["function"] == fn)
+        total_fn = sum(1 for pr in probes if pr["function"] == fn)
+        call = ", ".join([*(show(a) for a in probe["args"]), *(f"{k}={show(v)}" for k, v in decode_pairs(probe["kwargs"]))])
+        legacy = (f"legacy {fn}({call}) returns {show(probe['legacy']['result'])}" if "result" in probe["legacy"]
+                  else f"legacy {fn}({call}) raises {probe['legacy']['raised']}")
+        if "result" in got:
+            observed = f"{modern}.{fn} returns {show(got['result'])}"
+        elif "raised" in got:
+            observed = f"{modern}.{fn} raises {got['raised']}: {got.get('message', '')}"
+        else:
+            observed = f"{modern}.{fn} could not be called: {got.get('import_error') or got.get('unencodable')}"
+        fix = (f"Change {fn} in {task.owned_files[0]} so it gives exactly the legacy result for these arguments "
+               f"(same type, value and Decimal scale). {same_fn} of {total_fn} recorded calls of {fn} diverge; "
+               f"compare with the legacy implementation in evidence.legacy_source.")
+        critique = p.Critique(task.id, attempt, fn, legacy, observed, fix, "probe", {
+            "calls_checked": len(probes), "diverging_calls": len(diverging), "diverging_calls_of_function": same_fn,
+            "legacy_source": _function_source(self.legacy_sources.get(rel, ""), fn),
+        })
+        return critique, stats
+
+    def replay_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
+        root = self._new_dir(task, attempt, "replay")
+        contract = self.project.candidate
+        try:
+            if task.kind == "module":
+                self._module_bundle(task, files, root, swap_in=True)
+                if task.is_entry:
+                    entry_module, entrypoint = contract.entry_module, contract.entrypoint
+                else:
+                    entry_rel = self._entry_legacy() or ""
+                    legacy = self.project.legacy
+                    assert isinstance(legacy, PythonFunctionSystem)
+                    self._write(root, f"{TRANSPLANT_MODULE}.py", (
+                        f"from {LEGACY_PKG}.{_dotted(entry_rel)} import {legacy.function} as _legacy_entry\n\n"
+                        f"_PARAMS = {dict(legacy.params)!r}\n\n\n"
+                        "def swarm_entry(case, db_path):\n"
+                        "    return _legacy_entry(case, db_path, **_PARAMS)\n"
+                    ))
+                    entry_module, entrypoint = TRANSPLANT_MODULE, "swarm_entry"
+            else:
+                for path, code in files.items():
+                    self._write(root, path, code)
+                entry_module, entrypoint = contract.entry_module, contract.entrypoint
+            state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
+            try:
+                actual = SandboxedPythonSystem(root, entrypoint, SANDBOX_TIMEOUT, entry_module).run_batch(self.cases, state)
+            except SystemRunError as exc:
+                return self._crash_critique(task, attempt, "replay", str(exc)), {"cases": len(self.cases)}
+            snapshot = self.project.state.snapshot(state)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            (root.parent / f"{root.name}.db").unlink(missing_ok=True)
+
+        report = classify(
+            cases=self.cases, id_field=self.project.case_id_field, spec=self.project.comparison,
+            tables=self.project.state.tables, rules={}, approved=set(),
+            legacy_results=self.expected_results, expected_results=self.expected_results, actual_results=actual,
+            expected_snapshot=self.expected_snapshot, actual_snapshot=snapshot,
+        )
+        stats = {"cases": report["total"], "matched": report["matched"], "db_row_diffs": report["db_row_mismatch_count"]}
+        bugs, rows = report["migration_bugs"], report["db_row_diffs"]
+        if not bugs and not rows:
+            return None, stats
+        function = self._suspects(task)
+        id_field = self.project.case_id_field
+        if bugs:
+            bug = bugs[0]
+            fields = bug.get("fields") or sorted(self.project.comparison.output_fields)
+            exp = {f: (bug.get("expected") or {}).get(f) for f in fields}
+            act = {f: (bug.get("actual") or {}).get(f) for f in fields}
+            legacy_text = f"For {id_field}={bug['case_id']} the legacy system returns {exp}."
+            observed = f"With {task.owned_files[0]} swapped in it returns {act}."
+        else:
+            row = rows[0]
+            legacy_text = f"The legacy system leaves {row['table']} row {row['primary_key']} as {row['expected']}."
+            observed = f"With {task.owned_files[0]} swapped in the row is {row['actual']}."
+        fix = (f"Make {function} reproduce the legacy behaviour for this input: {len(bugs)} of {report['total']} "
+               f"training cases give different outputs and {len(rows)} state rows differ. The failing input is "
+               f"in evidence.case.")
+        case = next((c for c in self.cases if str(c.get(id_field)) == str(bugs[0]["case_id"])), None) if bugs else None
+        critique = p.Critique(task.id, attempt, function, legacy_text, observed, fix, "replay", {
+            "case": case, "output_diffs": bugs[:5], "row_diffs": rows[:5],
+            "matched": report["matched"], "total": report["total"],
+        })
+        return critique, stats
+
+    def _suspects(self, task: p.Task) -> str:
+        """Which functions a whole-system divergence points at, given that the probes passed."""
+        if task.is_entry or task.kind != "module":
+            return str(task.contract.get("entrypoint") or self.project.candidate.entrypoint)
+        rel = task.legacy_files[0]
+        names = [f["name"] for f in task.contract.get("functions", [])]
+        unprobed = [n for n in names if (rel, n) not in self.probes]
+        return ", ".join(unprobed or names) or task.owned_files[0]
+
+    def _crash_critique(self, task: p.Task, attempt: int, check: str, error: str) -> p.Critique:
+        frames = re.findall(r'File "([^"]+)", line (\d+), in (\S+)', error)
+        owned = [f for f in frames if any(f[0].endswith(o) for o in task.owned_files)]
+        where = owned[-1] if owned else (frames[-1] if frames else None)
+        function = where[2] if where else "<module>"
+        location = f" ({PurePosixPath(where[0]).name}:{where[1]})" if where else ""
+        return p.Critique(
+            task.id, attempt, function,
+            f"The legacy system runs all {len(self.cases)} training cases without an error.",
+            f"Running the submission failed{location}: {error.strip().splitlines()[-1] if error.strip() else error}",
+            f"Fix the error in {function}{location}; the traceback is in evidence.error.",
+            check, {"error": error[-1500:]},
+        )
+
+    def verify(self, task: p.Task, files: dict[str, str], attempt: int) -> Verdict:
+        critique = self.static_check(task, files, attempt)
+        if critique:
+            return Verdict(False, critique, {"failed": "static"})
+        critique, probe_stats = self.probe_check(task, files, attempt)
+        if critique:
+            return Verdict(False, critique, {"failed": "probe", "probe": probe_stats})
+        critique, replay_stats = self.replay_check(task, files, attempt)
+        if critique:
+            return Verdict(False, critique, {"failed": "replay", "probe": probe_stats, "replay": replay_stats})
+        return Verdict(True, None, {"probe": probe_stats, "replay": replay_stats})
+
+
+def decode_pairs(encoded_kwargs: Any) -> list[tuple[str, Any]]:
+    return [(k, v) for k, v in (encoded_kwargs or {}).get("__dict__", [])]

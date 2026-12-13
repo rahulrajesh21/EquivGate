@@ -13,11 +13,11 @@ GRANT SELECT, INSERT, UPDATE ON runs, jobs, ledger_head TO equivgate_app;
 -- Evidence: insert and read only.
 GRANT SELECT, INSERT ON
     ledger_entries, certificates, release_approvals, replay_runs, compliance_rulings,
-    virtual_write_ledger, run_transitions, candidates, schema_meta
+    virtual_write_ledger, run_transitions, candidates, swarm_messages, schema_meta
 TO equivgate_app;
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO equivgate_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON
     ledger_entries, certificates, release_approvals, replay_runs, compliance_rulings,
-    virtual_write_ledger, run_transitions, candidates
+    virtual_write_ledger, run_transitions, candidates, swarm_messages
 FROM equivgate_app;

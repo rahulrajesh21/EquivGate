@@ -168,6 +168,24 @@ systems:
 - **Evidence.** The certificate (version 5) lists `modern_artifact.files` (path, sha256, lines). Release re-reads the manifest and every module, and refuses if any was altered or the module list differs from the certificate. `/api/workspace/modern-code` returns every module, and the Generated Code tab has a module picker.
 - Database schema v6 adds `candidates.file_count` (dev databases are rebuilt automatically).
 
+## Migration swarm
+
+Instead of one modernizer agent, Loop 1 can run a swarm: a **Coordinator**, parallel **Workers** and deterministic **Verifiers** that talk only by `@mention` on a shared board. In the UI, pick **Swarm** (and a worker cap) next to the runtime mode. Over the API, send `POST /api/runs/start {"generator": "swarm", "max_workers": 4}`.
+
+- **Board and router (`swarm/board.py`, `swarm/router.py`).** Every post is stored in `swarm_messages` (append-only) so humans can follow the run at `GET /api/swarm/{run_id}/board?after=<id>`. Agents cannot read the board. Each has write access and its own inbox. The router delivers a post, with its payload, only to the agents the post tags, so each agent's context is just its own history.
+- **Coordinator (`swarm/planner.py`, `swarm/agents.py`).** It splits the migration into one task per legacy module. Each task owns one modern file, and no two tasks share a file (checked twice). The worker count is `min(cap, tasks)`, balanced by legacy lines, with one Verifier per two Workers (`Worker-k → Verifier-⌈k/2⌉`). Each assignment tags the worker and its Verifier, and carries the task contract (names, signatures, imports) and only that task's legacy sources. A Java legacy system becomes one whole-candidate task.
+- **Workers (`swarm/brains.py`).** Each worker is its own Agno agent with its own session. Its `write_module` tool can write only the files the worker owns. A worker posts its diff and task ID and tags its Verifier.
+- **Verifiers (`swarm/verifier.py`).** No LLM; a verifier compares a module only against legacy behaviour, on training cases (the holdout stays hidden):
+  1. Static: the module parses, and the contract names and signatures are present.
+  2. Probe: the legacy run is traced once, recording real calls and results of every legacy function. The same calls are replayed against the worker's functions in the sandbox, and results are compared strictly, including `Decimal` scale and types.
+  3. Swap-in replay: the worker's module replaces its legacy module inside a copy of the legacy system. Outputs and state rows are compared for every training case.
+  
+  When the module is equivalent, the Verifier posts **DONE** and tags `@Coordinator`. When it diverges, the Verifier tags the worker with a critique: `function`, `legacy_behavior`, `observed_divergence`, `required_fix`, plus the check and its evidence.
+- **Safeguards.** The board refuses moves outside the protocol: a wrong role, an overlapping assignment, a file the worker does not own, a critique missing a field, or a fourth attempt. A task gets at most 3 reviews. The third failure is **ESCALATED** to `@Coordinator` for human review. The run then fails with the escalated tasks named, and nothing is submitted.
+- **Integration.** When every task is DONE, the task branches are merged (disjointness is asserted again) into one multi-module candidate (`source: swarm`). That candidate goes through the usual training replay, hidden holdout, rule approval and certificate gates; Loop 2 is unchanged.
+- **Settings.** `EQUIVGATE_SWARM_MAX_WORKERS` (default 4, at most 8). `EQUIVGATE_SWARM_BRAIN=llm` (default) or `reference`: a deterministic port, for demos without a model.
+- Database schema v7 adds `swarm_messages` (dev databases are rebuilt automatically).
+
 ## Connecting `os.agno.com`
 1. Ensure the backend is running on `http://localhost:7777` (`GET /health` and `GET /config` return `200 OK`).
 2. Open `https://os.agno.com/?endpoint=http%3A%2F%2Flocalhost%3A7777` (or click the `os.agno.com (localhost:7777)` badge in the dashboard top bar) to inspect live AgentOS traces, agents, and workflow runs. Inspection is read-only: running agents or workflows from there is blocked unless `EQUIVGATE_EXPOSE_AGENTOS_RUNS=1` in dev.

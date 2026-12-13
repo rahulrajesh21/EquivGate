@@ -3,8 +3,10 @@ import type {
   DemoTokensResponse,
   ModernCodeResponse,
   ProjectInfo,
+  RunGenerator,
   RunStatusResponse,
   RuntimeMode,
+  SwarmBoardResponse,
 } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:7777";
@@ -46,12 +48,26 @@ export async function fetchDemoTokens(): Promise<DemoTokensResponse> {
 export async function startRun(
   token: string,
   mode: RuntimeMode,
-  runId?: string
-): Promise<{ ok: boolean; run_id: string; status: string; mode: string }> {
+  options: { runId?: string; generator?: RunGenerator; maxWorkers?: number } = {}
+): Promise<{ ok: boolean; run_id: string; status: string; mode: string; generator: RunGenerator }> {
+  const { runId, generator = "agent", maxWorkers } = options;
   return requestJson("/api/runs/start", token, {
     method: "POST",
-    body: JSON.stringify({ mode, ...(runId ? { run_id: runId } : {}) }),
+    body: JSON.stringify({
+      mode,
+      generator,
+      ...(runId ? { run_id: runId } : {}),
+      ...(generator === "swarm" && maxWorkers ? { max_workers: maxWorkers } : {}),
+    }),
   });
+}
+
+/** The swarm's activity board, for humans: posts after `after` plus the current task cards. */
+export async function fetchSwarmBoard(runId: string, token: string, after = 0): Promise<SwarmBoardResponse> {
+  return requestJson<SwarmBoardResponse>(
+    `/api/swarm/${encodeURIComponent(runId)}/board?after=${after}`,
+    token
+  );
 }
 
 export async function fetchProject(token: string): Promise<ProjectInfo> {

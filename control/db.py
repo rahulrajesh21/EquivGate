@@ -209,6 +209,22 @@ release_approvals = Table(
     Column("ts", String(40), nullable=False),
 )
 
+# Migration swarm activity board: every agent post and handoff, for human observability (swarm/board.py).
+swarm_messages = Table(
+    "swarm_messages",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("run_id", String(64), nullable=False, index=True),
+    Column("ts", String(40), nullable=False),
+    Column("author", String(64), nullable=False),
+    Column("mentions_json", Text, nullable=False, default="[]"),
+    Column("kind", String(32), nullable=False),
+    Column("task_id", String(32), nullable=True),
+    Column("status", String(32), nullable=True),
+    Column("text", Text, nullable=False),
+    Column("payload_json", Text, nullable=False, default="{}"),
+)
+
 schema_meta = Table(
     "schema_meta",
     metadata,
@@ -216,19 +232,19 @@ schema_meta = Table(
     Column("version", Integer, nullable=False),
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 GENESIS_HASH = "0" * 64
 
 ALL_TABLES = [
     runs, run_transitions, jobs, candidates, replay_runs, virtual_write_ledger, compliance_rulings,
-    ledger_entries, ledger_head, certificates, release_approvals, schema_meta,
+    ledger_entries, ledger_head, certificates, release_approvals, swarm_messages, schema_meta,
 ]
 
 # Evidence never changes once written: UPDATE and DELETE are rejected by the database itself.
 # (Deployed Postgres also gives the app role INSERT/SELECT only on these: deploy/postgres_roles.sql.)
 APPEND_ONLY_TABLES = [
     ledger_entries, certificates, release_approvals, replay_runs, compliance_rulings,
-    virtual_write_ledger, run_transitions, candidates,
+    virtual_write_ledger, run_transitions, candidates, swarm_messages,
 ]
 
 event.listen(

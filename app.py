@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 
@@ -16,7 +16,7 @@ from agno.run import RunContext
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from agno_core.agents import build_agents, get_runtime_db
 from agno_core.hooks import write_interception_hook
@@ -42,6 +42,8 @@ from engine import ledger, signing
 from engine.project import load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
+from swarm.board import read_board, summarize_tasks
+from swarm.protocol import HARD_MAX_WORKERS, MAX_ATTEMPTS
 
 # Fail at startup (not on first request) when the JWT secret or the signing key is missing or too weak.
 get_jwt_verification_key()
@@ -53,6 +55,8 @@ class StartRunRequest(BaseModel):
 
     mode: str = "SHADOW"
     run_id: str | None = None
+    generator: Literal["agent", "swarm"] = "agent"  # swarm: Coordinator + parallel Workers + Verifiers
+    max_workers: int | None = Field(default=None, ge=1, le=HARD_MAX_WORKERS)
 
 
 class ComplianceRulingRequest(BaseModel):
@@ -162,8 +166,12 @@ def start_run(
         )
         if not created:
             raise HTTPException(status_code=409, detail=f"Run '{run_id}' already exists; start a new run.")
-        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, {**_job_payload(claims), "mode": mode}, conn=conn)
-    return {"ok": True, "run_id": run_id, "status": "RUNNING", "state": rs.CREATED, "mode": mode, "job_id": job_id}
+        job_payload = {**_job_payload(claims), "mode": mode, "generator": payload.generator}
+        if payload.max_workers:
+            job_payload["max_workers"] = payload.max_workers
+        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn)
+    return {"ok": True, "run_id": run_id, "status": "RUNNING", "state": rs.CREATED, "mode": mode, "job_id": job_id,
+            "generator": payload.generator}
 
 
 @custom_api.post("/api/runs/{run_id}/cancel")
@@ -239,6 +247,30 @@ def submit_compliance_ruling(
         "run_id": payload.run_id,
         "rule_id": payload.rule_id,
         "officer_sub": officer_sub,
+    }
+
+
+@custom_api.get("/api/swarm/{run_id}/board")
+def get_swarm_board(
+    run_id: str,
+    after: int = 0,
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    """The migration swarm's activity board for humans: every post and handoff, oldest first, after `after`.
+    Agents never read this; each gets only the messages that tag it."""
+    if rs.RunStore().get(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown run '{run_id}'")
+    messages = read_board(run_id, after_id=max(0, after))
+    everything = messages if after <= 0 else read_board(run_id, after_id=0, limit=100_000)
+    plan = next((m["payload"] for m in reversed(everything) if m["kind"] == "plan"), None)
+    max_attempts = int((plan or {}).get("max_attempts") or MAX_ATTEMPTS)
+    return {
+        "run_id": run_id,
+        "messages": messages,
+        "plan": (plan or {}).get("plan"),
+        "max_attempts": max_attempts,
+        "tasks": summarize_tasks(everything, max_attempts),
+        "last_id": messages[-1]["id"] if messages else max(0, after),
     }
 
 

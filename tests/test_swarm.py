@@ -1,0 +1,344 @@
+"""Migration swarm: Coordinator, parallel Workers and Verifiers that talk only by @mention on a shared board.
+
+Done when:
+  * the board logs every post for humans, and the router delivers a tagged message (and its payload)
+    to the tagged agents only; no agent can read the board;
+  * the Coordinator splits the migration into non-overlapping tasks, caps the workers and pairs one
+    Verifier per two Workers;
+  * Verifiers compare each module with the legacy behaviour and answer DONE or a structured critique
+    (function, legacy behaviour, observed divergence, required fix);
+  * a task gets at most 3 reviews; the third failure is ESCALATED to the Coordinator for human review
+    and nothing is submitted;
+  * a swarm candidate goes through the normal replay, holdout, approval and certificate gates.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import app
+from auth.jwt_tokens import mint_persona_token
+from control import queue as q
+from control import runs as rs
+from control.candidates import CandidateRegistry
+from control.runs import RunStore
+from control.worker import JobContext, Worker
+from engine.project import load_project
+from scripts.reset_demo import reset_demo_state
+from swarm import protocol as p
+from swarm.board import Board, BoardRefused, read_board
+from swarm.brains import BuggyBrain, ReferencePortBrain, WorkOrder
+from swarm.planner import PlanError, assert_disjoint, plan_migration
+from swarm.router import MentionRouter
+from swarm.runner import MergeConflict, merge_branches, run_swarm
+from tests.fakes import RULE_ID, generator
+
+ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
+OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
+
+MONEY = "modern_claims/money.py"
+STORE = "modern_claims/store.py"
+# Semantic bugs (the code still runs): rounding half up instead of down, and one claim counted twice.
+ROUNDING_BUG = {MONEY: ("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")')}
+COUNT_BUG = {STORE: ("            claims_count,\n", "            claims_count + 1,\n")}
+
+
+@pytest.fixture()
+def client() -> TestClient:
+    reset_demo_state()
+    return TestClient(app)
+
+
+def start(client: TestClient, **body: Any) -> str:
+    res = client.post("/api/runs/start", json={"mode": "SHADOW", "generator": "swarm", **body}, headers=ENGINEER)
+    assert res.status_code == 200, res.text
+    return res.json()["run_id"]
+
+
+def reference(worker: str, run_id: str) -> ReferencePortBrain:
+    return ReferencePortBrain()
+
+
+def buggy(bugs: dict[str, tuple[str, str]], bad_attempts: int):
+    return lambda worker, run_id: BuggyBrain(ReferencePortBrain(), bugs, bad_attempts)
+
+
+def swarm_handlers(brain_factory, max_workers: int | None = None) -> dict[str, Any]:
+    """Loop 1 by the swarm (as agno_core.jobs.swarm_job does), Loop 2 by the fake patcher."""
+    from control.worker import GeneratorStopped
+
+    def loop1(ctx: JobContext) -> None:
+        outcome = run_swarm(ctx.run_id, brain_factory=brain_factory, max_workers=max_workers,
+                            check=ctx.check, progress=ctx.progress)
+        if outcome.escalated:
+            raise GeneratorStopped(f"Swarm escalated {len(outcome.escalated)} task(s) for human review: "
+                                   + ", ".join(sorted(outcome.escalated)))
+
+    return {q.LOOP1: loop1, q.LOOP2: generator()[q.LOOP2]}
+
+
+# --- board and router ------------------------------------------------------------------------------
+
+
+def test_router_delivers_a_tagged_message_and_its_payload_to_the_tagged_agents_only(client: TestClient) -> None:
+    board, router = Board("run-router"), MentionRouter()
+    board.subscribe(router.deliver)
+    inboxes = {}
+    for name in (p.COORDINATOR, "Worker-1", "Worker-2", "Verifier-1"):
+        board.register(name)
+        inboxes[name] = router.register(name)
+
+    post = board.poster(p.COORDINATOR)
+    assert not hasattr(post, "read") and not any(hasattr(post, a) for a in ("messages", "board"))
+    post("@Worker-1 and @Verifier-1: here is T1", payload={"task": "T1 details"})
+    post("Plan for everyone (nobody tagged)")
+    post("@Worker-2 here is T2 @Nobody-9", payload={"task": "T2 details"})
+
+    w1 = inboxes["Worker-1"].get_nowait()
+    assert (w1.sender, w1.payload) == (p.COORDINATOR, {"task": "T1 details"})
+    assert inboxes["Worker-1"].empty() and inboxes["Verifier-1"].qsize() == 1
+    assert inboxes["Worker-2"].get_nowait().payload == {"task": "T2 details"}
+    assert inboxes[p.COORDINATOR].empty()  # the author is never sent its own post
+    assert [r for _, r in router.deliveries] == ["Worker-1", "Verifier-1", "Worker-2"]
+    # The board itself keeps everything, for humans.
+    logged = read_board("run-router")
+    assert [m["mentions"] for m in logged] == [["Worker-1", "Verifier-1"], [], ["Worker-2"]]
+
+
+def _task(tid: str, worker: str, verifier: str, files: list[str]) -> dict[str, Any]:
+    return {"task": {"id": tid, "title": tid, "owned_files": files, "worker": worker, "verifier": verifier}}
+
+
+def test_board_enforces_roles_ownership_and_the_three_attempt_cap(client: TestClient) -> None:
+    board = Board("run-guard", max_attempts=3)
+    for name in (p.COORDINATOR, "Worker-1", "Worker-2", "Verifier-1"):
+        board.register(name)
+    coord, w1, w2, v1 = (board.poster(n) for n in (p.COORDINATOR, "Worker-1", "Worker-2", "Verifier-1"))
+    critique = {"function": "f", "legacy_behavior": "a", "observed_divergence": "b", "required_fix": "c"}
+
+    coord("@Worker-1 T1", task_id="T1", status=p.ASSIGNED, payload=_task("T1", "Worker-1", "Verifier-1", ["m/a.py"]))
+    with pytest.raises(BoardRefused, match="overlaps T1"):
+        coord("@Worker-2 T2", task_id="T2", status=p.ASSIGNED, payload=_task("T2", "Worker-2", "Verifier-1", ["m/a.py"]))
+    with pytest.raises(BoardRefused, match="Only Worker-1"):
+        w2("@Verifier-1 T1", task_id="T1", status=p.IN_REVIEW, payload={"attempt": 1, "files": {"m/a.py": ""}})
+    with pytest.raises(BoardRefused, match="may not write"):
+        w1("@Verifier-1 T1", task_id="T1", status=p.IN_REVIEW, payload={"attempt": 1, "files": {"m/b.py": ""}})
+    with pytest.raises(BoardRefused, match="Only Verifier-1"):
+        w1("T1 DONE @Coordinator", task_id="T1", status=p.DONE)
+
+    for attempt in (1, 2, 3):
+        w1("@Verifier-1 T1", task_id="T1", status=p.IN_REVIEW, payload={"attempt": attempt, "files": {"m/a.py": ""}})
+        if attempt < 3:
+            with pytest.raises(BoardRefused, match="must give"):
+                v1("@Worker-1 bad", task_id="T1", status=p.REVISION_REQUESTED, payload={"critique": {"function": "f"}})
+            with pytest.raises(BoardRefused, match="attempts left"):
+                v1("@Coordinator T1 escalated", task_id="T1", status=p.ESCALATED)
+            v1("@Worker-1 bad", task_id="T1", status=p.REVISION_REQUESTED, payload={"critique": critique})
+    with pytest.raises(BoardRefused, match="escalate it"):
+        v1("@Worker-1 bad", task_id="T1", status=p.REVISION_REQUESTED, payload={"critique": critique})
+    with pytest.raises(BoardRefused, match="must tag @Coordinator"):
+        v1("T1 escalated", task_id="T1", status=p.ESCALATED)
+    v1("@Coordinator T1 escalated", task_id="T1", status=p.ESCALATED)
+    with pytest.raises(BoardRefused, match="already ESCALATED"):
+        w1("@Verifier-1 T1", task_id="T1", status=p.IN_REVIEW, payload={"attempt": 4, "files": {"m/a.py": ""}})
+
+    assert board.tracker.tasks["T1"]["attempts"] == 3
+    refusals = [m for m in read_board("run-guard") if m["kind"] == "refused"]
+    assert refusals and all(m["author"] == p.BOARD for m in refusals)
+    assert refusals[0]["mentions"] == [p.COORDINATOR]  # the refusal goes back to whoever posted
+
+
+# --- the coordinator's plan ---------------------------------------------------------------------------
+
+
+def test_plan_splits_into_non_overlapping_module_tasks_with_capped_workers() -> None:
+    project = load_project()
+    plan = plan_migration(project, max_workers=4)
+    assert plan.mode == "module" and len(plan.tasks) == 7
+    assert_disjoint(plan.tasks)
+    assert sorted(f for t in plan.tasks for f in t.owned_files) == sorted(
+        [project.candidate.filename] + [e["modern"] for e in project.candidate.layout if e["modern"] != project.candidate.filename])
+    assert plan.workers == ["Worker-1", "Worker-2", "Worker-3", "Worker-4"]
+    assert plan.verifiers == ["Verifier-1", "Verifier-2"]
+    for task in plan.tasks:
+        n = int(task.worker.split("-")[1])
+        assert task.verifier == f"Verifier-{(n + 1) // 2}"
+    entry = [t for t in plan.tasks if t.is_entry]
+    assert len(entry) == 1 and entry[0].owned_files == (project.candidate.filename,)
+    money = next(t for t in plan.tasks if t.owned_files == (MONEY,))
+    assert {"round_down_cents", "to_decimal", "CENT", "ZERO"} <= set(money.contract["required_names"])
+
+    assert len(plan_migration(project, max_workers=2).workers) == 2
+    assert len(plan_migration(project, max_workers=2).verifiers) == 1
+    wide = plan_migration(project, max_workers=8)
+    assert len(wide.workers) == 7 and len(wide.verifiers) == 4  # never more workers than tasks
+
+    with pytest.raises(PlanError, match="owned by both"):
+        assert_disjoint([plan.tasks[0], plan.tasks[0]])
+
+
+def test_java_legacy_is_one_whole_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/loan_origination/project.yaml")
+    plan = plan_migration(load_project(), max_workers=4)
+    assert plan.mode == "whole" and len(plan.tasks) == 1 and plan.workers == ["Worker-1"]
+    assert plan.tasks[0].owned_files[0] == "modern_loan_engine.py"
+    assert len(plan.tasks[0].legacy_files) == 7
+
+
+def test_merge_refuses_files_from_two_branches() -> None:
+    plan = plan_migration(load_project(), max_workers=4)
+    first, second = plan.tasks[0], plan.tasks[1]
+    with pytest.raises(MergeConflict, match="does not own"):
+        merge_branches(plan, {first.id: {second.owned_files[0]: "x = 1\n"}})
+
+
+# --- the swarm, end to end ------------------------------------------------------------------------------
+
+
+def test_swarm_candidate_is_certified_through_the_normal_gates(client: TestClient) -> None:
+    run_id = start(client)
+    worker = Worker(swarm_handlers(reference))
+    assert worker.run_once()
+    assert RunStore().get(run_id)["state"] == rs.AWAITING_APPROVAL, RunStore().get(run_id)["error"]
+
+    latest = CandidateRegistry().latest(run_id)
+    assert latest["source"] == "swarm" and latest["file_count"] == 7
+    board = client.get(f"/api/swarm/{run_id}/board", headers=ENGINEER).json()
+    assert [t["status"] for t in board["tasks"]] == [p.DONE] * 7
+    assert all(t["attempts"] == 1 for t in board["tasks"])
+    assert board["plan"]["workers"] == ["Worker-1", "Worker-2", "Worker-3", "Worker-4"]
+    kinds = [m["kind"] for m in board["messages"]]
+    assert kinds[0] == "plan" and kinds.count("assignment") == 7 and kinds.count("verdict") == 7
+    assert "3 case(s) awaiting rule approval" in board["messages"][-1]["text"]
+    later = client.get(f"/api/swarm/{run_id}/board?after={board['messages'][-2]['id']}", headers=ENGINEER).json()
+    assert len(later["messages"]) == 1 and len(later["tasks"]) == 7
+
+    res = client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": RULE_ID, "rationale": "x"},
+                      headers=OFFICER)
+    assert res.status_code == 200, res.text
+    assert worker.run_once()
+    assert RunStore().get(run_id)["state"] == rs.CERTIFIED, RunStore().get(run_id)["error"]
+
+
+def test_a_divergent_module_gets_a_structured_critique_and_is_fixed(client: TestClient) -> None:
+    run_id = start(client)
+    outcome = run_swarm(run_id, brain_factory=buggy(ROUNDING_BUG, bad_attempts=1))
+    assert outcome.ok and not outcome.escalated and outcome.replay["migration_bug_count"] == 0
+
+    messages = read_board(run_id)
+    critiques = [m for m in messages if m["status"] == p.REVISION_REQUESTED]
+    assert len(critiques) == 1
+    c = critiques[0]["payload"]["critique"]
+    task = next(t for t in outcome.plan.tasks if t.owned_files == (MONEY,))
+    assert critiques[0]["mentions"] == [task.worker] and critiques[0]["author"] == task.verifier
+    assert c["function"] == "round_down_cents" and c["check"] == "probe"
+    assert "legacy round_down_cents(Decimal(" in c["legacy_behavior"] and "returns Decimal(" in c["legacy_behavior"]
+    assert "returns Decimal(" in c["observed_divergence"] and c["required_fix"]
+    assert "ROUND_DOWN" in c["evidence"]["legacy_source"]
+    done = [m for m in messages if m["task_id"] == task.id and m["status"] == p.DONE]
+    assert len(done) == 1 and done[0]["payload"]["attempt"] == 2 and done[0]["mentions"] == [p.COORDINATOR]
+    resubmission = [m for m in messages if m["task_id"] == task.id and m["status"] == p.IN_REVIEW][1]
+    assert "-    return val.quantize(CENT, rounding=\"ROUND_HALF_UP\")" in resubmission["payload"]["diff"]
+
+    # The worker's own history holds its assignment and the critique, never other workers' traffic.
+    history = outcome.histories[task.worker]
+    assert any(e.status == p.REVISION_REQUESTED and e.payload["critique"]["function"] == "round_down_cents" for e in history)
+    mine = {t.id for t in outcome.plan.tasks if t.worker == task.worker}
+    assert {e.task_id for e in history} <= mine
+
+
+def test_divergence_in_functions_that_cannot_be_probed_is_found_by_the_swap_in_replay(client: TestClient) -> None:
+    run_id = start(client)
+    outcome = run_swarm(run_id, brain_factory=buggy(COUNT_BUG, bad_attempts=1))
+    assert outcome.ok
+    c = next(m for m in read_board(run_id) if m["status"] == p.REVISION_REQUESTED)["payload"]["critique"]
+    assert c["check"] == "replay" and "update_accumulators" in c["function"]
+    assert "policy_accumulators" in c["legacy_behavior"] and c["evidence"]["row_diffs"]
+
+
+def test_third_failure_escalates_to_the_coordinator_and_fails_the_run(client: TestClient) -> None:
+    run_id = start(client)
+    worker = Worker(swarm_handlers(buggy(ROUNDING_BUG, bad_attempts=3)))
+    assert worker.run_once()
+    run = RunStore().get(run_id)
+    assert run["state"] == rs.FAILED and "escalated 1 task(s) for human review" in run["error"]
+    assert CandidateRegistry().latest(run_id) is None  # nothing is submitted with an escalated task
+    assert q.JobQueue().for_run(run_id)[0]["attempts"] == 1  # not retried
+
+    messages = read_board(run_id)
+    money = [m for m in messages if m["task_id"] and MONEY in str(m["payload"].get("task", {}).get("owned_files", ""))]
+    tid = money[0]["task_id"]
+    statuses = [m["status"] for m in messages if m["task_id"] == tid and m["status"]]
+    assert statuses == [p.ASSIGNED, p.IN_REVIEW, p.REVISION_REQUESTED, p.IN_REVIEW, p.REVISION_REQUESTED,
+                        p.IN_REVIEW, p.ESCALATED]
+    escalation = next(m for m in messages if m["status"] == p.ESCALATED)
+    assert escalation["mentions"] == [p.COORDINATOR] and "human review" in escalation["text"]
+    assert escalation["payload"]["critique"]["function"] == "round_down_cents"
+    assert messages[-1]["kind"] == "summary" and "nothing was submitted" in messages[-1]["text"]
+
+
+def test_agents_only_ever_receive_messages_that_tag_them(client: TestClient) -> None:
+    run_id = start(client)
+    outcome = run_swarm(run_id, brain_factory=buggy(ROUNDING_BUG, bad_attempts=1))
+    by_id = {m["id"]: m for m in read_board(run_id)}
+    total = 0
+    for agent, history in outcome.histories.items():
+        for envelope in history:
+            total += 1
+            assert agent in by_id[envelope.message_id]["mentions"]
+            assert envelope.payload == by_id[envelope.message_id]["payload"]
+    tagged = sum(len(m["mentions"]) for m in by_id.values())
+    assert total == tagged == len(outcome.deliveries)
+    # Workers never see each other's submissions or critiques.
+    for agent, history in outcome.histories.items():
+        if agent.startswith(p.WORKER_PREFIX):
+            assert {e.sender for e in history} <= {p.COORDINATOR, *outcome.plan.verifiers}
+
+
+def test_workers_run_in_parallel_on_disjoint_files(client: TestClient) -> None:
+    run_id = start(client)
+    active, peak, lock = [0], [0], threading.Lock()
+
+    class SlowBrain(ReferencePortBrain):
+        def implement(self, order: WorkOrder) -> dict[str, str]:
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.2)
+            with lock:
+                active[0] -= 1
+            return super().implement(order)
+
+    outcome = run_swarm(run_id, brain_factory=lambda w, r: SlowBrain(), max_workers=4)
+    assert outcome.ok and peak[0] > 1
+    owned = [f for files in outcome.done.values() for f in files]
+    assert len(owned) == len(set(owned)) == 7
+
+
+def test_payroll_swarm_runs_on_the_same_core(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/payroll_tax/project.yaml")
+    reset_demo_state()
+    client = TestClient(app)
+    run_id = start(client, max_workers=3)
+    outcome = run_swarm(run_id, brain_factory=reference, max_workers=3)
+    assert outcome.ok and len(outcome.plan.workers) == 3 and len(outcome.plan.verifiers) == 2
+    assert outcome.replay["migration_bug_count"] == 0 and outcome.replay["db_row_mismatch_count"] == 0
+
+
+def test_start_run_validates_swarm_options(client: TestClient) -> None:
+    bad = client.post("/api/runs/start", json={"generator": "crowd"}, headers=ENGINEER)
+    assert bad.status_code == 422
+    too_many = client.post("/api/runs/start", json={"generator": "swarm", "max_workers": 99}, headers=ENGINEER)
+    assert too_many.status_code == 422
+    run_id = start(client, max_workers=2)
+    job = q.JobQueue().for_run(run_id)[0]
+    payload = json.loads(job["payload_json"])
+    assert (payload["generator"], payload["max_workers"]) == ("swarm", 2)
+    assert client.get(f"/api/swarm/{run_id}/board").status_code == 401
+    assert client.get("/api/swarm/run-missing/board", headers=ENGINEER).status_code == 404

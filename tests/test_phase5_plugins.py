@@ -32,7 +32,7 @@ ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
 
 CORE = [
-    *(ROOT_DIR / d for d in ("control", "engine", "auth", "agno_core", "scripts")),
+    *(ROOT_DIR / d for d in ("control", "engine", "auth", "agno_core", "scripts", "swarm")),
     ROOT_DIR / "app.py",
     *(ROOT_DIR / "frontend" / d for d in ("app", "components", "lib")),
 ]
