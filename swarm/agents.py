@@ -8,7 +8,10 @@ board through its write-only ``post`` handle, tagging whoever must act next.
                 Verifier), collects DONE / ESCALATED results, and escalates tasks it cannot finish.
   Worker-N      implements each assigned task with its brain and tags its Verifier with the diff.
   Verifier-M    checks submissions against the legacy behaviour; DONE (tags the Coordinator), a
-                structured critique (tags the Worker), or, after the last attempt, ESCALATED.
+                structured critique (tags the Worker), or, after the last attempt, ESCALATED. Once the
+                deterministic checks pass, its reviewer (a model, swarm/reviewer.py) proposes calls it
+                suspects behave differently; the Verifier makes each call on both versions, and only a
+                confirmed difference becomes a critique. Everything else is a note for humans.
 """
 
 from __future__ import annotations
@@ -24,7 +27,8 @@ from swarm.board import Board, BoardRefused
 from swarm.brains import WorkerBrain, WorkOrder
 from swarm.planner import Plan
 from swarm.router import MentionRouter
-from swarm.verifier import ModuleVerifier
+from swarm.reviewer import ReviewerBrain
+from swarm.verifier import ModuleVerifier, Verdict
 
 
 log = logging.getLogger("equivgate.swarm")
@@ -198,10 +202,13 @@ class Worker(AgentRuntime):
 
 class Verifier(AgentRuntime):
     def __init__(self, name: str, board: Board, router: MentionRouter, stop: threading.Event,
-                 checker: ModuleVerifier, max_attempts: int) -> None:
+                 checker: ModuleVerifier, max_attempts: int, reviewer: ReviewerBrain | None = None,
+                 review_mode: str = "off") -> None:
         super().__init__(name, board, router, stop)
         self.checker = checker
         self.max_attempts = max_attempts
+        self.reviewer = reviewer
+        self.review_mode = review_mode if reviewer is not None else "off"
         self.tasks: dict[str, p.Task] = {}
 
     def handle(self, envelope: p.Envelope) -> None:
@@ -215,13 +222,18 @@ class Verifier(AgentRuntime):
         attempt = int(envelope.payload.get("attempt") or 0)
         files = dict(envelope.payload.get("files") or {})
         verdict = self.checker.verify(task, files, attempt)
+        if verdict.ok and self.review_mode != "off":
+            verdict = self._review(task, files, attempt, verdict)
         if verdict.ok:
             probe, replay = verdict.summary.get("probe", {}), verdict.summary.get("replay", {})
+            review = verdict.summary.get("review") or {}
+            reviewed = (f" Reviewer: {review['calls']} proposed call(s) behave identically."
+                        if review.get("calls") else "")
             self.post(
                 f"{tid} DONE: {', '.join(task.owned_files)} behaves like legacy {', '.join(task.legacy_files[:3])}"
                 f"{'...' if len(task.legacy_files) > 3 else ''} on attempt {attempt}: {probe.get('probes', 0)} recorded "
                 f"call(s) identical, {replay.get('matched')}/{replay.get('cases')} training cases equal, "
-                f"{replay.get('db_row_diffs', 0)} state row differences. @{p.COORDINATOR}",
+                f"{replay.get('db_row_diffs', 0)} state row differences.{reviewed} @{p.COORDINATOR}",
                 kind="verdict", task_id=tid, status=p.DONE,
                 payload={"attempt": attempt, "files": files, "evidence": verdict.summary},
             )
@@ -242,6 +254,40 @@ class Verifier(AgentRuntime):
                 kind="escalation", task_id=tid, status=p.ESCALATED,
                 payload={"attempt": attempt, "critique": critique.to_payload(), "files": files},
             )
+
+
+    def _review(self, task: p.Task, files: dict[str, str], attempt: int, verdict: Verdict) -> Verdict:
+        """The reviewer's proposals, run on both versions. Notes go to the board (for humans, no one tagged)."""
+        assert self.reviewer is not None
+        outcome = self.checker.review_check(task, files, attempt, self.reviewer, self.review_mode)
+        for note in outcome.notes:
+            self.post(review_note_text(task.id, attempt, note), kind="review_note", task_id=task.id,
+                      payload={"attempt": attempt, "mode": self.review_mode, **note})
+        summary = {**verdict.summary, "review": outcome.stats}
+        if outcome.critique is not None:
+            return Verdict(False, outcome.critique, {**summary, "failed": "review"})
+        return Verdict(True, None, summary)
+
+
+def review_note_text(task_id: str, attempt: int, note: dict[str, Any]) -> str:
+    outcome = note.get("outcome")
+    fn = note.get("function") or "?"
+    concern = note.get("concern") or ""
+    calls = note.get("calls") or []
+    if outcome == "reviewer_error":
+        return f"{task_id} attempt {attempt}: the reviewer failed ({concern}); the deterministic verdict stands."
+    if outcome == "diverges":
+        bad = next(c for c in calls if c.get("same") is False)
+        return (f"{task_id} attempt {attempt} reviewer: `{bad['call']}` differs. Legacy {bad['legacy']}, "
+                f"port {bad['modern']}. Concern: {concern}")
+    if outcome == "equal":
+        return (f"{task_id} attempt {attempt} reviewer: {len(calls)} proposed call(s) of {fn} behave identically. "
+                f"Concern checked: {concern}")
+    if outcome == "not_callable":
+        return f"{task_id} attempt {attempt} reviewer named {fn}, which this module does not define. Concern: {concern}"
+    if outcome == "inconclusive":
+        return f"{task_id} attempt {attempt} reviewer: proposed call(s) of {fn} could not be compared. Concern: {concern}"
+    return f"{task_id} attempt {attempt} reviewer concern about {fn} (no call to test it): {concern}"
 
 
 def make_diff(task: p.Task, legacy_sources: dict[str, str], before: dict[str, str], after: dict[str, str]) -> str:

@@ -30,6 +30,7 @@ from swarm.agents import Coordinator, Verifier, Worker
 from swarm.board import Board
 from swarm.brains import LLMWorkerBrain, ReferencePortBrain, WorkerBrain
 from swarm.planner import Plan, PlanError, plan_migration
+from swarm.reviewer import REVIEW_MODES, ReviewerFactory, default_reviewer_factory, review_mode
 from swarm.router import MentionRouter
 from swarm.verifier import ModuleVerifier
 
@@ -96,7 +97,11 @@ def run_swarm(
     progress: Callable[[str, str | None], None] = lambda stage, agent=None: None,
     timeout_seconds: float | None = None,
     submit: bool = True,
+    reviewer_factory: ReviewerFactory | None = None,
+    review: str | None = None,
 ) -> SwarmOutcome:
+    """``review``: off | advisory | probe (default EQUIVGATE_SWARM_REVIEWER, else probe). With no
+    ``reviewer_factory``, each Verifier gets a model reviewer unless the swarm runs without a model."""
     store = store or AuditStore()
     engine: Engine = store.engine
     project = load_project()
@@ -105,6 +110,13 @@ def run_swarm(
     baseline = baseline_path(pinned)
     plan = plan_migration(project, max_workers or default_max_workers())
     brain_factory = brain_factory or default_brain_factory()
+    mode = review or review_mode()
+    if mode not in REVIEW_MODES:
+        raise ValueError(f"Unknown review mode {mode!r}")
+    if mode != "off" and reviewer_factory is None:
+        reviewer_factory = default_reviewer_factory()
+    if reviewer_factory is None:
+        mode = "off"
 
     board = Board(run_id, engine, max_attempts)
     router = MentionRouter()
@@ -120,7 +132,9 @@ def run_swarm(
     stop = threading.Event()
     coordinator = Coordinator(board, router, stop, plan, legacy_sources, max_attempts)
     workers = [Worker(name, board, router, stop, brain_factory(name, run_id), max_attempts) for name in plan.workers]
-    verifiers = [Verifier(name, board, router, stop, checker, max_attempts) for name in plan.verifiers]
+    verifiers = [Verifier(name, board, router, stop, checker, max_attempts,
+                          reviewer_factory(name, run_id) if reviewer_factory else None, mode)
+                 for name in plan.verifiers]
     agents = [coordinator, *workers, *verifiers]
 
     progress("Swarm: planning", p.COORDINATOR)
@@ -129,9 +143,12 @@ def run_swarm(
     board.post(
         plan.verifiers[0],
         f"Legacy reference ready for all verifiers: {reference['cases']} training cases"
-        + (f", {reference['probes']} recorded legacy calls across {len(reference['functions_probed'])} functions."
-           if plan.mode == "module" else "."),
-        kind="reference", payload=reference,
+        + (f", {reference['probes']} recorded legacy calls across {len(reference['functions_probed'])} functions, "
+           f"{reference['uncovered_lines']} legacy lines the training cases never run."
+           if plan.mode == "module" else ".")
+        + (f" Reviewers ({mode}): each passing module is also checked with calls a model proposes."
+           if mode != "off" else ""),
+        kind="reference", payload={**reference, "review_mode": mode},
     )
     deadline = time.monotonic() + timeout_seconds if timeout_seconds else None
     try:

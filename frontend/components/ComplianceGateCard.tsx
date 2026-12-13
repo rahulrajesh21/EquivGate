@@ -1,6 +1,7 @@
 "use client";
 
 import type { ProjectInfo, RegulatoryConflict, RoleKey } from "@/lib/types";
+import { Button, Label, Notice, Panel, StatusIcon } from "./ui";
 
 interface ComplianceGateCardProps {
   project: ProjectInfo | null;
@@ -33,55 +34,66 @@ export function ComplianceGateCard({
   const caseLabel = project?.case.id_field ?? "case";
   const approver = project?.approver_label ?? "Approver";
 
+  const pending = pendingIds.length > 0;
   return (
-    <section className="rounded-lg border border-rose-500/50 bg-[#140a0e] p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
-          <h3 className="font-mono text-xs font-semibold tracking-wider text-rose-300 uppercase">
-            Rule Approval Gate — {approver}
-          </h3>
-        </div>
-        <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] text-rose-200">
-          {pendingIds.length === 0
-            ? `APPROVED (${approvedRules.join(", ")})`
-            : `${conflicts.length} ${project?.case.noun_plural ?? "cases"} awaiting ${pendingIds.length} rule(s)`}
+    <Panel
+      className={pending ? "border-st-progress/30" : undefined}
+      title={pending ? "Waiting for rule approval" : "Rules approved"}
+      icon={<StatusIcon kind={pending ? "review" : "done"} />}
+      actions={
+        <span className="text-[12px] text-fg-3">
+          {pending
+            ? `${conflicts.length} ${project?.case.noun_plural ?? "cases"} · ${pendingIds.length} rule(s) · ${approver}`
+            : approvedRules.join(", ")}
         </span>
+      }
+    >
+      <div className="divide-y divide-line">
+        {pendingIds.map((id) => {
+          const rule = rules.find((r) => r.id === id);
+          return (
+            <div key={id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[12px] text-fg-3">{id}</span>
+                  <span className="text-[13px] font-medium text-fg">{rule?.title ?? ""}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  {rule?.applies_when && (
+                    <Label color="var(--color-st-progress)" title="Applies when">
+                      <span className="font-mono text-[11px]">{rule.applies_when}</span>
+                    </Label>
+                  )}
+                  <Label color="var(--color-st-done)">{rule?.approver_role ?? "approver"}</Label>
+                  {rule?.source && <span className="truncate text-[11.5px] text-fg-3">{rule.source}</span>}
+                </div>
+              </div>
+              {canApprove && (
+                <Button variant="primary" disabled={submitting} onClick={() => onApprove(id)}>
+                  {submitting ? "Submitting…" : `Approve rule ${id}`}
+                </Button>
+              )}
+            </div>
+          );
+        })}
       </div>
 
-      {pendingIds.map((id) => {
-        const rule = rules.find((r) => r.id === id);
-        return (
-          <p key={id} className="mt-2 font-mono text-xs text-slate-300">
-            <code className="text-amber-300">{id}</code> {rule?.title ?? ""}
-            {rule?.applies_when ? (
-              <>
-                {" "}
-                (applies when <code className="text-rose-300">{rule.applies_when}</code>)
-              </>
-            ) : null}
-            {rule?.source ? <span className="text-slate-500"> — {rule.source}</span> : null}. Requires the{" "}
-            <code className="text-amber-300">{rule?.approver_role ?? "approver"}</code> role.
-          </p>
-        );
-      })}
-
       {conflicts.length > 0 && (
-        <div className="mt-3 overflow-hidden rounded border border-rose-500/30 bg-[#050608]">
-          <table className="w-full text-left font-mono text-xs">
-            <thead className="border-b border-rose-500/20 bg-[#0b0e14] text-[11px] text-slate-400">
+        <div className="max-h-[220px] overflow-auto border-t border-line">
+          <table className="w-full text-left text-[12.5px]">
+            <thead className="sticky top-0 border-b border-line bg-surface text-[11.5px] text-fg-3">
               <tr>
-                <th className="px-3 py-1.5">{caseLabel}</th>
-                <th className="px-3 py-1.5">Rule</th>
-                <th className="px-3 py-1.5">Why it waits</th>
+                <th className="px-4 py-1.5 font-medium">{caseLabel}</th>
+                <th className="px-3 py-1.5 font-medium">Rule</th>
+                <th className="px-4 py-1.5 font-medium">Why it waits</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-rose-500/20">
+            <tbody>
               {conflicts.map((c) => (
-                <tr key={`${c.rule_id}-${c.case_id}`}>
-                  <td className="px-3 py-1.5 text-rose-300">{c.case_id}</td>
-                  <td className="px-3 py-1.5 text-amber-300">{c.rule_id}</td>
-                  <td className="px-3 py-1.5 text-slate-400">{c.detail}</td>
+                <tr key={`${c.rule_id}-${c.case_id}`} className="border-b border-line last:border-0 hover:bg-hover">
+                  <td className="px-4 py-1.5 font-mono text-[12px] text-fg">{c.case_id}</td>
+                  <td className="px-3 py-1.5 font-mono text-[12px] text-fg-2">{c.rule_id}</td>
+                  <td className="px-4 py-1.5 text-fg-3">{c.detail}</td>
                 </tr>
               ))}
             </tbody>
@@ -89,39 +101,23 @@ export function ComplianceGateCard({
         </div>
       )}
 
-      {rbacError && (
-        <div className="mt-3 rounded border border-rose-500 bg-rose-950/60 p-3 font-mono text-xs text-rose-200">
-          <div className="font-semibold uppercase">Approval refused by the server</div>
-          <div className="mt-1">{rbacError}</div>
+      {(rbacError || (pending && !canApprove) || (pending && canApprove)) && (
+        <div className="space-y-2 border-t border-line px-4 py-3">
+          {rbacError && (
+            <Notice tone="danger" title="Approval refused by the server">
+              {rbacError}
+            </Notice>
+          )}
+          {pending && !canApprove && (
+            <p className="text-[12px] text-fg-3">The run is not waiting for approval, so these rules cannot be approved for it.</p>
+          )}
+          {pending && canApprove && (
+            <p className="text-[12px] text-fg-3">
+              Acting as <span className="text-fg-2">{activeRole.replace("_", " ")}</span>. Only the rule&apos;s approver role can approve it.
+            </p>
+          )}
         </div>
       )}
-
-      {pendingIds.length > 0 && !canApprove && (
-        <p className="mt-3 font-mono text-[11px] text-slate-400">
-          The run is not waiting for approval, so these rules cannot be approved for it.
-        </p>
-      )}
-
-      {pendingIds.length > 0 && canApprove && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <span className="font-mono text-[11px] text-slate-400">
-            Active Role: <strong className="text-slate-200">{activeRole}</strong>
-          </span>
-          <div className="flex flex-wrap gap-2">
-            {pendingIds.map((id) => (
-              <button
-                key={id}
-                type="button"
-                disabled={submitting}
-                onClick={() => onApprove(id)}
-                className="rounded-md border border-rose-400/60 bg-rose-500/20 px-3.5 py-1.5 font-mono text-xs font-medium text-rose-200 transition hover:bg-rose-500/30 disabled:opacity-50"
-              >
-                {submitting ? "Submitting approval..." : `Approve rule ${id}`}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </section>
+    </Panel>
   );
 }

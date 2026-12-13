@@ -35,6 +35,7 @@ from swarm import protocol as p
 from swarm.board import Board, BoardRefused, read_board
 from swarm.brains import BuggyBrain, ReferencePortBrain, WorkOrder
 from swarm.planner import PlanError, assert_disjoint, plan_migration
+from swarm.reviewer import Proposal, ProposedCall, ReviewRequest, ScriptedReviewer, parse_value
 from swarm.router import MentionRouter
 from swarm.runner import MergeConflict, merge_branches, run_swarm
 from tests.fakes import RULE_ID, generator
@@ -47,6 +48,13 @@ STORE = "modern_claims/store.py"
 # Semantic bugs (the code still runs): rounding half up instead of down, and one claim counted twice.
 ROUNDING_BUG = {MONEY: ("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")')}
 COUNT_BUG = {STORE: ("            claims_count,\n", "            claims_count + 1,\n")}
+# A bug no training case reaches: depreciation is no longer floored at zero (no training item is that old).
+DEPRECIATION = "modern_claims/depreciation.py"
+FLOOR_BUG = {DEPRECIATION: ('max(Decimal("0.00"), Decimal("1.00") - (dep_rate * age_years))',
+                            '(Decimal("1.00") - (dep_rate * age_years))')}
+OLD_ITEM = ProposedCall(("{'rcv': '1000.00', 'depreciation_rate': '0.25', 'age_years': '5'}",))
+FLOOR_PROPOSAL = Proposal("item_actual_cash_value", "Legacy floors the depreciation factor at zero; the port may not.",
+                          (OLD_ITEM,))
 
 
 @pytest.fixture()
@@ -342,3 +350,94 @@ def test_start_run_validates_swarm_options(client: TestClient) -> None:
     assert (payload["generator"], payload["max_workers"]) == ("swarm", 2)
     assert client.get(f"/api/swarm/{run_id}/board").status_code == 401
     assert client.get("/api/swarm/run-missing/board", headers=ENGINEER).status_code == 404
+
+
+# --- the reviewer -------------------------------------------------------------------------------------
+
+
+def test_proposed_arguments_are_literals_only() -> None:
+    from decimal import Decimal
+
+    assert parse_value("Decimal('1.005')") == Decimal("1.005") and str(parse_value("Decimal('1.50')")) == "1.50"
+    assert parse_value("{'rcv': '10', 'items': [1, -2.5, (True, None)]}") == {"rcv": "10", "items": [1, -2.5, (True, None)]}
+    for bad in ("__import__('os').system('id')", "open('x')", "Decimal('1').sqrt()", "[x for x in ()]",
+                "Decimal(1.5)", "{**{}}", "lambda: 1", "a + 1"):
+        with pytest.raises(ValueError):
+            parse_value(bad)
+
+
+def test_the_floor_bug_passes_every_deterministic_check(client: TestClient) -> None:
+    """Why the reviewer exists: training never reaches the branch, so probes and replay cannot see it."""
+    run_id = start(client)
+    outcome = run_swarm(run_id, brain_factory=buggy(FLOOR_BUG, bad_attempts=3), submit=False)
+    assert outcome.ok is False and not outcome.escalated  # not submitted (submit=False), but every task DONE
+    assert not [m for m in read_board(run_id) if m["status"] == p.REVISION_REQUESTED]
+    assert "max(" not in outcome.done[next(t.id for t in outcome.plan.tasks if t.owned_files == (DEPRECIATION,))][DEPRECIATION]
+
+
+def test_a_reviewer_proposed_call_that_diverges_becomes_a_critique_and_is_fixed(client: TestClient) -> None:
+    run_id = start(client)
+    reviewers: dict[str, ScriptedReviewer] = {}
+
+    def factory(verifier: str, run: str) -> ScriptedReviewer:
+        reviewers[verifier] = ScriptedReviewer({DEPRECIATION: [FLOOR_PROPOSAL]})
+        return reviewers[verifier]
+
+    outcome = run_swarm(run_id, brain_factory=buggy(FLOOR_BUG, bad_attempts=1), reviewer_factory=factory,
+                        review="probe")
+    assert outcome.ok and outcome.replay["migration_bug_count"] == 0
+
+    messages = read_board(run_id)
+    task = next(t for t in outcome.plan.tasks if t.owned_files == (DEPRECIATION,))
+    critique = next(m for m in messages if m["status"] == p.REVISION_REQUESTED)
+    assert critique["task_id"] == task.id and critique["author"] == task.verifier and critique["mentions"] == [task.worker]
+    c = critique["payload"]["critique"]
+    assert (c["check"], c["function"]) == ("review", "item_actual_cash_value")
+    assert "returns Decimal('0.00')" in c["legacy_behavior"] and "returns Decimal('-250.00')" in c["observed_divergence"]
+    assert c["evidence"]["proposed_by"] == "reviewer" and c["evidence"]["call"].startswith("item_actual_cash_value(")
+    assert "max(" in c["evidence"]["legacy_source"] and "floors" in c["required_fix"]
+
+    notes = [m for m in messages if m["kind"] == "review_note" and m["task_id"] == task.id]
+    assert [n["payload"]["outcome"] for n in notes] == ["diverges", "equal"]  # attempt 1, then the fixed attempt 2
+    assert all(n["mentions"] == [] for n in notes)  # notes are for humans: they reach no agent
+    done = next(m for m in messages if m["task_id"] == task.id and m["status"] == p.DONE)
+    assert done["payload"]["attempt"] == 2 and "1 proposed call(s) behave identically" in done["text"]
+
+    # The reviewer saw both versions and training material only.
+    seen: list[ReviewRequest] = [r for rv in reviewers.values() for r in rv.seen if r.modern_path == DEPRECIATION]
+    assert len(seen) == 2 and seen[0].legacy_path == "depreciation.py"
+    assert "max(" in seen[0].legacy_source and "max(" not in seen[0].modern_source and "max(" in seen[1].modern_source
+    assert set(seen[0].functions) == {"item_actual_cash_value", "total_actual_cash_value"}
+    assert seen[0].sample_calls and all("->" in s for s in seen[0].sample_calls)
+
+
+def test_advisory_notes_never_block_and_a_failing_reviewer_is_harmless(client: TestClient) -> None:
+    run_id = start(client)
+
+    class Reviewer(ScriptedReviewer):
+        def review(self, request: ReviewRequest) -> list[Proposal]:
+            if request.modern_path == MONEY:
+                raise RuntimeError("model unavailable")
+            return super().review(request)
+
+    proposals = {DEPRECIATION: [
+        FLOOR_PROPOSAL,
+        Proposal("total_actual_cash_value", "An empty item list may not total Decimal('0.00').", (ProposedCall(("[]",)),)),
+        Proposal("depreciate_everything", "Not a function of this module.", (ProposedCall(("1",)),)),
+        Proposal("item_actual_cash_value", "Rounding of huge values may differ (no call given)."),
+        Proposal("item_actual_cash_value", "Unsafe argument.", (ProposedCall(("__import__('os')",)),)),
+    ]}
+    outcome = run_swarm(run_id, brain_factory=buggy(FLOOR_BUG, bad_attempts=3),
+                        reviewer_factory=lambda v, r: Reviewer(proposals), review="advisory")
+    assert outcome.ok and not outcome.escalated  # advisory: the divergence is reported, not enforced
+    messages = read_board(run_id)
+    assert not [m for m in messages if m["status"] == p.REVISION_REQUESTED]
+    notes = {(n["payload"].get("function"), n["payload"]["outcome"]) for n in messages if n["kind"] == "review_note"}
+    assert ("item_actual_cash_value", "diverges") in notes
+    assert ("total_actual_cash_value", "equal") in notes
+    assert ("depreciate_everything", "not_callable") in notes
+    assert ("item_actual_cash_value", "concern") in notes
+    assert ("item_actual_cash_value", "inconclusive") in notes  # the unsafe argument is refused, never run
+    assert (None, "reviewer_error") in notes
+    reference = next(m for m in messages if m["kind"] == "reference")
+    assert reference["payload"]["review_mode"] == "advisory"

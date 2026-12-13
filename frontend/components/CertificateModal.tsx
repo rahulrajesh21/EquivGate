@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { CutoverCertificateResponse } from "@/lib/types";
+import { Button, Segmented, StatusIcon } from "./ui";
 
 interface CertificateModalProps {
   certificate: CutoverCertificateResponse | null;
@@ -30,68 +31,39 @@ export function CertificateModal({ certificate, onClose }: CertificateModalProps
     URL.revokeObjectURL(url);
   }
 
+  const signed = Boolean(certificate.json.signature);
+  const verified = Boolean(certificate.verification?.ok);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border border-[#1e2638] bg-[#0b0e14]">
-        <div className="flex items-center justify-between border-b border-[#1e2638] px-4 py-3">
-          <div
-            className={`font-mono text-xs font-semibold uppercase ${
-              !certificate.json.signature
-                ? "text-amber-300"
-                : certificate.verification?.ok
-                  ? "text-emerald-300"
-                  : "text-rose-300"
-            }`}
-            title={certificate.verification?.problems?.join("\n") || undefined}
-          >
-            {!certificate.json.signature
-              ? "Unsigned Preview"
-              : certificate.verification?.ok
-                ? "Signed Cutover Certificate · Verified"
-                : "Signed Cutover Certificate · Verification Failed"}{" "}
-            — {certificate.json.run_id}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true">
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line-strong bg-surface shadow-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2" title={certificate.verification?.problems?.join("\n") || undefined}>
+            <StatusIcon kind={!signed ? "progress" : verified ? "done" : "urgent"} />
+            <span className="text-[13px] font-medium text-fg">
+              {!signed ? "Unsigned preview" : verified ? "Cutover certificate · verified" : "Cutover certificate · verification failed"}
+            </span>
+            <span className="truncate font-mono text-[12px] text-fg-3">{certificate.json.run_id}</span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setFormat("markdown")}
-              className={`rounded px-2 py-1 font-mono text-[11px] ${
-                format === "markdown"
-                  ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
-                  : "text-slate-400"
-              }`}
-            >
-              Markdown
-            </button>
-            <button
-              type="button"
-              onClick={() => setFormat("json")}
-              className={`rounded px-2 py-1 font-mono text-[11px] ${
-                format === "json"
-                  ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
-                  : "text-slate-400"
-              }`}
-            >
-              JSON
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="rounded border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/25"
-            >
+          <div className="flex items-center gap-1.5">
+            <Segmented
+              label="Format"
+              value={format}
+              onChange={setFormat}
+              options={[
+                { value: "markdown", label: "Markdown" },
+                { value: "json", label: "JSON" },
+              ]}
+            />
+            <Button variant="primary" onClick={handleDownload}>
               Export .{format === "markdown" ? "md" : "json"}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded border border-[#1e2638] px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-slate-500"
-            >
-              Close
-            </button>
+            </Button>
+            <Button variant="ghost" onClick={onClose} aria-label="Close">
+              ✕
+            </Button>
           </div>
         </div>
-        <div className="overflow-auto p-4">
-          <pre className="whitespace-pre-wrap font-mono text-xs text-slate-200">{content}</pre>
+        <div className="overflow-auto bg-sidebar p-4">
+          <pre className="whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-fg-2">{content}</pre>
         </div>
       </div>
     </div>
