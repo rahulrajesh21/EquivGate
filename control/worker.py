@@ -7,6 +7,7 @@ and not the UI, decides the next run state by checking that evidence.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import socket
@@ -17,9 +18,11 @@ from typing import Any, Callable
 
 from control import queue as q
 from control import runs as rs
+from control.candidates import CandidateRegistry
 from control.gates import is_awaiting_approval
 from control.queue import JobQueue
 from control.runs import IllegalTransition, RunStore
+from control.verification import replay_latest_candidate
 from engine import ledger
 from engine.audit_store import AuditStore
 from engine.certificate import build_certificate_body, issue_certificate
@@ -142,6 +145,7 @@ class Worker:
         try:
             handler(ctx)
             ctx.check()
+            self._holdout_stage(job, ctx)
         except LeaseLost:
             log.warning("job %s: lease lost, leaving it to the new owner", job["id"])
             return
@@ -176,27 +180,74 @@ class Worker:
 
     # -- outcome -----------------------------------------------------------------------------
 
+    @staticmethod
+    def _split_replays(replays: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Latest training replay, and the latest holdout replay recorded after it."""
+        train = next((r for r in reversed(replays) if r.get("split", "train") == "train"), None)
+        holdout = next(
+            (r for r in reversed(replays) if r.get("split") == "holdout" and train is not None and r["id"] > train["id"]),
+            None,
+        )
+        return train, holdout
+
+    @staticmethod
+    def _train_passed(kind: str, train: dict[str, Any] | None) -> bool:
+        if train is None:
+            return False
+        if kind == q.LOOP2:
+            return train["status"] == "EQUIVALENT"
+        return train["status"] == "EQUIVALENT" or is_awaiting_approval(train)
+
+    def _holdout_stage(self, job: dict[str, Any], ctx: JobContext) -> None:
+        """After the generator is done: replay its final candidate on the hidden holdout set.
+
+        Runs here, not in the generator's workflow, so no generator can skip it or see its result."""
+        run_id, kind = job["run_id"], job["kind"]
+        train, _ = self._split_replays(self.store.get_replay_runs(run_id))
+        latest = CandidateRegistry(self.store.engine).latest(run_id)
+        if not self._train_passed(kind, train) or latest is None or latest["sha256"] != train.get("candidate_sha256"):
+            return  # nothing worth holding out; decide_outcome explains why
+        self.runs.record_progress(run_id, "Holdout replay (hidden from the generator)")
+        replay_latest_candidate(run_id, kind == q.LOOP2, store=self.store, split="holdout")
+        ctx.check()
+
     def decide_outcome(self, run_id: str, kind: str) -> tuple[str, str | None]:
-        """Next state from the evidence the job left behind (never from what the handler says)."""
-        replays = self.store.get_replay_runs(run_id)
-        latest = replays[-1] if replays else None
-        if latest is None:
-            return rs.FAILED, "No replay was recorded"
-        if kind == q.LOOP1 and is_awaiting_approval(latest):
+        """Next state from the evidence the job left behind (never from what the handler says).
+
+        Training must pass for the generator's final candidate, and the hidden holdout replay of that
+        same candidate must show no unexplained difference and cover the rule's boundary cases."""
+        train, holdout = self._split_replays(self.store.get_replay_runs(run_id))
+        if train is None:
+            return rs.FAILED, "No training replay was recorded"
+        if not self._train_passed(kind, train):
+            return rs.FAILED, (
+                f"Training replay {train['status']}: {train['migration_bug_count']} migration bugs, "
+                f"{train['db_row_mismatch_count']} DB row diffs, {train['regulatory_conflict_count']} regulatory conflicts"
+            )
+        if holdout is None or holdout.get("candidate_sha256") != train.get("candidate_sha256"):
+            return rs.FAILED, "The final candidate has no holdout replay"
+        unexplained = int(holdout["migration_bug_count"]) + int(holdout["db_row_mismatch_count"])
+        if holdout["status"] == "SANDBOX_ERROR" or unexplained:
+            return rs.FAILED, (
+                f"Holdout replay failed: {holdout['migration_bug_count']} unexplained output differences and "
+                f"{holdout['db_row_mismatch_count']} DB row differences on hidden cases "
+                f"({holdout['matched']}/{holdout['total']} matched). Details are visible to approvers only."
+            )
+        coverage = (json.loads(holdout["report_json"]).get("coverage") or {})
+        if not coverage.get("boundary_cases_complete"):
+            return rs.FAILED, "Holdout replay did not cover the rule's required boundary cases"
+        if kind == q.LOOP1 and (int(train["regulatory_conflict_count"]) or int(holdout["regulatory_conflict_count"])):
             return rs.AWAITING_APPROVAL, None
-        if latest["status"] == "EQUIVALENT":
+        if train["status"] == "EQUIVALENT" and holdout["status"] == "EQUIVALENT":
             if build_certificate_body(self.store.engine, run_id)["cutover_ready"]:
                 return rs.CERTIFIED, None
-            return rs.FAILED, "Replay equivalent but the ledger evidence does not support a certificate"
-        return rs.FAILED, (
-            f"Latest replay {latest['status']}: {latest['migration_bug_count']} migration bugs, "
-            f"{latest['db_row_mismatch_count']} DB row diffs, {latest['regulatory_conflict_count']} regulatory conflicts"
-        )
+            return rs.FAILED, "Replays equivalent but the ledger evidence does not support a certificate"
+        return rs.FAILED, f"Holdout replay {holdout['status']} with {holdout['regulatory_conflict_count']} unresolved conflicts"
 
     def _settle(self, job: dict[str, Any]) -> None:
         run_id = job["run_id"]
         to_state, error = self.decide_outcome(run_id, job["kind"])
-        stage = {rs.AWAITING_APPROVAL: "Compliance Conflict Gate (HITL)", rs.CERTIFIED: "Certified"}.get(to_state, "Failed")
+        stage = {rs.AWAITING_APPROVAL: "Rule approval gate (HITL)", rs.CERTIFIED: "Certified"}.get(to_state, "Failed")
         if to_state == rs.CERTIFIED:
             try:
                 with ledger.transaction(self.store.engine) as conn:

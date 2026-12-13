@@ -10,6 +10,8 @@ from control.candidates import CandidateRegistry
 from control.worker import JobContext
 
 
+RULE_ID = "BULLETIN-2026-04-S4.2"
+
 ENGINE_15D = """
 import sqlite3
 from decimal import Decimal, ROUND_DOWN
@@ -125,14 +127,14 @@ def generator(loop1_code: str = ENGINE_15D, loop2_code: str = ENGINE_30D,
               before_replay: Callable[[JobContext], None] | None = None) -> dict[str, Any]:
     """Job handlers that submit fixed candidates and replay them, like the agent loop would."""
 
-    def loop(code: str, enforce_30d: bool) -> Callable[[JobContext], None]:
+    def loop(code: str, apply_approved: bool) -> Callable[[JobContext], None]:
         def handler(ctx: JobContext) -> None:
             ctx.progress("Modernize Code", "Fake Generator")
             CandidateRegistry().submit(ctx.run_id, code, source="fake_generator")
             if before_replay:
                 before_replay(ctx)
             ctx.progress("Forked Replay Verification", "Deterministic Replay Engine")
-            replay_latest_candidate(ctx.run_id, enforce_30d)
+            replay_latest_candidate(ctx.run_id, apply_approved)
 
         return handler
 
@@ -149,10 +151,14 @@ def certify_run(client: Any, submitter: dict[str, str], approver: dict[str, str]
     run_id = res.json()["run_id"]
     worker = Worker(generator())
     assert worker.run_once()
-    ruling = {"run_id": run_id, "decision": "ENFORCE_2026_30D", "rationale": "Bulletin 2026-04 Sec 4.2"}
+    ruling = {"run_id": run_id, "rule_id": RULE_ID, "rationale": "Bulletin 2026-04 Sec 4.2"}
     res = client.post("/api/compliance/ruling", json=ruling, headers=approver)
     assert res.status_code == 200, res.text
     assert worker.run_once()
     state = client.get(f"/api/runs/{run_id}/status", headers=submitter).json()["meta"]["state"]
     assert state == "CERTIFIED", state
     return run_id
+
+
+def latest_replay(replays: list[dict[str, Any]], split: str = "train") -> dict[str, Any]:
+    return [r for r in replays if r.get("split", "train") == split][-1]

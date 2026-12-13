@@ -14,14 +14,10 @@ from agno.run import RunContext
 from agno.workflow import Loop, Parallel, Step, StepInput, StepOutput, Workflow
 
 from agno_core.agents import build_agents, get_runtime_db
-from control.candidates import CandidateRegistry
-from control.gates import has_enforce_ruling
+from control.verification import replay_latest_candidate  # noqa: F401  (re-exported for callers)
 from engine.audit_store import AuditStore
-from engine.forked_replay import run_forked_replay
+from engine.project import load_project
 
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-CLONES_ROOT = ROOT_DIR / "data" / "clones"
 
 
 def _parse_report(content: Any) -> dict[str, Any]:
@@ -37,45 +33,12 @@ def _parse_report(content: Any) -> dict[str, Any]:
     return {}
 
 
-def replay_latest_candidate(run_id: str, enforce_30d: bool, store: AuditStore | None = None) -> dict[str, Any]:
-    """Replay the run's latest candidate and record the evidence. Returns the report, or a refusal
-    (status GATE_REFUSED / NO_CANDIDATE, with `stop`) when there is nothing that may be replayed."""
-    store = store or AuditStore()
-    if not run_id:
-        return {"status": "GATE_REFUSED", "error": "No run is bound to this workflow session", "stop": True}
-    if enforce_30d and not has_enforce_ruling(store, run_id):
-        # Defence in depth: the API gate already checks this before Loop 2 is queued.
-        return {"status": "GATE_REFUSED", "error": "No approved ENFORCE_2026_30D ruling for this run", "stop": True}
-
-    registry = CandidateRegistry(store.engine)
-    candidate = registry.latest(run_id)
-    if candidate is None:
-        return {
-            "status": "NO_CANDIDATE",
-            "error": "No candidate submitted. Call write_modern_module(python_code=...) with the complete module.",
-            "stop": False,
-        }
-
-    iteration = len(store.get_replay_runs(run_id)) + 1
-    report = run_forked_replay(
-        run_id=run_id,
-        iteration=iteration,
-        enforce_30d_ruling=enforce_30d,
-        clones_dir=CLONES_ROOT / run_id,
-        modern_engine_path=registry.artifact_path(candidate["sha256"]),
-    )
-    report["candidate_sha256"] = candidate["sha256"]
-    report["candidate_seq"] = candidate["seq"]
-    store.record_replay_run(run_id=run_id, iteration=iteration, report=report)
-    return report
-
-
-def run_forked_replay_step(step_input: StepInput, run_context: RunContext | None = None) -> StepOutput:
-    """Deterministic replay of this run's latest candidate, executed inside Loop 1 and Loop 2."""
+def run_replay_step(step_input: StepInput, run_context: RunContext | None = None) -> StepOutput:
+    """Deterministic training replay of this run's latest candidate, executed inside Loop 1 and Loop 2."""
     session_state = getattr(run_context, "session_state", None) or {}
     run_id = str(session_state.get("run_id") or "")
-    enforce_30d = bool(session_state.get("enforce_30d_ruling", False))
-    report = replay_latest_candidate(run_id, enforce_30d)
+    apply_approved = bool(session_state.get("apply_approved_rules", False))
+    report = replay_latest_candidate(run_id, apply_approved)
     if report["status"] in {"GATE_REFUSED", "NO_CANDIDATE"}:
         return StepOutput(
             step_name="Forked Replay Verification",
@@ -84,11 +47,15 @@ def run_forked_replay_step(step_input: StepInput, run_context: RunContext | None
             stop=bool(report["stop"]),
         )
 
+    # Training feedback only: the generator never sees holdout cases, outputs or results.
     compact_summary = {
+        "split": "train",
+        "note": "Training cases only. A hidden holdout set with different cases decides certification, "
+                "so implement the rules in general; never special-case IDs or amounts.",
         "status": report.get("status"),
         "matched": report.get("matched"),
         "total": report.get("total"),
-        "enforce_30d_ruling": enforce_30d,
+        "approved_rules": report.get("approved_rules") or [],
         "migration_bug_count": report.get("migration_bug_count"),
         "regulatory_conflict_count": report.get("regulatory_conflict_count"),
         "db_row_mismatch_count": report.get("db_row_mismatch_count"),
@@ -98,16 +65,18 @@ def run_forked_replay_step(step_input: StepInput, run_context: RunContext | None
         "db_row_diffs": (report.get("db_row_diffs") or [])[:6],
         "regulatory_conflicts": report.get("regulatory_conflicts") or [],
     }
-    if enforce_30d and report.get("status") != "EQUIVALENT":
+    if apply_approved and report.get("status") != "EQUIVALENT":
+        project = load_project()
+        hints = [f"{rid}: {project.rules[rid].generator_hint}" for rid in compact_summary["approved_rules"]
+                 if rid in project.rules]
         compact_summary["instruction"] = (
-            "ENFORCE_2026_30D is APPROVED. Patch the candidate (read_modern_module) so the default "
-            "filing window is 30 days (filing_lag_days > 30 -> LATE_FILING_30D) without requiring env vars, "
-            "and save via write_modern_module(python_code=...)."
+            "Apply the approved rules (read_candidate first) and save via write_candidate(python_code=...). "
+            + " ".join(hints)
         )
-    elif not enforce_30d and int(report.get("migration_bug_count", 0)) > 0:
+    elif not apply_approved and int(report.get("migration_bug_count", 0)) > 0:
         compact_summary["instruction"] = (
-            "Patch ONLY the migration_bugs and db_row_diffs via write_modern_module(python_code=...). "
-            "Keep the 15-day cutoff (LATE_FILING_15D) unchanged."
+            "Patch ONLY the migration_bugs and db_row_diffs via write_candidate(python_code=...). "
+            "Do not apply any registered rule; none is approved yet."
         )
 
     session_state["last_replay_report"] = {
@@ -166,7 +135,7 @@ def build_pre_approval_workflow(db: Any | None = None) -> Workflow:
     phase_2_loop_1 = Loop(
         steps=[
             Step(name="Modernize Code", agent=agents["modernizer_agent"]),
-            Step(name="Forked Replay Verification", executor=run_forked_replay_step),
+            Step(name="Forked Replay Verification", executor=run_replay_step),
         ],
         max_iterations=4,
         forward_iteration_output=True,
@@ -180,7 +149,7 @@ def build_pre_approval_workflow(db: Any | None = None) -> Workflow:
         description="Phase 1 discovery and Loop 1 self-healing migration up to Compliance Gate.",
         db=shared_db,
         steps=[phase_1_discovery, phase_2_loop_1],
-        session_state={"mode": "SHADOW", "enforce_30d_ruling": False, "replay_iteration": 0},
+        session_state={"mode": "SHADOW", "apply_approved_rules": False, "replay_iteration": 0},
         add_session_state_to_context=True,
     )
 
@@ -192,8 +161,8 @@ def build_post_approval_workflow(db: Any | None = None) -> Workflow:
 
     phase_3_loop_2 = Loop(
         steps=[
-            Step(name="Patch 30d Ruling", agent=agents["modernizer_agent"]),
-            Step(name="Post-Approval Replay", executor=run_forked_replay_step),
+            Step(name="Apply Approved Rules", agent=agents["modernizer_agent"]),
+            Step(name="Post-Approval Replay", executor=run_replay_step),
         ],
         max_iterations=2,
         forward_iteration_output=True,
@@ -204,9 +173,9 @@ def build_post_approval_workflow(db: Any | None = None) -> Workflow:
     return Workflow(
         id="equivgate-post-approval-workflow",
         name="EquivGate Post-Approval Workflow",
-        description="Loop 2: patch the candidate for the approved 30-day rule and replay it.",
+        description="Loop 2: patch the candidate for the approved rules and replay it.",
         db=shared_db,
         steps=[phase_3_loop_2],
-        session_state={"mode": "SHADOW", "enforce_30d_ruling": True, "replay_iteration": 0},
+        session_state={"mode": "SHADOW", "apply_approved_rules": True, "replay_iteration": 0},
         add_session_state_to_context=True,
     )

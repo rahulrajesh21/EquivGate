@@ -13,7 +13,8 @@ from control import db
 from engine import ledger, signing
 from engine.artifacts import ArtifactIntegrityError, ArtifactStore
 from engine.certificate import latest_certificate
-from engine.forked_replay import input_set_hashes
+from engine.inputs import legacy_code_sha256
+from engine.project import load_project
 
 
 def _candidate_entries(engine: Engine, run_id: str) -> list[dict[str, Any]]:
@@ -71,8 +72,17 @@ def verify_run_certificate(engine: Engine, run_id: str, artifacts: ArtifactStore
     except (ArtifactIntegrityError, FileNotFoundError, ValueError) as exc:
         problems.append(f"Certified candidate artifact is missing or altered: {type(exc).__name__}")
 
-    # 4. The replay inputs are still the ones the verdict was reached on.
-    if body.get("inputs") != input_set_hashes():
-        problems.append("Replay inputs (claims, baseline DB or legacy code) changed since certification")
+    # 4. The inputs the verdict was reached on are intact, and the legacy code has not changed since.
+    pinned = body.get("inputs") or {}
+    store = artifacts or ArtifactStore()
+    for key in ("train_sha256", "holdout_sha256", "baseline_db_sha256"):
+        try:
+            store.read(pinned.get(key) or "")
+        except (ArtifactIntegrityError, FileNotFoundError, ValueError) as exc:
+            problems.append(f"Pinned input {key.removesuffix('_sha256')} is missing or altered: {type(exc).__name__}")
+    if pinned.get("legacy_code_sha256") != legacy_code_sha256():
+        problems.append("Legacy code changed since certification; the expected outputs must be recomputed")
+    if pinned.get("project_sha256") != load_project().sha256:
+        problems.append("Project config or rule registry changed since certification; re-verify under the new config")
 
     return {"ok": not problems, "problems": problems, "certificate_sha256": cert_sha, "candidate_sha256": candidate_sha}

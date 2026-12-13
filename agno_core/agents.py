@@ -10,12 +10,13 @@ from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIChat
 
 from agno_core.tools import (
-    inspect_legacy_db_schema,
+    inspect_baseline_state,
+    read_candidate,
     read_legacy_files,
-    read_modern_module,
-    read_regulatory_bulletin,
-    write_modern_module,
+    read_rules_and_documents,
+    write_candidate,
 )
+from engine.project import load_project
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -41,22 +42,25 @@ def get_tokenharbor_model() -> OpenAIChat:
 
 
 def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
-    """Instantiate the four specialist EquivGate agents."""
+    """Instantiate the four specialist EquivGate agents, briefed from the active project config."""
     shared_db = db or get_runtime_db()
     model = get_tokenharbor_model()
+    project = load_project()
+    brief = project.generator
+    noun = project.case_noun
+    contract = project.candidate
+    rule_lines = [f"{r.id}: {r.title} (applies when {r.applies_when.source})" for r in project.rules.values()]
 
     legacy_archaeologist = Agent(
         id="legacy-archaeologist",
         name="Legacy Archaeologist",
-        role="Inspects legacy Python modules and SQLite schema read-only",
+        role="Inspects the legacy system and its state read-only",
         model=model,
         db=shared_db,
-        tools=[read_legacy_files, inspect_legacy_db_schema],
+        tools=[read_legacy_files, inspect_baseline_state],
         instructions=[
-            "Read the legacy Python files and SQLite schema using your tools.",
-            "Document every business rule: per-item ROUND_DOWN depreciation, FL H2 50% hurricane deductible waiver, "
-            "annual payout caps, 15-day filing cutoff, and exact SQLite updates to policy_accumulators and claim_ledger.",
-            "Never modify any files.",
+            "Read the legacy source files and the baseline state schema using your tools.",
+            brief.get("discovery_brief", "Document every business rule and every state change the legacy system makes."),
         ],
         markdown=True,
     )
@@ -64,15 +68,14 @@ def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
     regulatory_auditor = Agent(
         id="regulatory-auditor",
         name="Regulatory Auditor",
-        role="Audits Bulletin 2026-04 against legacy intake_router.py",
+        role="Audits the rule registry against the legacy system",
         model=model,
         db=shared_db,
-        tools=[read_regulatory_bulletin, read_legacy_files],
+        tools=[read_rules_and_documents, read_legacy_files],
         instructions=[
-            "Read Bulletin 2026-04 and legacy/intake_router.py.",
-            "Identify any statutory conflicts between Bulletin 2026-04 Sec 4.2 (30-day filing window) "
-            "and the legacy 15-day cutoff (LATE_FILING_15D).",
-            "Report conflicts clearly without altering any code.",
+            "Read the rule registry, its source documents and the legacy source.",
+            brief.get("audit_brief", "Identify where the legacy behaviour conflicts with a registered rule."),
+            "Registered rules: " + ("; ".join(rule_lines) or "none") + ".",
         ],
         markdown=True,
     )
@@ -80,19 +83,18 @@ def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
     modernizer_agent = Agent(
         id="modernizer-agent",
         name="Modernizer Agent",
-        role="Generates and patches workspace/modern_claims_engine.py",
+        role=f"Generates and patches the candidate module {contract.filename}",
         model=model,
         db=shared_db,
-        tools=[write_modern_module, read_modern_module, read_legacy_files, inspect_legacy_db_schema],
+        tools=[write_candidate, read_candidate, read_legacy_files, inspect_baseline_state],
         instructions=[
-            "You MUST call the write_modern_module(python_code=...) tool to save complete, runnable Python code to workspace/modern_claims_engine.py.",
-            "If workspace/modern_claims_engine.py already exists, call read_modern_module() first so you only patch what is needed.",
-            "Do NOT just paste code in your text reply; always invoke write_modern_module(python_code=...) defining adjudicate_modern_claim(claim, db_path).",
-            "Preserve exact Decimal arithmetic, per-item ROUND_DOWN depreciation, FL H2 50% deductible waiver, "
-            "annual payout caps, and exact updates to policy_accumulators and claim_ledger.",
-            "STATUTORY FILING WINDOW RULE: Keep 15-day cutoff (LATE_FILING_15D) when enforce_30d_ruling is False. "
-            "ONLY when ENFORCE_2026_30D / enforce_30d_ruling=True is explicitly stated in your input or session state, "
-            "change the default cutoff in workspace/modern_claims_engine.py to 30 days (filing_lag_days > 30 -> LATE_FILING_30D).",
+            f"You MUST call write_candidate(python_code=...) with the complete, runnable module defining {contract.signature}.",
+            "If a candidate already exists, call read_candidate() first so you only patch what is needed.",
+            "Do NOT just paste code in your text reply; always invoke write_candidate(python_code=...).",
+            f"Replay feedback covers training {noun}s only; certification uses a hidden holdout set of different "
+            f"{noun}s and boundary cases. Implement the legacy rules in general: never special-case IDs or amounts.",
+            brief.get("build_brief", "Reproduce the legacy outputs and state changes exactly."),
+            "Apply a registered rule ONLY when your input says it has been approved for this run.",
         ],
         markdown=True,
     )
@@ -100,16 +102,16 @@ def build_agents(db: SqliteDb | None = None) -> dict[str, Agent]:
     compliance_gate_agent = Agent(
         id="compliance-gate-agent",
         name="Compliance Gate Agent",
-        role="Explains regulatory conflicts to the Compliance Officer (advisory only)",
+        role=f"Explains rules awaiting approval to the {project.approver_label} (advisory only)",
         model=model,
         db=shared_db,
         learning=True,
-        # No state-changing tools: rulings and releases are recorded only by the EquivGate API,
+        # No state-changing tools: approvals and releases are recorded only by the EquivGate API,
         # which checks scopes, separation of duties and replay evidence on the server.
-        tools=[read_regulatory_bulletin],
+        tools=[read_rules_and_documents],
         instructions=[
-            "Present regulatory conflicts referencing Bulletin 2026-04 Sec 4.2.",
-            "Explain what the Compliance Officer is being asked to approve; you cannot record rulings or release code.",
+            "Present the differences waiting on rule approval, citing each rule's id and source.",
+            f"Explain what the {project.approver_label} is being asked to approve; you cannot record approvals or release code.",
         ],
         markdown=True,
     )

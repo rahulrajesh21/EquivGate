@@ -16,7 +16,7 @@ from agno.run import RunContext
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from agno_core.agents import build_agents, get_runtime_db
 from agno_core.hooks import write_interception_hook
@@ -34,11 +34,12 @@ from control.gates import (
     apply_approval,
     approve_release,
     check_can_release,
-    check_can_start_post_approval,
     record_release,
 )
 from control.release import verify_run_certificate
+from control.verification import holdout_details_visible, redact_replays
 from engine import ledger, signing
+from engine.project import load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
 
@@ -48,14 +49,19 @@ signing.get_signer()
 
 
 class StartRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # an unknown flag must not silently start a new run
+
     mode: str = "SHADOW"
-    enforce_30d_ruling: bool = False
     run_id: str | None = None
 
 
 class ComplianceRulingRequest(BaseModel):
+    """Approval of one rule from the project's rule registry for one run."""
+
+    model_config = ConfigDict(extra="forbid")
+
     run_id: str
-    decision: str = "ENFORCE_2026_30D"
+    rule_id: str
     rationale: str
 
 
@@ -101,12 +107,19 @@ def _job_payload(claims: dict[str, Any]) -> dict[str, Any]:
     return {"sub": claims.get("sub"), "role": claims.get("role"), "scopes": claims.get("scopes", [])}
 
 
-def _run_snapshot(run_id: str, include_writes: bool = True) -> dict[str, Any]:
+def _visible_replays(store: AuditStore, run_id: str, claims: dict[str, Any]) -> list[dict[str, Any]]:
+    """Replay rows with holdout details removed unless the caller may see them."""
+    run = rs.RunStore(store.engine).get(run_id)
+    visible = holdout_details_visible(claims, run["submitter_sub"] if run else None)
+    return redact_replays(store.get_replay_runs(run_id), visible)
+
+
+def _run_snapshot(run_id: str, claims: dict[str, Any], include_writes: bool = True) -> dict[str, Any]:
     store = AuditStore()
     snapshot: dict[str, Any] = {
         "run_id": run_id,
         "meta": rs.RunStore(store.engine).meta(run_id),
-        "replay_runs": store.get_replay_runs(run_id),
+        "replay_runs": _visible_replays(store, run_id, claims),
         "compliance_rulings": store.get_compliance_rulings(run_id),
         "jobs": [
             {k: j[k] for k in ("id", "kind", "status", "attempts", "max_attempts", "error", "created_at")}
@@ -130,21 +143,14 @@ def start_run(
     payload: StartRunRequest,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
 ) -> dict[str, Any]:
-    """Create a run and queue Loop 1. Workers pick it up; this request returns immediately.
-
-    With enforce_30d_ruling=True this only reports an already-approved run: Loop 2 is queued by the
-    server when the ruling is approved, never by the client.
-    """
+    """Create a run (pinning the project config and inputs) and queue Loop 1. Workers pick it up;
+    this request returns immediately. Loop 2 is queued by the server when the rules the evidence
+    waits on are approved, never by the client."""
     store = AuditStore()
     runs = rs.RunStore(store.engine)
     mode = payload.mode.upper()
     if mode not in {"SHADOW", "PRODUCTION"}:
         raise HTTPException(status_code=422, detail=f"Unsupported mode '{payload.mode}'")
-
-    if payload.enforce_30d_ruling:
-        run = _gate(check_can_start_post_approval, store, payload.run_id)
-        return {"ok": True, "run_id": run["run_id"], "status": rs.LEGACY_STATUS[run["state"]], "state": run["state"],
-                "mode": run["mode"]}
 
     run_id = payload.run_id or f"run-{uuid.uuid4().hex[:8]}"
     if not rs.valid_run_id(run_id):
@@ -192,7 +198,7 @@ def get_run_status(
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
 ) -> dict[str, Any]:
     """Return run state, jobs, replay iterations, compliance rulings, and virtual writes."""
-    return _run_snapshot(run_id)
+    return _run_snapshot(run_id, claims)
 
 
 @custom_api.get("/api/runs/{run_id}/stream")
@@ -204,7 +210,7 @@ async def stream_run_events(
 
     async def _event_gen():
         for _ in range(600):
-            payload = await asyncio.to_thread(_run_snapshot, run_id, False)
+            payload = await asyncio.to_thread(_run_snapshot, run_id, claims, False)
             yield f"data: {json.dumps(payload)}\n\n"
             if payload["meta"].get("status") in {"COMPLETED", "FAILED", "AWAITING_COMPLIANCE_APPROVAL", "UNKNOWN"}:
                 break
@@ -218,20 +224,28 @@ def submit_compliance_ruling(
     payload: ComplianceRulingRequest,
     claims: dict[str, Any] = Depends(require_scopes("compliance:approve")),
 ) -> dict[str, Any]:
-    """Record a ruling and queue Loop 2 (requires compliance:approve and a run awaiting approval)."""
+    """Approve a registry rule for a run awaiting approval. Loop 2 is queued once every rule the
+    evidence waits on is approved (requires compliance:approve and the rule's approver role)."""
     officer_sub = str(claims.get("sub"))
     result = _gate(
-        apply_approval, AuditStore(), payload.run_id, payload.decision, officer_sub, payload.rationale,
-        _job_payload(claims),
+        apply_approval, AuditStore(), payload.run_id, payload.rule_id, officer_sub, payload.rationale,
+        _job_payload(claims), approver_role=claims.get("role"),
     )
     return {
         "ok": True,
         "ruling_id": result["ruling_id"],
         "job_id": result["job_id"],
+        "pending_rules": result["pending_rules"],
         "run_id": payload.run_id,
-        "decision": payload.decision,
+        "rule_id": payload.rule_id,
         "officer_sub": officer_sub,
     }
+
+
+@custom_api.get("/api/project")
+def get_project(claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
+    """The active project: case naming, candidate contract, compared fields and the rule registry."""
+    return load_project().public_summary()
 
 
 @custom_api.post("/api/cutover/commit")
@@ -280,7 +294,7 @@ def get_audit_ledger(
     if run_id:
         return {
             "run_id": run_id,
-            "replay_runs": store.get_replay_runs(run_id),
+            "replay_runs": _visible_replays(store, run_id, claims),
             "virtual_write_ledger": store.get_virtual_writes(run_id),
             "compliance_rulings": store.get_compliance_rulings(run_id),
             "transitions": rs.RunStore(store.engine).transitions(run_id),

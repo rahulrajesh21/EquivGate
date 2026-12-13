@@ -18,12 +18,11 @@ from control import db
 from control.runs import APPROVED, CREATED, GENERATING, VERIFYING, valid_run_id
 from engine import ledger
 from engine.artifacts import ArtifactStore
+from engine.project import load_project
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = ROOT_DIR / "workspace" / "runs"
-CANDIDATE_FILENAME = "modern_claims_engine.py"
-REQUIRED_ENTRYPOINT = "adjudicate_modern_claim"
 MAX_CANDIDATE_BYTES = 512 * 1024
 ACCEPTS_CANDIDATES = {CREATED, GENERATING, APPROVED, VERIFYING}
 
@@ -45,9 +44,10 @@ def check_candidate(code: str) -> None:
         tree = ast.parse(code)
     except SyntaxError as exc:
         raise CandidateRejected(f"Candidate does not parse: line {exc.lineno}: {exc.msg}") from exc
+    contract = load_project().candidate
     names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    if REQUIRED_ENTRYPOINT not in names:
-        raise CandidateRejected(f"Candidate must define {REQUIRED_ENTRYPOINT}(claim, db_path) at module level")
+    if contract.entrypoint not in names:
+        raise CandidateRejected(f"Candidate must define {contract.signature} at module level")
 
 
 class CandidateRegistry:
@@ -92,7 +92,7 @@ class CandidateRegistry:
             )
         workspace = run_workspace(run_id, self.workspace_root)
         workspace.mkdir(parents=True, exist_ok=True)
-        (workspace / CANDIDATE_FILENAME).write_bytes(data)
+        (workspace / load_project().candidate.filename).write_bytes(data)
         return {"run_id": run_id, "seq": seq, "sha256": digest, "line_count": len(code.splitlines())}
 
     def latest(self, run_id: str) -> dict[str, Any] | None:

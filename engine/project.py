@@ -1,0 +1,220 @@
+"""Project config: which plug-ins and config a deployment verifies against.
+
+The active project is the YAML file named by EQUIVGATE_PROJECT, or the only plugins/*/project.yaml
+when exactly one plug-in is installed. It names the legacy system, the candidate contract, the state adapter, the input
+sets, the comparison spec, coverage partitions, the rule registry and the generator's briefs.
+Its hash (config plus every rule file) is pinned into each run, so evidence always says which
+configuration it was produced under.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from engine.comparison import ComparisonSpec
+from engine.plugins import (
+    FixtureInputSource,
+    LegacyWithParamsOracle,
+    PythonFunctionSystem,
+    SandboxedPythonSystem,
+    SqliteFileState,
+    import_object,
+)
+from engine.rules import Rule, load_rules
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+PLUGINS_DIR = ROOT_DIR / "plugins"
+
+
+class ProjectConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class CandidateContract:
+    filename: str
+    entrypoint: str
+    signature: str
+    template: Path | None
+
+
+@dataclass
+class Project:
+    path: Path
+    config: dict[str, Any]
+    rules: dict[str, Rule]
+    sha256: str
+    legacy: PythonFunctionSystem
+    candidate: CandidateContract
+    state: SqliteFileState
+    inputs: FixtureInputSource
+    oracle: LegacyWithParamsOracle
+    comparison: ComparisonSpec
+    baseline_path: Path
+    generator: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return str(self.config["id"])
+
+    @property
+    def title(self) -> str:
+        return str(self.config.get("title", self.id))
+
+    @property
+    def case_id_field(self) -> str:
+        return str(self.config["case"]["id_field"])
+
+    @property
+    def case_noun(self) -> str:
+        return str(self.config["case"].get("noun", "case"))
+
+    @property
+    def coverage(self) -> dict[str, Any]:
+        return self.config.get("coverage") or {}
+
+    @property
+    def approver_label(self) -> str:
+        return str((self.config.get("approvals") or {}).get("approver_label", "Approver"))
+
+    def candidate_system(self, code_path: Path) -> SandboxedPythonSystem:
+        return SandboxedPythonSystem(Path(code_path), self.candidate.entrypoint)
+
+    def case_key_tables(self) -> dict[str, str]:
+        """table -> column holding the case id, for tables whose rows each belong to one case."""
+        return {name: spec["case_key"] for name, spec in self.state.tables.items() if spec.get("case_key")}
+
+    def required_boundary_cases(self, rule_ids: list[str] | None = None) -> dict[str, list[Any]]:
+        required: dict[str, list[Any]] = {}
+        for rule in self.rules.values():
+            if rule_ids is not None and rule.id not in rule_ids:
+                continue
+            if rule.boundary_field:
+                values = required.setdefault(rule.boundary_field, [])
+                values.extend(v for v in rule.boundary_values if v not in values)
+        return {f: sorted(v) for f, v in required.items()}
+
+    def rule(self, rule_id: str) -> Rule:
+        if rule_id not in self.rules:
+            raise KeyError(f"Unknown rule '{rule_id}'. Known rules: {sorted(self.rules)}")
+        return self.rules[rule_id]
+
+    def seed(self) -> None:
+        ref = (self.config.get("state") or {}).get("seed")
+        if ref:
+            import_object(ref)()
+
+    def resolve(self, relative: str | Path) -> Path:
+        path = Path(relative)
+        return path if path.is_absolute() else ROOT_DIR / path
+
+    def public_summary(self) -> dict[str, Any]:
+        """What any authenticated user may know about the project (no case data)."""
+        return {
+            "id": self.id,
+            "title": self.title,
+            "sha256": self.sha256,
+            "case": {"id_field": self.case_id_field, "noun": self.case_noun,
+                     "noun_plural": self.config["case"].get("noun_plural", f"{self.case_noun}s")},
+            "candidate": {"filename": self.candidate.filename, "signature": self.candidate.signature},
+            "comparison": {"fields": sorted(self.comparison.output_fields), "drift_field": self.comparison.drift_field},
+            "state_tables": sorted(self.state.tables),
+            "rules": [r.summary() for r in self.rules.values()],
+            "approver_label": self.approver_label,
+        }
+
+
+def _require(config: dict[str, Any], dotted: str) -> Any:
+    node: Any = config
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise ProjectConfigError(f"Project config is missing '{dotted}'")
+        node = node[part]
+    return node
+
+
+def _project_hash(config: dict[str, Any], rules: dict[str, Rule]) -> str:
+    material = {"config": config, "rules": {rid: r.sha256 for rid, r in sorted(rules.items())}}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _build(path: Path) -> Project:
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    for key in ("id", "case.id_field", "systems.legacy.module", "systems.legacy.function", "systems.candidate.filename",
+                "systems.candidate.entrypoint", "state.baseline", "state.tables", "inputs.train",
+                "inputs.holdout_generator", "comparison.outputs.fields", "rules_dir"):
+        _require(config, key)
+    for sys_type, expected in ((config["systems"]["legacy"].get("type", "python_function"), "python_function"),
+                               (config["systems"]["candidate"].get("type", "sandboxed_python"), "sandboxed_python"),
+                               (config["state"].get("type", "sqlite_file"), "sqlite_file")):
+        if sys_type != expected:
+            raise ProjectConfigError(f"Adapter type '{sys_type}' is not available in this build (expected {expected})")
+
+    def resolve(p: str | None) -> Path | None:
+        return (ROOT_DIR / p) if p else None
+
+    legacy_cfg = config["systems"]["legacy"]
+    legacy = PythonFunctionSystem(
+        module=legacy_cfg["module"], function=legacy_cfg["function"], params=dict(legacy_cfg.get("params") or {}),
+        code_dir=resolve(legacy_cfg.get("code_dir")),
+    )
+    cand = config["systems"]["candidate"]
+    rules = load_rules(ROOT_DIR / config["rules_dir"])
+    return Project(
+        path=path,
+        config=config,
+        rules=rules,
+        sha256=_project_hash(config, rules),
+        legacy=legacy,
+        candidate=CandidateContract(
+            filename=cand["filename"], entrypoint=cand["entrypoint"],
+            signature=cand.get("signature", f"{cand['entrypoint']}(case, state_path)"),
+            template=resolve(cand.get("template")),
+        ),
+        state=SqliteFileState(config["state"]["tables"]),
+        inputs=FixtureInputSource(ROOT_DIR / config["inputs"]["train"], config["inputs"]["holdout_generator"]),
+        oracle=LegacyWithParamsOracle(legacy),
+        comparison=ComparisonSpec.from_config(config["comparison"]),
+        baseline_path=ROOT_DIR / config["state"]["baseline"],
+        generator=dict(config.get("generator") or {}),
+    )
+
+
+_CACHE: dict[Path, tuple[float, Project]] = {}
+_LOCK = threading.Lock()
+
+
+def project_path() -> Path:
+    configured = os.getenv("EQUIVGATE_PROJECT")
+    if configured:
+        path = Path(configured)
+        return (path if path.is_absolute() else ROOT_DIR / path).resolve()
+    installed = sorted(PLUGINS_DIR.glob("*/project.yaml"))
+    if len(installed) == 1:
+        return installed[0].resolve()
+    raise ProjectConfigError(
+        "Set EQUIVGATE_PROJECT to the project config to verify against. Installed: "
+        + (", ".join(str(p.relative_to(ROOT_DIR)) for p in installed) or "none")
+    )
+
+
+def load_project(path: str | Path | None = None) -> Project:
+    """The active project (reloaded when its config file changes)."""
+    resolved = Path(path).resolve() if path else project_path()
+    mtime = resolved.stat().st_mtime
+    with _LOCK:
+        cached = _CACHE.get(resolved)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        project = _build(resolved)
+        _CACHE[resolved] = (mtime, project)
+        return project

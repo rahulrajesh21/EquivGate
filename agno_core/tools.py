@@ -1,61 +1,53 @@
-"""Scoped Agno tools for legacy inspection, modern code writing, and HITL compliance."""
+"""Scoped Agno tools for the generator: read the legacy system and rules, read and submit candidates.
+
+What the tools expose comes from the active project config (engine/project.py): which legacy
+files, which documents, which rules and which baseline state. No tool can see holdout cases.
+"""
 
 from __future__ import annotations
 
 import json
 import re
-import sqlite3
-from pathlib import Path
 from typing import Any
 
 from agno.run import RunContext
 from agno.tools import tool
 
 from control.candidates import CandidateRegistry, CandidateRejected
-
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-LEGACY_DIR = ROOT_DIR / "legacy"
-DOCS_DIR = ROOT_DIR / "docs"
-MASTER_DB_PATH = ROOT_DIR / "data" / "legacy_master.db"
+from engine.plugins import StateHandle
+from engine.project import load_project
 
 
 @tool
 def read_legacy_files() -> str:
-    """Read legacy Python modules (entrypoint.py and intake_router.py) as JSON."""
+    """Read the legacy system's source files (as configured for this project) as JSON."""
+    project = load_project()
+    code_dir = project.legacy.code_dir
+    names = project.generator.get("legacy_files") or []
     files: dict[str, str] = {}
-    for path in sorted(LEGACY_DIR.glob("*.py")):
-        files[path.name] = path.read_text(encoding="utf-8")
+    for name in names:
+        path = (code_dir / name).resolve() if code_dir else None
+        if path and code_dir and path.is_relative_to(code_dir.resolve()) and path.is_file():
+            files[name] = path.read_text(encoding="utf-8")
     return json.dumps(files, indent=2)
 
 
 @tool
-def inspect_legacy_db_schema() -> str:
-    """Inspect SQLite table schemas and sample rows from data/legacy_master.db."""
-    conn = sqlite3.connect(str(MASTER_DB_PATH))
-    conn.row_factory = sqlite3.Row
-    try:
-        cur = conn.cursor()
-        tables = cur.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name"
-        ).fetchall()
-        schema_info: dict[str, Any] = {}
-        for row in tables:
-            tname = row["name"]
-            sample = [dict(r) for r in cur.execute(f"SELECT * FROM {tname} LIMIT 3").fetchall()]
-            schema_info[tname] = {"ddl": row["sql"], "sample_rows": sample}
-        return json.dumps(schema_info, indent=2)
-    finally:
-        conn.close()
+def inspect_baseline_state() -> str:
+    """Inspect the baseline state the systems run against: schema and a few sample rows."""
+    project = load_project()
+    return project.state.describe(StateHandle(project.baseline_path))
 
 
 @tool
-def read_regulatory_bulletin() -> str:
-    """Read Regulatory Bulletin 2026-04 from docs/."""
-    bulletin_path = DOCS_DIR / "bulletin_2026_04.md"
-    if not bulletin_path.exists():
-        return "Bulletin 2026-04 not found."
-    return bulletin_path.read_text(encoding="utf-8")
+def read_rules_and_documents() -> str:
+    """Read the project's rule registry and its source documents."""
+    project = load_project()
+    docs: dict[str, Any] = {}
+    for rel in project.generator.get("documents") or []:
+        path = project.resolve(rel)
+        docs[rel] = path.read_text(encoding="utf-8") if path.is_file() else "(missing)"
+    return json.dumps({"rules": [r.raw for r in project.rules.values()], "documents": docs}, indent=2, default=str)
 
 
 def _strip_code_fences(code: str) -> str:
@@ -73,8 +65,8 @@ def _run_id_from(run_context: RunContext | None) -> str | None:
 
 
 @tool
-def read_modern_module(run_context: RunContext | None = None) -> str:
-    """Read this run's latest candidate modern_claims_engine.py, if one has been submitted."""
+def read_candidate(run_context: RunContext | None = None) -> str:
+    """Read this run's latest candidate module, if one has been submitted."""
     run_id = _run_id_from(run_context)
     if run_id is None:
         return "No run is bound to this session; cannot read a candidate."
@@ -86,8 +78,8 @@ def read_modern_module(run_context: RunContext | None = None) -> str:
 
 
 @tool
-def write_modern_module(python_code: str, run_context: RunContext | None = None) -> str:
-    """Submit complete modern_claims_engine.py code as this run's next candidate (stored by hash)."""
+def write_candidate(python_code: str, run_context: RunContext | None = None) -> str:
+    """Submit the complete candidate module as this run's next candidate (stored by hash)."""
     run_id = _run_id_from(run_context)
     if run_id is None:
         return json.dumps({"ok": False, "error": "No run is bound to this session"})

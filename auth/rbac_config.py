@@ -23,6 +23,7 @@ EQUIVGATE_SCOPE_MAPPINGS: dict[str, list[str]] = {
     "POST /api/cutover/commit": ["cutover:commit"],
     "POST /api/releases/*/approve": ["cutover:commit"],
     "GET /api/ledger": ["replay:read"],
+    "GET /api/project": ["replay:read"],
     "GET /api/ledger/verify": ["replay:read"],
 }
 

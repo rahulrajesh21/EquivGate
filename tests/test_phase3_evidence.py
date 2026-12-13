@@ -82,7 +82,7 @@ def test_certified_run_has_a_signed_certificate_anyone_can_verify(client: TestCl
         base64.b64decode(sig["signature"]), body_bytes
     )  # raises if invalid
     body = doc["json"]
-    assert set(body["inputs"]) == {"claims_sha256", "baseline_db_sha256", "legacy_code_sha256"}
+    assert {"train_sha256", "holdout_sha256", "baseline_db_sha256", "legacy_code_sha256"} <= set(body["inputs"])
     assert len(body["modern_artifact"]["sha256"]) == 64
     assert body["evidence"]["ledger_entries"] and body["evidence"]["ledger_head"]["entry_id"] > 0
     assert all(r["ledger_entry_id"] for r in body["replay_iterations"])
@@ -160,10 +160,9 @@ def test_deleting_ledger_entries_is_detected(client: TestClient, certified: str)
 def test_changed_inputs_block_release(client: TestClient, certified: str, monkeypatch: pytest.MonkeyPatch) -> None:
     import control.release as release
 
-    real = release.input_set_hashes()
-    monkeypatch.setattr(release, "input_set_hashes", lambda: {**real, "claims_sha256": "0" * 64})
+    monkeypatch.setattr(release, "legacy_code_sha256", lambda: "0" * 64)
     res = _shadow(client, certified)
-    assert res.status_code == 409 and "inputs" in res.json()["detail"]
+    assert res.status_code == 409 and "Legacy code changed" in res.json()["detail"]
 
 
 # --- The database refuses to change evidence ----------------------------------------------------------
@@ -235,7 +234,7 @@ def test_run_is_not_certified_without_a_signature(client: TestClient, monkeypatc
     run_id = res.json()["run_id"]
     worker = Worker(generator())
     worker.run_once()
-    ruling = {"run_id": run_id, "decision": "ENFORCE_2026_30D", "rationale": "ok"}
+    ruling = {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "ok"}
     assert client.post("/api/compliance/ruling", json=ruling, headers=OFFICER).status_code == 200
     monkeypatch.setattr(signing, "get_signer", no_key)
     worker.run_once()

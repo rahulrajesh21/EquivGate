@@ -9,7 +9,7 @@ from agno.run import RunContext
 from engine.audit_store import AuditStore
 
 
-PRIVILEGED_WRITE_TOOLS = {"commit_cutover_release", "dispatch_payout_batch"}
+PRIVILEGED_WRITE_TOOLS = {"commit_cutover_release"}
 
 
 def write_interception_hook(

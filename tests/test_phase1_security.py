@@ -15,11 +15,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app
+from control.gates import GateError, check_can_start_post_approval
+from control.queue import JobQueue
 from auth.jwt_tokens import JwtConfigError, mint_persona_token, validate_jwt_key
 from auth.route_guard import is_write_allowed
 from control.runs import RunStore
 from engine.audit_store import AuditStore
-from engine.sandbox_runner import docker_command, run_modern_sandbox
+from engine.sandbox_runner import docker_command, run_candidate_sandbox
 from scripts.reset_demo import reset_demo_state
 from tests.fakes import certify_run
 
@@ -36,8 +38,16 @@ AWAITING_REPORT = {
     "regulatory_conflict_count": 3,
     "db_row_mismatch_count": 0,
     "total_dollar_drift": "0.00",
-    "enforce_30d_ruling": False,
+    "approved_rules": [],
+    "awaiting_rules": {"BULLETIN-2026-04-S4.2": 3},
 }
+
+
+def _evidence(store: AuditStore, run_id: str, **overrides: object) -> AuditStore:
+    """Record a training replay and the holdout replay after it, as the worker would."""
+    store.record_replay_run(run_id, 1, {**AWAITING_REPORT, **overrides})
+    store.record_replay_run(run_id, 2, {**AWAITING_REPORT, **overrides, "split": "holdout", "total": 43, "matched": 38})
+    return store
 
 
 @pytest.fixture()
@@ -66,7 +76,7 @@ def _register(
 
 
 def _ruling(run_id: str) -> dict[str, str]:
-    return {"run_id": run_id, "decision": "ENFORCE_2026_30D", "rationale": "Bulletin 2026-04 Sec 4.2"}
+    return {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "Bulletin 2026-04 Sec 4.2"}
 
 
 # --- Identity -----------------------------------------------------------------------------------
@@ -139,18 +149,20 @@ def test_route_guard_rules(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- Loop 2 gate ---------------------------------------------------------------------------------
 
 
-def test_engineer_cannot_start_loop2_without_a_ruling(client: TestClient) -> None:
+def test_clients_cannot_start_loop2(client: TestClient) -> None:
     run_id = "p1-loop2"
-    _register(run_id, state="AWAITING_APPROVAL").record_replay_run(run_id, 1, AWAITING_REPORT)
-    body = {"mode": "SHADOW", "enforce_30d_ruling": True, "run_id": run_id}
-    assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 403
-    assert client.post("/api/runs/start", json={**body, "run_id": "no-such-run"}, headers=ENGINEER).status_code == 404
-    assert client.post("/api/runs/start", json={**body, "run_id": None}, headers=ENGINEER).status_code == 422
+    _evidence(_register(run_id, state="AWAITING_APPROVAL"), run_id)
+    # There is no client flag for Loop 2; an unknown field is refused instead of starting a new run.
+    body = {"mode": "SHADOW", "apply_approved_rules": True, "run_id": run_id}
+    assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 422
+    assert JobQueue().for_run(run_id) == []
+    with pytest.raises(GateError):
+        check_can_start_post_approval(AuditStore(), run_id)  # no approved rules
 
 
 def test_loop1_cannot_reuse_an_existing_run_id(client: TestClient) -> None:
     _register("p1-existing")
-    body = {"mode": "SHADOW", "enforce_30d_ruling": False, "run_id": "p1-existing"}
+    body = {"mode": "SHADOW", "run_id": "p1-existing"}
     assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 409
 
 
@@ -162,19 +174,19 @@ def test_ruling_requires_scope_existing_run_and_awaiting_state(client: TestClien
     assert client.post("/api/compliance/ruling", json=_ruling(run_id), headers=OFFICER).status_code == 404
 
     _register(run_id)  # CREATED: not awaiting approval
-    store = AuditStore()
-    store.record_replay_run(run_id, 1, AWAITING_REPORT)
+    store = _evidence(AuditStore(), run_id)
     assert client.post("/api/compliance/ruling", json=_ruling(run_id), headers=OFFICER).status_code == 409
 
     _register("p1-ruling-bugs", state="AWAITING_APPROVAL")
-    store.record_replay_run("p1-ruling-bugs", 1, {**AWAITING_REPORT, "migration_bug_count": 2})
+    _evidence(store, "p1-ruling-bugs", migration_bug_count=2)
     bad_evidence = client.post("/api/compliance/ruling", json=_ruling("p1-ruling-bugs"), headers=OFFICER)
     assert bad_evidence.status_code == 409 and "evidence" in bad_evidence.text
 
-    _register("p1-ruling-ok", state="AWAITING_APPROVAL").record_replay_run("p1-ruling-ok", 1, AWAITING_REPORT)
+    _evidence(_register("p1-ruling-ok", state="AWAITING_APPROVAL"), "p1-ruling-ok")
     ok = _ruling("p1-ruling-ok")
     assert client.post("/api/compliance/ruling", json=ok, headers=ENGINEER).status_code == 403
-    assert client.post("/api/compliance/ruling", json={**ok, "decision": "WHATEVER"}, headers=OFFICER).status_code == 422
+    assert client.post("/api/compliance/ruling", json={**ok, "rule_id": "WHATEVER"}, headers=OFFICER).status_code == 422
+    assert client.post("/api/compliance/ruling", json={**ok, "decision": "X"}, headers=OFFICER).status_code == 422
     assert client.post("/api/compliance/ruling", json=ok, headers=OFFICER).status_code == 200
     # Duplicate ruling is refused.
     assert client.post("/api/compliance/ruling", json=ok, headers=OFFICER_2).status_code == 409
@@ -182,9 +194,9 @@ def test_ruling_requires_scope_existing_run_and_awaiting_state(client: TestClien
 
 def test_submitter_cannot_approve_own_run(client: TestClient) -> None:
     run_id = "p1-self-approve"
-    _register(
+    _evidence(_register(
         run_id, submitter="demo-compliance_officer", role="compliance_officer", state="AWAITING_APPROVAL"
-    ).record_replay_run(run_id, 1, AWAITING_REPORT)
+    ), run_id)
     res = client.post("/api/compliance/ruling", json=_ruling(run_id), headers=OFFICER)
     assert res.status_code == 403
     assert "Separation of duties" in res.text
@@ -198,19 +210,19 @@ def test_commit_requires_certified_run(client: TestClient) -> None:
     body = {"run_id": run_id, "mode": "SHADOW", "certificate_summary": "x"}
     assert client.post("/api/cutover/commit", json=body, headers=ENGINEER).status_code == 403  # scope
     assert client.post("/api/cutover/commit", json=body, headers=OFFICER).status_code == 404  # unknown run
-    _register(run_id, state="AWAITING_APPROVAL").record_replay_run(run_id, 1, AWAITING_REPORT)
+    _evidence(_register(run_id, state="AWAITING_APPROVAL"), run_id)
     assert client.post("/api/cutover/commit", json=body, headers=OFFICER).status_code == 409  # not certified
     assert AuditStore().get_virtual_writes(run_id) == []
 
 
-def test_30d_equivalence_without_ruling_is_not_certified(client: TestClient) -> None:
+def test_rule_based_equivalence_without_approval_is_not_certified(client: TestClient) -> None:
     run_id = "p1-forged-loop2"
     store = _register(run_id, state="CERTIFIED")
     store.record_replay_run(
         run_id,
         1,
         {**AWAITING_REPORT, "status": "EQUIVALENT", "matched": 50, "regulatory_conflict_count": 0,
-         "enforce_30d_ruling": True},
+         "approved_rules": ["BULLETIN-2026-04-S4.2"], "awaiting_rules": {}},
     )
     body = {"run_id": run_id, "mode": "SHADOW", "certificate_summary": "x"}
     assert client.post("/api/cutover/commit", json=body, headers=OFFICER).status_code == 409
@@ -269,7 +281,7 @@ def test_candidate_cannot_read_secrets_or_reach_the_network(tmp_path: Path, monk
         sqlite3.connect(db).close()
         claim = {"claim_id": "C1", "secret_path": str(secret), "port": server.getsockname()[1]}
 
-        out = run_modern_sandbox([claim], db, engine, backend="local")
+        out = run_candidate_sandbox([claim], db, engine, entrypoint="adjudicate_modern_claim", backend="local")
         assert out["ok"], out
         result = out["results"][0]
         assert result["env_key"] is None
@@ -285,7 +297,7 @@ def test_local_sandbox_is_refused_outside_dev(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv("EQUIVGATE_ENV", "production")
     engine = tmp_path / "e.py"
     engine.write_text("def adjudicate_modern_claim(c, d):\n    return {}\n", encoding="utf-8")
-    out = run_modern_sandbox([], tmp_path / "s.db", engine, backend="local")
+    out = run_candidate_sandbox([], tmp_path / "s.db", engine, entrypoint="adjudicate_modern_claim", backend="local")
     assert out["ok"] is False and "dev-only" in out["error"]
 
 

@@ -1,4 +1,4 @@
-"""Evidence records: replay runs, virtual write ledger and compliance rulings.
+"""Evidence records: replay runs, virtual write ledger and rule approvals (compliance rulings).
 
 Each record is written together with a hash-chained ledger entry in one transaction, and
 the tables themselves reject UPDATE and DELETE. Full replay reports are stored in the
@@ -18,6 +18,7 @@ from sqlalchemy import Connection, Engine, insert, select
 
 from control import db
 from engine import ledger
+from engine.coverage import coverage_summary
 from engine.artifacts import ArtifactStore
 
 REPLAY_ACTOR = "system:replay-engine"
@@ -67,6 +68,7 @@ class AuditStore:
                     insert(db.replay_runs).values(
                         run_id=run_id,
                         iteration=iteration,
+                        split=str(report.get("split") or "train"),
                         ts=_utc_now(),
                         status=str(report["status"]),
                         matched=int(report["matched"]),
@@ -89,8 +91,11 @@ class AuditStore:
                 {
                     "replay_id": replay_id,
                     "iteration": iteration,
+                    "split": str(report.get("split") or "train"),
+                    "coverage": coverage_summary(report.get("coverage")),
                     **summary,
-                    "enforce_30d_ruling": bool(report.get("enforce_30d_ruling")),
+                    "approved_rules": list(report.get("approved_rules") or []),
+                    "awaiting_rules": dict(report.get("awaiting_rules") or {}),
                     "candidate_sha256": report.get("candidate_sha256"),
                     "report_sha256": report_sha,
                     "inputs": report.get("inputs") or {},
@@ -128,22 +133,27 @@ class AuditStore:
     def record_compliance_ruling(
         self,
         run_id: str,
-        decision: str,
+        rule_id: str,
         officer_sub: str,
         rationale: str,
         conn: Connection | None = None,
+        rule_sha256: str | None = None,
+        candidate_sha256: str | None = None,
     ) -> int:
+        """An approval of one registry rule for one run (who, why, which rule version, which candidate)."""
         with self._tx(conn) as c:
             ruling_id = int(
                 c.execute(
                     insert(db.compliance_rulings).values(
-                        ts=_utc_now(), run_id=run_id, decision=decision, officer_sub=officer_sub, rationale=rationale
+                        ts=_utc_now(), run_id=run_id, rule_id=rule_id, rule_sha256=rule_sha256,
+                        candidate_sha256=candidate_sha256, officer_sub=officer_sub, rationale=rationale,
                     )
                 ).inserted_primary_key[0]
             )
             ledger.append(
                 c, run_id, "RULING_RECORDED", officer_sub,
-                {"ruling_id": ruling_id, "decision": decision, "officer_sub": officer_sub, "rationale": rationale},
+                {"ruling_id": ruling_id, "rule_id": rule_id, "rule_sha256": rule_sha256, "officer_sub": officer_sub,
+                 "rationale": rationale, "candidate_sha256": candidate_sha256},
             )
         return ruling_id
 
@@ -157,6 +167,9 @@ class AuditStore:
         t = db.virtual_write_ledger
         return self._rows(select(t).where(t.c.run_id == run_id).order_by(t.c.id))
 
-    def get_compliance_rulings(self, run_id: str) -> list[dict[str, Any]]:
+    def get_compliance_rulings(self, run_id: str, conn: Connection | None = None) -> list[dict[str, Any]]:
         t = db.compliance_rulings
-        return self._rows(select(t).where(t.c.run_id == run_id).order_by(t.c.id))
+        stmt = select(t).where(t.c.run_id == run_id).order_by(t.c.id)
+        if conn is not None:
+            return [dict(r._mapping) for r in conn.execute(stmt)]
+        return self._rows(stmt)

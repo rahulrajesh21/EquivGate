@@ -16,11 +16,13 @@ import {
   fetchRunStatus,
   resetDemo,
   startRun,
-  submitComplianceRuling,
+  submitRuleApproval,
+  fetchProject,
 } from "@/lib/api";
 import type {
   CutoverCertificateResponse,
   DemoTokensResponse,
+  ProjectInfo,
   ReplayReport,
   RoleKey,
   RunStatusResponse,
@@ -40,8 +42,16 @@ export default function HomePage() {
   const [commitFeedback, setCommitFeedback] = useState<string | null>(null);
   const [certificate, setCertificate] = useState<CutoverCertificateResponse | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [project, setProject] = useState<ProjectInfo | null>(null);
 
   const activeToken = tokens ? tokens[activeRole].token : null;
+
+  useEffect(() => {
+    if (!activeToken) return;
+    fetchProject(activeToken)
+      .then(setProject)
+      .catch(() => setProject(null));
+  }, [activeToken]);
 
   useEffect(() => {
     fetchDemoTokens()
@@ -57,7 +67,8 @@ export default function HomePage() {
   }, []);
 
   const latestReport: ReplayReport | null = useMemo(() => {
-    const runs = runStatus?.replay_runs ?? [];
+    // The diff inspector shows training results; holdout results appear as counts in the meter.
+    const runs = (runStatus?.replay_runs ?? []).filter((r) => r.split !== "holdout");
     if (runs.length === 0) return null;
     try {
       return JSON.parse(runs[runs.length - 1].report_json) as ReplayReport;
@@ -85,7 +96,7 @@ export default function HomePage() {
     setCommitFeedback(null);
     setBackendError(null);
     try {
-      const res = await startRun(activeToken, mode, false);
+      const res = await startRun(activeToken, mode);
       setRunId(res.run_id);
       const status = await fetchRunStatus(res.run_id, activeToken);
       setRunStatus(status);
@@ -112,18 +123,14 @@ export default function HomePage() {
     }
   }
 
-  async function handleApproveRuling() {
+  async function handleApproveRule(ruleId: string) {
     if (!activeToken || !runId) return;
     setIsApproving(true);
     setRbacError(null);
     try {
-      await submitComplianceRuling(
-        runId,
-        "ENFORCE_2026_30D",
-        "Approved Bulletin 2026-04 Sec 4.2 30-day filing window.",
-        activeToken
-      );
-      // The server queues Loop 2 when the ruling is approved; just refresh the run's state.
+      const rule = project?.rules.find((r) => r.id === ruleId);
+      await submitRuleApproval(runId, ruleId, `Approved ${ruleId}: ${rule?.title ?? "rule"}.`, activeToken);
+      // The server queues Loop 2 once every rule the evidence waits on is approved; just refresh.
       const status = await fetchRunStatus(runId, activeToken);
       setRunStatus(status);
     } catch (err) {
@@ -173,7 +180,7 @@ export default function HomePage() {
   }
 
   const isRunning = runStatus?.meta?.status === "RUNNING" || isStarting;
-  const approved = (runStatus?.compliance_rulings?.length ?? 0) > 0;
+  const approvedRules = runStatus?.meta?.approved_rules ?? [];
   const canOpenCertificate =
     Boolean(runId) &&
     latestReport?.status === "EQUIVALENT" &&
@@ -218,14 +225,15 @@ export default function HomePage() {
 
         {/* Center Column */}
         <div className="flex flex-col gap-4 lg:col-span-6">
-          <DiffInspector report={latestReport} modernCode={modernCode} />
+          <DiffInspector report={latestReport} modernCode={modernCode} project={project} />
           <ComplianceGateCard
+            project={project}
             conflicts={latestReport?.regulatory_conflicts ?? []}
+            approvedRules={approvedRules}
             activeRole={activeRole}
             submitting={isApproving}
             rbacError={rbacError}
-            approved={approved}
-            onApprove={handleApproveRuling}
+            onApprove={handleApproveRule}
           />
         </div>
 

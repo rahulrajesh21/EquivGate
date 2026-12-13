@@ -11,14 +11,14 @@ from app import app
 from auth.jwt_tokens import mint_persona_token
 from control.worker import Worker
 from scripts.reset_demo import reset_demo_state
-from tests.fakes import generator
+from tests.fakes import generator, latest_replay
 
 
 def test_end_to_end_smoke() -> None:
     reset_summary = reset_demo_state()
     assert reset_summary["ok"] is True
-    assert reset_summary["claims_count"] == 50
-    assert reset_summary["master_policies"] == 15
+    assert reset_summary["train_cases"] == 50
+    assert reset_summary["baseline_rows"]["policy_accumulators"] == 15
 
     client = TestClient(app)
     tokens = client.get("/api/auth/demo-tokens").json()
@@ -39,29 +39,29 @@ def test_end_to_end_smoke() -> None:
     assert worker.run_once() is True
     m = meta(run_id)
     assert m["state"] == "AWAITING_APPROVAL" and m["status"] == "AWAITING_COMPLIANCE_APPROVAL"
-    loop1 = client.get(f"/api/runs/{run_id}/status", headers=eng_headers).json()["replay_runs"][-1]
+    replays = client.get(f"/api/runs/{run_id}/status", headers=eng_headers).json()["replay_runs"]
+    loop1 = latest_replay(replays, "train")
+    holdout1 = latest_replay(replays, "holdout")
+    assert (holdout1["migration_bug_count"], holdout1["db_row_mismatch_count"]) == (0, 0)
+    assert holdout1["regulatory_conflict_count"] > 0  # the 16 and 30 day boundary cases at least
     assert (loop1["matched"], loop1["migration_bug_count"], loop1["regulatory_conflict_count"]) == (47, 0, 3)
     assert loop1["db_row_mismatch_count"] == 0
     assert len(loop1["candidate_sha256"]) == 64
 
     # 3. Compliance gate: engineer 403, compliance officer 200; approval queues Loop 2 server-side.
-    ruling = {"run_id": run_id, "decision": "ENFORCE_2026_30D", "rationale": "Approve Bulletin 2026-04 Sec 4.2."}
+    ruling = {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "Approve Bulletin 2026-04 Sec 4.2."}
     assert client.post("/api/compliance/ruling", json=ruling, headers=eng_headers).status_code == 403
     approved = client.post("/api/compliance/ruling", json=ruling, headers=co_headers)
     assert approved.status_code == 200, approved.text
     assert meta(run_id)["state"] == "APPROVED"
-    # The UI's follow-up call is now a harmless status read.
-    follow_up = client.post(
-        "/api/runs/start", json={"mode": "SHADOW", "enforce_30d_ruling": True, "run_id": run_id}, headers=co_headers
-    )
-    assert follow_up.status_code == 200 and follow_up.json()["state"] == "APPROVED"
-
     # 4. Loop 2: 50/50 parity, $0.00 drift, 0 DB row diffs -> CERTIFIED.
     assert worker.run_once() is True
     status = client.get(f"/api/runs/{run_id}/status", headers=eng_headers).json()
     assert status["meta"]["state"] == "CERTIFIED"
-    loop2 = status["replay_runs"][-1]
+    loop2 = latest_replay(status["replay_runs"], "train")
     assert (loop2["status"], loop2["matched"], loop2["total"]) == ("EQUIVALENT", 50, 50)
+    holdout2 = latest_replay(status["replay_runs"], "holdout")
+    assert holdout2["status"] == "EQUIVALENT" and holdout2["matched"] == holdout2["total"] > 40
     assert loop2["total_dollar_drift"] == "0.00" and loop2["db_row_mismatch_count"] == 0
     assert loop2["candidate_sha256"] != loop1["candidate_sha256"]
     assert [j["status"] for j in status["jobs"]] == ["succeeded", "succeeded"]
@@ -77,8 +77,10 @@ def test_end_to_end_smoke() -> None:
     # 6. Certificate describes the exact candidate the final replay ran.
     cert = client.get(f"/api/certificate/{run_id}", headers=eng_headers).json()
     assert cert["json"]["cutover_ready"] is True
-    assert len(cert["json"]["replay_iterations"]) == 2
-    assert cert["json"]["compliance_ruling"]["decision"] == "ENFORCE_2026_30D"
+    assert [r["split"] for r in cert["json"]["replay_iterations"]] == ["train", "holdout", "train", "holdout"]
+    assert cert["json"]["coverage"]["holdout"]["boundary_cases_complete"] is True
+    [rule] = cert["json"]["rules"]
+    assert rule["id"] == "BULLETIN-2026-04-S4.2" and rule["applied"] and rule["approval"]["officer_sub"] == "demo-compliance_officer"
     assert cert["release_log"][0]["status"] == "INTERCEPTED_SHADOW"
     assert cert["json"]["modern_artifact"]["sha256"] == loop2["candidate_sha256"]
     assert cert["json"]["signature"]["algorithm"] == "Ed25519"
