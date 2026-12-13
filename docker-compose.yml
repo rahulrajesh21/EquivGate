@@ -1,0 +1,21 @@
+# Local Postgres for EquivGate run state, jobs, candidates and evidence.
+#   docker compose up -d
+#   export EQUIVGATE_DATABASE_URL=postgresql+psycopg://equivgate:equivgate@127.0.0.1:5432/equivgate
+# Without it, dev falls back to a SQLite file (data/equivgate.db) with the same schema.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: equivgate
+      POSTGRES_PASSWORD: equivgate  # local dev only
+      POSTGRES_DB: equivgate
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - equivgate-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U equivgate"]
+      interval: 5s
+      retries: 10
+volumes:
+  equivgate-pg:

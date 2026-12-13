@@ -1,0 +1,158 @@
+"use client";
+
+import { useState } from "react";
+import type { ReplayReport } from "@/lib/types";
+
+interface DiffInspectorProps {
+  report: ReplayReport | null;
+  modernCode: string;
+}
+
+type InspectorTab = "claims" | "db" | "code";
+
+export function DiffInspector({ report, modernCode }: DiffInspectorProps) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>("claims");
+
+  const bugs = report?.migration_bugs ?? [];
+  const dbDiffs = report?.db_row_diffs ?? [];
+
+  return (
+    <section className="flex flex-col rounded-lg border border-[#1e2638] bg-[#0b0e14] p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-mono text-xs font-semibold tracking-wider text-slate-300 uppercase">
+          Deterministic Diff Inspector
+        </h2>
+        <div className="flex items-center gap-1 rounded-md border border-[#1e2638] bg-[#050608] p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("claims")}
+            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
+              activeTab === "claims"
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Claim Output Diffs ({bugs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("db")}
+            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
+              activeTab === "db"
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Forked DB Row Diffs ({dbDiffs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("code")}
+            className={`rounded px-2.5 py-1 font-mono text-[11px] transition ${
+              activeTab === "code"
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Generated Code
+          </button>
+        </div>
+      </div>
+
+      {report?.status === "SANDBOX_ERROR" && (
+        <div className="mb-3 rounded border border-rose-500/40 bg-rose-950/30 p-3 font-mono text-xs text-rose-300">
+          <div className="font-semibold uppercase">Sandbox Execution Error</div>
+          <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[11px]">
+            {report.error || "Unknown sandbox failure"}
+          </pre>
+        </div>
+      )}
+
+      {activeTab === "claims" && (
+        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608]">
+          {bugs.length === 0 ? (
+            <div className="p-4 font-mono text-xs text-slate-400">
+              {report ? "0 migration output diffs detected." : "Start a proof run to inspect claim output diffs."}
+            </div>
+          ) : (
+            <table className="w-full text-left font-mono text-xs">
+              <thead className="border-b border-[#1e2638] bg-[#0b0e14] text-[11px] text-slate-400">
+                <tr>
+                  <th className="px-3 py-2">Claim ID</th>
+                  <th className="px-3 py-2">Legacy Payout</th>
+                  <th className="px-3 py-2">Modern Payout</th>
+                  <th className="px-3 py-2">Delta</th>
+                  <th className="px-3 py-2">Status / Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e2638]">
+                {bugs.map((bug) => {
+                  const expPayout = String(bug.expected?.payout_amount ?? "-");
+                  const actPayout = String(bug.actual?.payout_amount ?? "-");
+                  const expReason = String(bug.expected?.reason_code ?? "-");
+                  const actReason = String(bug.actual?.reason_code ?? "-");
+                  return (
+                    <tr key={bug.claim_id} className="hover:bg-[#0b0e14]/70">
+                      <td className="px-3 py-2 text-sky-300">{bug.claim_id}</td>
+                      <td className="px-3 py-2 text-emerald-300">${expPayout}</td>
+                      <td className="px-3 py-2 text-rose-300">${actPayout}</td>
+                      <td className="px-3 py-2 text-amber-300">${bug.payout_drift ?? "0.00"}</td>
+                      <td className="px-3 py-2 text-[11px] text-slate-300">
+                        {expReason} vs {actReason}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {activeTab === "db" && (
+        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608]">
+          {dbDiffs.length === 0 ? (
+            <div className="p-4 font-mono text-xs text-slate-400">
+              {report
+                ? "policy_accumulators and claim_ledger are at 100% row parity."
+                : "Start a proof run to inspect forked SQLite row diffs."}
+            </div>
+          ) : (
+            <table className="w-full text-left font-mono text-xs">
+              <thead className="border-b border-[#1e2638] bg-[#0b0e14] text-[11px] text-slate-400">
+                <tr>
+                  <th className="px-3 py-2">Table</th>
+                  <th className="px-3 py-2">Primary Key</th>
+                  <th className="px-3 py-2">Legacy Row</th>
+                  <th className="px-3 py-2">Modern Row</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1e2638]">
+                {dbDiffs.map((d) => (
+                  <tr key={`${d.table}-${d.primary_key}`} className="align-top hover:bg-[#0b0e14]/70">
+                    <td className="px-3 py-2 text-sky-300">{d.table}</td>
+                    <td className="px-3 py-2 text-slate-200">{d.primary_key}</td>
+                    <td className="px-3 py-2 text-[11px] text-emerald-300">
+                      <pre className="whitespace-pre-wrap">{JSON.stringify(d.expected, null, 2)}</pre>
+                    </td>
+                    <td className="px-3 py-2 text-[11px] text-rose-300">
+                      <pre className="whitespace-pre-wrap">{JSON.stringify(d.actual, null, 2)}</pre>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {activeTab === "code" && (
+        <div className="max-h-[340px] overflow-auto rounded-md border border-[#1e2638] bg-[#050608] p-3">
+          <pre className="font-mono text-[11px] leading-relaxed text-slate-200">
+            {modernCode || "# workspace/modern_claims_engine.py has not been generated yet."}
+          </pre>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -4,3 +4,9 @@ data/clones/
 .env
 __pycache__/
 frontend/node_modules/
+data/*.db-shm
+data/*.db-wal
+data/artifacts/
+workspace/runs/
+data/*.pem
+data/ledger-export/
