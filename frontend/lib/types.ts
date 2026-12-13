@@ -269,6 +269,15 @@ export interface SwarmCritique {
   evidence?: Record<string, unknown>;
 }
 
+export interface SwarmReviewNote {
+  attempt: number;
+  mode: "advisory" | "probe";
+  outcome: "diverges" | "equal" | "concern" | "inconclusive" | "not_callable" | "reviewer_error";
+  function?: string;
+  concern?: string;
+  calls?: { call: string; legacy?: string; modern?: string; same?: boolean | null; error?: string }[];
+}
+
 export interface SwarmTask {
   task_id: string;
   title: string;

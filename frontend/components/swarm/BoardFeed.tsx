@@ -69,7 +69,10 @@ export function BoardFeed({ messages, inboxOf, onClearInbox, onShowInGraph }: Bo
 }
 
 function Post({ message, onShowInGraph }: { message: SwarmMessage; onShowInGraph: () => void }) {
-  const [open, setOpen] = useState(message.kind === "critique" || message.kind === "escalation");
+  const [open, setOpen] = useState(
+    message.kind === "critique" || message.kind === "escalation" ||
+      (message.kind === "review_note" && message.payload?.outcome === "diverges")
+  );
   const escalated = message.status === "ESCALATED";
   return (
     <div

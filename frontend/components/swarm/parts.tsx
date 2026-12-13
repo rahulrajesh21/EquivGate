@@ -1,6 +1,6 @@
 "use client";
 
-import type { SwarmCritique, SwarmMessage, SwarmPlan } from "@/lib/types";
+import type { SwarmCritique, SwarmMessage, SwarmPlan, SwarmReviewNote } from "@/lib/types";
 import { Avatar, TaskStatus } from "../ui";
 import { roleOf, type AgentActivity, type Role } from "./model";
 
@@ -106,7 +106,7 @@ export function CritiqueView({ critique }: { critique: SwarmCritique }) {
     <div className="rounded-md border border-line bg-surface-2">
       <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] text-fg-3">
         <TaskStatus status="REVISION_REQUESTED" withLabel={false} />
-        Critique · attempt {critique.attempt} · {critique.check} check
+        Critique · attempt {critique.attempt} · {critique.check === "review" ? "reviewer call, confirmed in the sandbox" : `${critique.check} check`}
       </div>
       <dl className="grid grid-cols-[104px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-3 py-2 text-[12.5px]">
         {rows.map(([label, value]) => (
@@ -118,6 +118,52 @@ export function CritiqueView({ critique }: { critique: SwarmCritique }) {
           </div>
         ))}
       </dl>
+    </div>
+  );
+}
+
+const REVIEW_OUTCOME: Record<string, { label: string; color: string }> = {
+  diverges: { label: "Differs", color: "var(--color-st-urgent)" },
+  equal: { label: "Same result", color: "var(--color-st-review)" },
+  concern: { label: "Concern only", color: "var(--color-fg-3)" },
+  inconclusive: { label: "Not compared", color: "var(--color-st-warn)" },
+  not_callable: { label: "Not callable", color: "var(--color-st-warn)" },
+  reviewer_error: { label: "Reviewer failed", color: "var(--color-st-warn)" },
+};
+
+export function reviewOutcome(outcome: string | undefined) {
+  return REVIEW_OUTCOME[outcome ?? ""] ?? REVIEW_OUTCOME.concern;
+}
+
+/** A reviewer's proposal and what each call returned on the legacy and the ported function. */
+export function ReviewNoteView({ note }: { note: SwarmReviewNote }) {
+  const outcome = reviewOutcome(note.outcome);
+  return (
+    <div className="rounded-md border border-line bg-surface-2">
+      <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] text-fg-3">
+        <span className="h-2 w-2 rounded-full" style={{ background: outcome.color }} />
+        <span className="text-fg-2">{outcome.label}</span>· attempt {note.attempt} ·{" "}
+        {note.mode === "probe" ? "a confirmed difference is a critique" : "advisory only"}
+      </div>
+      <div className="space-y-2 px-3 py-2 text-[12.5px]">
+        {note.function && <div className="font-mono text-fg">{note.function}</div>}
+        {note.concern && <p className="text-fg-2 [overflow-wrap:anywhere]">{note.concern}</p>}
+        {(note.calls ?? []).map((call, i) => (
+          <div key={i} className="rounded border border-line bg-sidebar px-2.5 py-1.5 font-mono text-[11.5px]">
+            <div className="text-fg [overflow-wrap:anywhere]">{call.call}</div>
+            {call.error ? (
+              <div className="text-st-warn [overflow-wrap:anywhere]">{call.error}</div>
+            ) : (
+              <dl className="mt-1 grid grid-cols-[52px_minmax(0,1fr)] gap-x-2 text-fg-2">
+                <dt className="text-fg-3">legacy</dt>
+                <dd className="[overflow-wrap:anywhere]">{call.legacy}</dd>
+                <dt className="text-fg-3">port</dt>
+                <dd className={`[overflow-wrap:anywhere] ${call.same === false ? "text-[#f2a7a7]" : ""}`}>{call.modern}</dd>
+              </dl>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -148,6 +194,7 @@ export function MessageDetails({ message }: { message: SwarmMessage }) {
   const payload = message.payload as Record<string, unknown>;
   if (message.kind === "plan" && payload.plan) return <PlanView plan={payload.plan as SwarmPlan} />;
   if (payload.critique) return <CritiqueView critique={payload.critique as SwarmCritique} />;
+  if (message.kind === "review_note") return <ReviewNoteView note={payload as unknown as SwarmReviewNote} />;
   if (message.kind === "submission") return <DiffView diff={String(payload.diff ?? "")} />;
   if (message.kind === "assignment") {
     const task = (payload.task ?? {}) as { owned_files?: string[]; contract?: Record<string, unknown> };
@@ -180,6 +227,7 @@ export function detailLabel(message: SwarmMessage): string {
   if (message.payload?.critique) return "Critique";
   if (message.kind === "submission") return "Diff";
   if (message.kind === "assignment") return "Task payload";
+  if (message.kind === "review_note") return `Review · ${reviewOutcome(String(message.payload?.outcome)).label}`;
   return "Details";
 }
 
@@ -200,7 +248,9 @@ export function Routing({ message }: { message: SwarmMessage }) {
           ))}
         </>
       ) : (
-        <span className="text-[12px] text-fg-3">posted to the board</span>
+        <span className="text-[12px] text-fg-3">
+          {message.kind === "review_note" ? "reviewer note, for humans" : "posted to the board"}
+        </span>
       )}
     </span>
   );
