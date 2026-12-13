@@ -1,0 +1,9 @@
+"""Test environment: dev mode with a strong throwaway JWT key, set before the app is imported."""
+
+from __future__ import annotations
+
+import os
+import secrets
+
+os.environ.setdefault("EQUIVGATE_ENV", "dev")
+os.environ.setdefault("JWT_VERIFICATION_KEY", secrets.token_urlsafe(48))

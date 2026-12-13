@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
+from control.candidates import CandidateRegistry
+from control.runs import RunStore
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
 from engine.forked_replay import run_forked_replay
@@ -273,30 +275,26 @@ def test_compliant_30d_engine_hits_full_parity_and_builds_certificate(tmp_path: 
     assert report["db_row_mismatch_count"] == 0
     assert report["total_dollar_drift"] == "0.00"
 
+    # Evidence goes through the ledger: register the run and candidate, then the replay of that candidate.
     store = AuditStore(db_path=tmp_path / "audit.db")
-    store.record_replay_run("test_compliant", 1, report)
-    store.record_virtual_write(
-        run_id="test_compliant",
-        mode="SHADOW",
-        tool_name="commit_cutover_release",
-        actor_role="engineer",
-        args={"release": "v1"},
-        status="BLOCKED_SHADOW",
+    assert RunStore(store.engine).create("test_compliant", "demo-engineer", "engineer", "SHADOW")
+    candidate = CandidateRegistry(store.engine, workspace_root=tmp_path / "ws").submit(
+        "test_compliant", COMPLIANT_30D_ENGINE, source="test"
     )
+    report["candidate_sha256"] = candidate["sha256"]
+    store.record_replay_run("test_compliant", 1, report)
     ruling_id = store.record_compliance_ruling(
         run_id="test_compliant",
-        decision="APPROVED_30D_RULING",
+        decision="ENFORCE_2026_30D",
         officer_sub="compliance_officer_1",
         rationale="Bulletin 2026-04 Sec 4.2 verified.",
     )
     assert ruling_id == 1
 
-    cert = build_cutover_certificate(
-        run_id="test_compliant",
-        audit_store=store,
-        modern_engine_path=engine_file,
-    )
+    cert = build_cutover_certificate(run_id="test_compliant", audit_store=store)
     assert cert["json"]["cutover_ready"] is True
+    assert cert["json"]["signature"] is None  # preview: only the worker issues signed certificates
     assert cert["json"]["compliance_ruling"]["id"] == 1
-    assert len(cert["json"]["virtual_write_ledger"]) == 1
+    assert cert["json"]["modern_artifact"]["sha256"] == candidate["sha256"]
+    assert set(cert["json"]["inputs"]) == {"claims_sha256", "baseline_db_sha256", "legacy_code_sha256"}
     assert "50/50" in cert["markdown"]

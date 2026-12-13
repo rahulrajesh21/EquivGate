@@ -1,0 +1,251 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CertificateModal } from "@/components/CertificateModal";
+import { ComplianceGateCard } from "@/components/ComplianceGateCard";
+import { DiffInspector } from "@/components/DiffInspector";
+import { EquivalenceMeter } from "@/components/EquivalenceMeter";
+import { RoleSwitcher } from "@/components/RoleSwitcher";
+import { VirtualLedgerPanel } from "@/components/VirtualLedgerPanel";
+import {
+  ApiError,
+  commitCutover,
+  fetchCertificate,
+  fetchDemoTokens,
+  fetchModernCode,
+  fetchRunStatus,
+  resetDemo,
+  startRun,
+  submitComplianceRuling,
+} from "@/lib/api";
+import type {
+  CutoverCertificateResponse,
+  DemoTokensResponse,
+  ReplayReport,
+  RoleKey,
+  RunStatusResponse,
+  RuntimeMode,
+} from "@/lib/types";
+
+export default function HomePage() {
+  const [tokens, setTokens] = useState<DemoTokensResponse | null>(null);
+  const [activeRole, setActiveRole] = useState<RoleKey>("engineer");
+  const [mode, setMode] = useState<RuntimeMode>("SHADOW");
+  const [runId, setRunId] = useState<string | null>(null);
+  const [runStatus, setRunStatus] = useState<RunStatusResponse | null>(null);
+  const [modernCode, setModernCode] = useState<string>("");
+  const [isStarting, setIsStarting] = useState(false);
+  const [isApproving, setIsApproving] = useState(false);
+  const [rbacError, setRbacError] = useState<string | null>(null);
+  const [commitFeedback, setCommitFeedback] = useState<string | null>(null);
+  const [certificate, setCertificate] = useState<CutoverCertificateResponse | null>(null);
+  const [backendError, setBackendError] = useState<string | null>(null);
+
+  const activeToken = tokens ? tokens[activeRole].token : null;
+
+  useEffect(() => {
+    fetchDemoTokens()
+      .then((data) => {
+        setTokens(data);
+        setBackendError(null);
+      })
+      .catch((err) => {
+        setBackendError(
+          `Backend unreachable at http://localhost:7777 (${err instanceof Error ? err.message : String(err)})`
+        );
+      });
+  }, []);
+
+  const latestReport: ReplayReport | null = useMemo(() => {
+    const runs = runStatus?.replay_runs ?? [];
+    if (runs.length === 0) return null;
+    try {
+      return JSON.parse(runs[runs.length - 1].report_json) as ReplayReport;
+    } catch {
+      return null;
+    }
+  }, [runStatus]);
+
+  const handleStatusUpdate = useCallback(
+    (status: RunStatusResponse) => {
+      setRunStatus(status);
+      if (activeToken && status.run_id) {
+        fetchModernCode(activeToken, status.run_id)
+          .then((res) => setModernCode(res.code))
+          .catch(() => {});
+      }
+    },
+    [activeToken]
+  );
+
+  async function handleStartRun() {
+    if (!activeToken) return;
+    setIsStarting(true);
+    setRbacError(null);
+    setCommitFeedback(null);
+    setBackendError(null);
+    try {
+      const res = await startRun(activeToken, mode, false);
+      setRunId(res.run_id);
+      const status = await fetchRunStatus(res.run_id, activeToken);
+      setRunStatus(status);
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsStarting(false);
+    }
+  }
+
+  async function handleResetDemo() {
+    if (!activeToken) return;
+    setRbacError(null);
+    setCommitFeedback(null);
+    setCertificate(null);
+    setBackendError(null);
+    try {
+      await resetDemo(activeToken);
+      setRunId(null);
+      setRunStatus(null);
+      setModernCode("");
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleApproveRuling() {
+    if (!activeToken || !runId) return;
+    setIsApproving(true);
+    setRbacError(null);
+    try {
+      await submitComplianceRuling(
+        runId,
+        "ENFORCE_2026_30D",
+        "Approved Bulletin 2026-04 Sec 4.2 30-day filing window.",
+        activeToken
+      );
+      // The server queues Loop 2 when the ruling is approved; just refresh the run's state.
+      const status = await fetchRunStatus(runId, activeToken);
+      setRunStatus(status);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setRbacError(`HTTP 403 Forbidden: ${err.body}`);
+      } else {
+        setRbacError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setIsApproving(false);
+    }
+  }
+
+  async function handleTriggerCutoverCommit() {
+    if (!activeToken) return;
+    const targetRunId = runId || "manual-check";
+    setCommitFeedback(null);
+    try {
+      const res = await commitCutover(
+        targetRunId,
+        mode,
+        `Cutover release for ${targetRunId}`,
+        activeToken
+      );
+      setCommitFeedback(JSON.stringify(res));
+      if (runId) {
+        const status = await fetchRunStatus(runId, activeToken);
+        setRunStatus(status);
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setCommitFeedback(`HTTP ${err.status}: ${err.body}`);
+      } else {
+        setCommitFeedback(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  async function handleOpenCertificate() {
+    if (!activeToken || !runId) return;
+    try {
+      const cert = await fetchCertificate(runId, activeToken);
+      setCertificate(cert);
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const isRunning = runStatus?.meta?.status === "RUNNING" || isStarting;
+  const approved = (runStatus?.compliance_rulings?.length ?? 0) > 0;
+  const canOpenCertificate =
+    Boolean(runId) &&
+    latestReport?.status === "EQUIVALENT" &&
+    latestReport.matched === latestReport.total;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#050608] text-[#e6edf3]">
+      <RoleSwitcher
+        tokens={tokens}
+        activeRole={activeRole}
+        onRoleChange={(r) => {
+          setActiveRole(r);
+          setRbacError(null);
+        }}
+        mode={mode}
+        onModeChange={setMode}
+        isRunning={isRunning}
+        onStartRun={handleStartRun}
+        onResetDemo={handleResetDemo}
+        runId={runId}
+      />
+
+      {backendError && (
+        <div className="mx-auto mt-3 w-full max-w-[1600px] px-5">
+          <div className="rounded border border-amber-500/50 bg-amber-950/30 px-4 py-2 font-mono text-xs text-amber-200">
+            {backendError}
+          </div>
+        </div>
+      )}
+
+      <main className="mx-auto grid w-full max-w-[1600px] flex-1 grid-cols-1 gap-4 p-5 lg:grid-cols-12">
+        {/* Left Column */}
+        <div className="lg:col-span-3">
+          <EquivalenceMeter
+            runId={runId}
+            token={activeToken}
+            runStatus={runStatus}
+            latestReport={latestReport}
+            onStatusUpdate={handleStatusUpdate}
+          />
+        </div>
+
+        {/* Center Column */}
+        <div className="flex flex-col gap-4 lg:col-span-6">
+          <DiffInspector report={latestReport} modernCode={modernCode} />
+          <ComplianceGateCard
+            conflicts={latestReport?.regulatory_conflicts ?? []}
+            activeRole={activeRole}
+            submitting={isApproving}
+            rbacError={rbacError}
+            approved={approved}
+            onApprove={handleApproveRuling}
+          />
+        </div>
+
+        {/* Right Column */}
+        <div className="lg:col-span-3">
+          <VirtualLedgerPanel
+            entries={runStatus?.virtual_writes ?? []}
+            mode={mode}
+            canOpenCertificate={canOpenCertificate}
+            onTriggerCutoverCommit={handleTriggerCutoverCommit}
+            onOpenCertificate={handleOpenCertificate}
+            commitFeedback={commitFeedback}
+          />
+        </div>
+      </main>
+
+      <CertificateModal
+        certificate={certificate}
+        onClose={() => setCertificate(null)}
+      />
+    </div>
+  );
+}

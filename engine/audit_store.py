@@ -1,16 +1,30 @@
-"""SQLite audit store for replay runs, virtual write ledger, and compliance rulings."""
+"""Evidence records: replay runs, virtual write ledger and compliance rulings.
+
+Each record is written together with a hash-chained ledger entry in one transaction, and
+the tables themselves reject UPDATE and DELETE. Full replay reports are stored in the
+artifact store by hash; the ledger entry carries that hash. Every write takes an optional
+``conn`` so callers can record evidence in the same transaction as a run state change.
+"""
 
 from __future__ import annotations
 
 import json
-import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
+from sqlalchemy import Connection, Engine, insert, select
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_AUDIT_DB = ROOT_DIR / "data" / "equivgate_audit.db"
+from control import db
+from engine import ledger
+from engine.artifacts import ArtifactStore
+
+REPLAY_ACTOR = "system:replay-engine"
+REPLAY_SUMMARY_FIELDS = (
+    "status", "matched", "total", "migration_bug_count", "regulatory_conflict_count",
+    "db_row_mismatch_count", "total_dollar_drift",
+)
 
 
 def _utc_now() -> str:
@@ -18,100 +32,71 @@ def _utc_now() -> str:
 
 
 class AuditStore:
-    """Manages data/equivgate_audit.db tables deterministically."""
+    """Append-only evidence records for runs."""
 
-    def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path else DEFAULT_AUDIT_DB
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+    def __init__(self, db_path: str | Path | None = None, url: str | None = None, engine: Engine | None = None) -> None:
+        if engine is not None:
+            self.engine = engine
+        else:
+            self.engine = db.get_engine(url or (db.sqlite_url(db_path) if db_path else None))
+        self.artifacts = ArtifactStore()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _tx(self, conn: Connection | None) -> Iterator[Connection]:
+        if conn is not None:
+            yield conn
+        else:
+            with ledger.transaction(self.engine) as own:
+                yield own
 
-    def _init_schema(self) -> None:
-        conn = self._connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS replay_runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    run_id TEXT NOT NULL,
-                    iteration INTEGER NOT NULL,
-                    ts TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    matched INTEGER NOT NULL,
-                    total INTEGER NOT NULL,
-                    migration_bug_count INTEGER NOT NULL,
-                    regulatory_conflict_count INTEGER NOT NULL,
-                    db_row_mismatch_count INTEGER NOT NULL,
-                    total_dollar_drift TEXT NOT NULL,
-                    report_json TEXT NOT NULL
-                )
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS virtual_write_ledger (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    mode TEXT NOT NULL,
-                    tool_name TEXT NOT NULL,
-                    actor_role TEXT NOT NULL,
-                    args_json TEXT NOT NULL,
-                    status TEXT NOT NULL
-                )
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS compliance_rulings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    decision TEXT NOT NULL,
-                    officer_sub TEXT NOT NULL,
-                    rationale TEXT NOT NULL
-                )
-                """
-            )
-            conn.commit()
-        finally:
-            conn.close()
+    def _rows(self, stmt: Any) -> list[dict[str, Any]]:
+        with self.engine.connect() as conn:
+            return [dict(r._mapping) for r in conn.execute(stmt)]
 
-    def record_replay_run(self, run_id: str, iteration: int, report: dict[str, Any]) -> int:
-        conn = self._connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO replay_runs (
-                    run_id, iteration, ts, status, matched, total,
-                    migration_bug_count, regulatory_conflict_count,
-                    db_row_mismatch_count, total_dollar_drift, report_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    iteration,
-                    _utc_now(),
-                    str(report["status"]),
-                    int(report["matched"]),
-                    int(report["total"]),
-                    int(report["migration_bug_count"]),
-                    int(report["regulatory_conflict_count"]),
-                    int(report["db_row_mismatch_count"]),
-                    str(report["total_dollar_drift"]),
-                    json.dumps(report),
-                ),
+    # -- writes ------------------------------------------------------------------------------
+
+    def record_replay_run(
+        self, run_id: str, iteration: int, report: dict[str, Any], conn: Connection | None = None
+    ) -> int:
+        report_bytes = ledger.canonical_json(report)
+        report_sha = self.artifacts.put(report_bytes)
+        summary = {k: report[k] for k in REPLAY_SUMMARY_FIELDS}
+        with self._tx(conn) as c:
+            replay_id = int(
+                c.execute(
+                    insert(db.replay_runs).values(
+                        run_id=run_id,
+                        iteration=iteration,
+                        ts=_utc_now(),
+                        status=str(report["status"]),
+                        matched=int(report["matched"]),
+                        total=int(report["total"]),
+                        migration_bug_count=int(report["migration_bug_count"]),
+                        regulatory_conflict_count=int(report["regulatory_conflict_count"]),
+                        db_row_mismatch_count=int(report["db_row_mismatch_count"]),
+                        total_dollar_drift=str(report["total_dollar_drift"]),
+                        candidate_sha256=report.get("candidate_sha256"),
+                        report_sha256=report_sha,
+                        report_json=report_bytes.decode("utf-8"),
+                    )
+                ).inserted_primary_key[0]
             )
-            conn.commit()
-            return int(cur.lastrowid)
-        finally:
-            conn.close()
+            ledger.append(
+                c,
+                run_id,
+                "REPLAY_RECORDED",
+                REPLAY_ACTOR,
+                {
+                    "replay_id": replay_id,
+                    "iteration": iteration,
+                    **summary,
+                    "enforce_30d_ruling": bool(report.get("enforce_30d_ruling")),
+                    "candidate_sha256": report.get("candidate_sha256"),
+                    "report_sha256": report_sha,
+                    "inputs": report.get("inputs") or {},
+                },
+            )
+        return replay_id
 
     def record_virtual_write(
         self,
@@ -121,30 +106,24 @@ class AuditStore:
         actor_role: str,
         args: dict[str, Any],
         status: str,
+        conn: Connection | None = None,
+        actor_sub: str | None = None,
     ) -> int:
-        conn = self._connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO virtual_write_ledger (
-                    ts, run_id, mode, tool_name, actor_role, args_json, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    _utc_now(),
-                    run_id,
-                    mode,
-                    tool_name,
-                    actor_role,
-                    json.dumps(args),
-                    status,
-                ),
+        with self._tx(conn) as c:
+            write_id = int(
+                c.execute(
+                    insert(db.virtual_write_ledger).values(
+                        ts=_utc_now(), run_id=run_id, mode=mode, tool_name=tool_name, actor_role=actor_role,
+                        args_json=json.dumps(args), status=status,
+                    )
+                ).inserted_primary_key[0]
             )
-            conn.commit()
-            return int(cur.lastrowid)
-        finally:
-            conn.close()
+            ledger.append(
+                c, run_id, "WRITE_RECORDED", actor_sub or actor_role,
+                {"write_id": write_id, "mode": mode, "tool_name": tool_name, "actor_role": actor_role,
+                 "args": args, "status": status},
+            )
+        return write_id
 
     def record_compliance_ruling(
         self,
@@ -152,52 +131,32 @@ class AuditStore:
         decision: str,
         officer_sub: str,
         rationale: str,
+        conn: Connection | None = None,
     ) -> int:
-        conn = self._connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                INSERT INTO compliance_rulings (
-                    ts, run_id, decision, officer_sub, rationale
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (_utc_now(), run_id, decision, officer_sub, rationale),
+        with self._tx(conn) as c:
+            ruling_id = int(
+                c.execute(
+                    insert(db.compliance_rulings).values(
+                        ts=_utc_now(), run_id=run_id, decision=decision, officer_sub=officer_sub, rationale=rationale
+                    )
+                ).inserted_primary_key[0]
             )
-            conn.commit()
-            return int(cur.lastrowid)
-        finally:
-            conn.close()
+            ledger.append(
+                c, run_id, "RULING_RECORDED", officer_sub,
+                {"ruling_id": ruling_id, "decision": decision, "officer_sub": officer_sub, "rationale": rationale},
+            )
+        return ruling_id
+
+    # -- reads -------------------------------------------------------------------------------
 
     def get_replay_runs(self, run_id: str) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM replay_runs WHERE run_id = ? ORDER BY iteration ASC, id ASC",
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        finally:
-            conn.close()
+        t = db.replay_runs
+        return self._rows(select(t).where(t.c.run_id == run_id).order_by(t.c.iteration, t.c.id))
 
     def get_virtual_writes(self, run_id: str) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM virtual_write_ledger WHERE run_id = ? ORDER BY id ASC",
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        finally:
-            conn.close()
+        t = db.virtual_write_ledger
+        return self._rows(select(t).where(t.c.run_id == run_id).order_by(t.c.id))
 
     def get_compliance_rulings(self, run_id: str) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT * FROM compliance_rulings WHERE run_id = ? ORDER BY id ASC",
-                (run_id,),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        finally:
-            conn.close()
+        t = db.compliance_rulings
+        return self._rows(select(t).where(t.c.run_id == run_id).order_by(t.c.id))

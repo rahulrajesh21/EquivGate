@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -18,6 +19,28 @@ DEFAULT_MASTER_DB = ROOT_DIR / "data" / "legacy_master.db"
 DEFAULT_CLONES_DIR = ROOT_DIR / "data" / "clones"
 DEFAULT_CLAIMS_PATH = ROOT_DIR / "fixtures" / "claims_50.json"
 DEFAULT_MODERN_ENGINE = ROOT_DIR / "workspace" / "modern_claims_engine.py"
+
+
+LEGACY_CODE_DIR = ROOT_DIR / "legacy"
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def input_set_hashes(
+    claims_file: Path | None = None, master_db: Path | None = None, legacy_dir: Path | None = None
+) -> dict[str, str]:
+    """Hashes of everything a replay's verdict depends on besides the candidate."""
+    legacy = legacy_dir or LEGACY_CODE_DIR
+    legacy_digest = hashlib.sha256()
+    for path in sorted(legacy.glob("*.py")):
+        legacy_digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return {
+        "claims_sha256": _file_sha256(claims_file or DEFAULT_CLAIMS_PATH),
+        "baseline_db_sha256": _file_sha256(master_db or DEFAULT_MASTER_DB),
+        "legacy_code_sha256": legacy_digest.hexdigest(),
+    }
 
 
 def snapshot_database(db_path: str | Path) -> dict[str, list[dict[str, Any]]]:
@@ -64,6 +87,7 @@ def run_forked_replay(
     claims_file = Path(claims_path) if claims_path else DEFAULT_CLAIMS_PATH
     modern_file = Path(modern_engine_path) if modern_engine_path else DEFAULT_MODERN_ENGINE
 
+    inputs = input_set_hashes(claims_file, master_db)
     target_clones_dir.mkdir(parents=True, exist_ok=True)
     legacy_clone = target_clones_dir / f"run_{run_id}_iter_{iteration}_legacy.db"
     modern_clone = target_clones_dir / f"run_{run_id}_iter_{iteration}_modern.db"
@@ -109,6 +133,7 @@ def run_forked_replay(
             "db_row_diffs": [],
             "regulatory_conflicts": [],
             "error": sandbox_out.get("error", "Unknown sandbox error"),
+            "inputs": inputs,
             "legacy_clone_path": str(legacy_clone),
             "modern_clone_path": str(modern_clone),
         }
@@ -128,6 +153,7 @@ def run_forked_replay(
     )
     report["run_id"] = run_id
     report["iteration"] = iteration
+    report["inputs"] = inputs
     report["enforce_30d_ruling"] = enforce_30d_ruling
     report["legacy_clone_path"] = str(legacy_clone)
     report["modern_clone_path"] = str(modern_clone)
