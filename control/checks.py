@@ -98,6 +98,20 @@ def _difference(diff: dict[str, Any], old_name: str = "old") -> str:
     return "\n".join(lines)
 
 
+def _web_difference(diff: dict[str, Any]) -> str:
+    lines = [f"{diff['part']}, {diff['where']}"] + ([f"  sent: {_clip(diff['sent'], 300)}"] if diff["sent"] is not None else [])
+    return "\n".join([*lines, f"  {diff['what']}: old {_clip(diff['old'], 200)}, new {_clip(diff['new'], 200)}"])
+
+
+def _web_counts(web: dict[str, Any] | None) -> str:
+    if not web or web["error"]:
+        return ""
+    answers = sum(web["requests"][split]["different"] for split in ("training", "hidden"))
+    screens = sum(web["page"][split]["different"] for split in ("training", "hidden"))
+    said = f"{answers} of the web server's answers differ" if answers else "The web server's answers are the same"
+    return f" {said}, and " + ("the page does not look or work the same." if screens else "the page is the same.")
+
+
 def decision(check: dict[str, Any]) -> dict[str, Any] | None:
     """The question a finished check leaves for a person, or None when there is nothing to decide.
 
@@ -136,6 +150,11 @@ def _not_checked(check: dict[str, Any]) -> dict[str, Any] | None:
 def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
     training, hidden, verdict = result["training"], result["hidden"], result["verdict"]
     ran = f"EquivGate ran the old and the new code on {training['cases']} training and {hidden['cases']} hidden cases."
+    web = result.get("web")
+    if web and not web["error"]:
+        asked, used = web["requests"], web["page"]
+        ran += (f" It also sent {asked['training']['cases'] + asked['hidden']['cases']} requests to both web servers"
+                f" and did {used['training']['cases'] + used['hidden']['cases']} steps on the old and the new page, side by side.")
     held = training["held_for_rules"] + hidden["held_for_rules"]
     rules = ", ".join(result["rules_to_approve"])
     approved = ", ".join(result.get("approved_rules") or [])
@@ -148,10 +167,12 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
                     "options": ["Ship it", "Not yet"], "recommendation": "Ship it",
                     "blocked_on": "Decide whether this code ships.",
                     "context": f"{ran} Every output and database row is as it should be.{said}"}
-        return {"question": "EquivGate: same behaviour as the old code. Is it ready to ship?",
+        return {"question": f"EquivGate: same behaviour as the old {'app, with its server and page' if web else 'code'}. "
+                            "Is it ready to ship?",
                 "options": ["Ship it", "Not yet"], "recommendation": "Ship it",
                 "blocked_on": "Decide whether this code ships.",
-                "context": f"{ran} Every output and database row is the same."}
+                "context": f"{ran} Every output and database row is the same"
+                           + (", and so are every answer of the server and every screen." if web else ".")}
     if verdict == fc.NEEDS_APPROVAL:
         same = training["held_same_as_legacy"] + hidden["held_same_as_legacy"] == held
         rule_id = result["rules_to_approve"][0]  # one card a rule: the check after a decision asks about the next
@@ -170,23 +191,27 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
     if verdict == fc.BUGS:
         found = training["bugs"] + hidden["bugs"]
         rows = training["database_row_differences"] + hidden["database_row_differences"]
-        examples = "\n\n".join(_difference(d, "expected" if approved else "old") for d in result["differences"][:3])
+        examples = "\n\n".join([_difference(d, "expected" if approved else "old") for d in result["differences"][:3]]
+                               + [_web_difference(d) for d in (web or {}).get("differences", [])[:3]])
+        engine = f" {found} cases and {rows} database rows differ." if found or rows or not web else " The cases are the same."
         return {"question": f"EquivGate: the new code does not do what the old code and {approved} ask for. Send it back?"
                             if approved else
                             "EquivGate: the new code behaves differently from the old code. Send it back?",
                 "options": ["Fix the differences", "Leave it as it is"], "recommendation": "Fix the differences",
                 "blocked_on": "Decide whether the team fixes this.",
-                "context": f"{ran} {found} cases and {rows} database rows differ."
+                "context": f"{ran}{engine}{_web_counts(web)}"
                            + (f" The {held} cases under {rules} are not counted: the rule is undecided." if held else "")
-                           + (f"\n\nExamples from the training cases:\n\n```\n{examples}\n```" if examples else
+                           + (f"\n\nExamples{'' if web else ' from the training cases'}:\n\n```\n{examples}\n```" if examples else
                               " Only hidden cases showed it, so there is no example: compare the old and the new code.")
                            + said}
     if verdict == fc.CANNOT_RUN:
         error = str(result["error"] or "").strip() or "no error message"
+        did = (f"EquivGate started the new web server `{web['server']}`" if web and web["error"] else
+               f"EquivGate called `{result['entry']}` with a case and the path of a database")
         return {"question": "EquivGate: the new code did not run. Send it back?",
                 "options": ["Fix it", "Leave it as it is"], "recommendation": "Fix it",
                 "blocked_on": "Decide whether the team fixes this.",
-                "context": f"EquivGate called `{result['entry']}` with a case and the path of a database, and it failed:"
+                "context": f"{did}, and it failed:"
                            f"\n\n```\n{_clip(error.splitlines()[-1], 300)}\n```\n\nThe end of the traceback:"
                            f"\n\n```\n{_clip(error[-1200:], 1200)}\n```"}
     return None
@@ -197,7 +222,7 @@ class CheckStore:
         self.engine = engine or db.get_engine()
 
     def start(self, folder: str, project_id: str, entry: str | None, legacy: str | None, requested_by: str,
-              repository: Path | None = None) -> dict[str, Any]:
+              repository: Path | None = None, server: str | None = None) -> dict[str, Any]:
         """Queue a check and return it at once. Input that can never work is refused here, with a FolderError."""
         _load(project_id)
         root = Path(folder).expanduser()
@@ -214,7 +239,7 @@ class CheckStore:
                 check_id=check_id, created_at=_now(), requested_by=requested_by, project=project_id, folder=str(root),
                 entry=entry, legacy=legacy, status=RUNNING))
         _ACTIVE.add(check_id)
-        _POOL.submit(self._run, check_id, root, project_id, entry, legacy, repository)
+        _POOL.submit(self._run, check_id, root, project_id, entry, legacy, repository, server)
         return self.get(check_id)  # type: ignore[return-value]
 
     def start_repository(self, folder: str, requested_by: str) -> dict[str, Any] | None:
@@ -235,10 +260,10 @@ class CheckStore:
         if legacy and not legacy.is_relative_to(root):
             legacy = None  # outside the checked folder, so it is not read at all
         return self.start(str(root), fc.settings_project(settings).id, settings.get("entry"),
-                          str(legacy.relative_to(root)) if legacy else None, requested_by, top)
+                          str(legacy.relative_to(root)) if legacy else None, requested_by, top, settings.get("server"))
 
     def _run(self, check_id: str, root: Path, project_id: str, entry: str | None, legacy: str | None,
-             repository: Path | None = None) -> None:
+             repository: Path | None = None, server: str | None = None) -> None:
         values: dict[str, Any]
         try:
             project = _load(project_id)
@@ -248,7 +273,8 @@ class CheckStore:
             decided = self.rule_decisions(project, root)
             ids = {kind: [rule_id for rule_id, d in decided.items() if d["decision"] == kind] for kind in (APPROVED, REJECTED)}
             result = fc.check_folder(root, entry, project, leave_out=[fc.inside(root, legacy)] if legacy else (),
-                                     approved_rules=ids[APPROVED], rejected_rules=ids[REJECTED])
+                                     approved_rules=ids[APPROVED], rejected_rules=ids[REJECTED],
+                                     server=server)
             result["rules"] = [_rule(project.rules[r]) for r in {*result["rules_to_approve"], *decided}]
             values = {"status": DONE, "verdict": result["verdict"], "result": json.dumps(result, default=str)}
         except (fc.FolderError, ProjectConfigError, FileNotFoundError) as exc:

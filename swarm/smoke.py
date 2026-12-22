@@ -20,19 +20,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from engine.browser import find_browser
 from engine.plugins import _find_node as find_node
 from swarm import launcher
 from swarm.webapp import AppSpec
 
 SMOKE_JS = Path(__file__).resolve().parents[1] / "engine" / "node_runner" / "browser_smoke.js"
 SMOKE_TIMEOUT = 120
-BROWSER_PATHS = (
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-)
-BROWSER_COMMANDS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge")
 
 
 def smoke_mode() -> str:
@@ -40,20 +34,6 @@ def smoke_mode() -> str:
     if mode not in {"auto", "off"}:
         raise ValueError(f"Unknown EQUIVGATE_BROWSER_SMOKE '{mode}' (expected auto or off)")
     return mode
-
-
-def find_browser() -> str | None:
-    explicit = os.getenv("EQUIVGATE_BROWSER")
-    if explicit:
-        return explicit if Path(explicit).exists() or shutil.which(explicit) else None
-    for path in BROWSER_PATHS:
-        if Path(path).exists():
-            return path
-    for name in BROWSER_COMMANDS:
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
 
 
 def smoke_steps(project: Any) -> list[dict[str, Any]]:

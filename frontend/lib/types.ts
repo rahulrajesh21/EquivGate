@@ -412,6 +412,21 @@ export interface CheckDifference {
   actual?: Record<string, unknown> | null;
 }
 
+export interface CheckPart {
+  cases: number;
+  same: number;
+  different: number;
+}
+
+/** The new web server and page next to the old ones; only for a project with a web app. */
+export interface CheckWeb {
+  server: string;
+  requests: { training: CheckPart; hidden: CheckPart } | null;
+  page: { training: CheckPart; hidden: CheckPart } | null; // a session of steps ends at its first difference
+  differences: { part: "server" | "page" | "database"; where: string; sent: unknown; what: string; old: unknown; new: unknown }[];
+  error: string | null;
+}
+
 export type CheckVerdict = "PASS" | "BUGS" | "NEEDS_APPROVAL" | "CANNOT_RUN";
 
 export interface CheckResult {
@@ -428,6 +443,7 @@ export interface CheckResult {
   rules?: CheckRule[];
   approved_rules?: string[];
   rejected_rules?: string[];
+  web?: CheckWeb | null; // not in checks from before the web app was compared
   error: string | null;
   verdict: CheckVerdict;
 }

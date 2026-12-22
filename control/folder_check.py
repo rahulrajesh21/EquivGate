@@ -10,6 +10,8 @@ What makes the answer trustworthy:
   the new code (a Python helper that needed no change) are allowed and listed;
 * besides the project's training cases it runs hidden cases, generated from a new random seed on every check.
   Only their counts are reported, never the cases, so the report can be shown to whoever wrote the code;
+* where the project has a web app, its server and page are compared too (``control.web_check``). A pass always means
+  that everything the project lists was compared: what cannot be compared here is "not checked", never a pass;
 * a case that a registered rule covers is held for a person to approve: it is not judged, so it is neither a pass
   nor a bug.
 
@@ -32,6 +34,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from control import web_check
 from control.candidates import CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from engine.coverage import coverage_summary
 from engine.plugins import PythonFunctionSystem, SystemRunError
@@ -68,7 +71,9 @@ def call(case, state_path):
     return _plain(getattr(importlib.import_module(%r), %r)(case, state_path))
 """
 
-_SETTINGS_KEYS = {"project": str, "legacy": str, "folder": str, "entry": str, "approved_rules": list}
+_SETTINGS_KEYS = {"project": str, "legacy": str, "folder": str, "entry": str, "server": str,
+                  "approved_rules": list}
+_SAY_SERVER = f'--server path/to/server.py, or "server" in {SETTINGS} on the default branch'
 _SAY_ENTRY = f'--entry file.py:function, or "entry" in {SETTINGS} on the default branch'
 
 
@@ -323,12 +328,14 @@ def _counts(report: dict[str, Any], project: Project) -> dict[str, int]:
 
 def check_folder(folder: str | Path, entry: str | None = None, project: Project | None = None,
                  seed: int | None = None, leave_out: Sequence[Path] = (),
-                 approved_rules: Sequence[str] = (), rejected_rules: Sequence[str] = ()) -> dict[str, Any]:
+                 approved_rules: Sequence[str] = (), rejected_rules: Sequence[str] = (),
+                 server: str | None = None) -> dict[str, Any]:
     """Run the legacy code and the folder's code on the same cases and say whether they behave the same.
 
     Cases under a rule in ``approved_rules`` must follow that rule instead of the legacy code; cases under one in
-    ``rejected_rules`` must do what the legacy code does."""
+    ``rejected_rules`` must do what the legacy code does. ``server`` is the file that starts the new web server."""
     project = project or load_project()
+    web = web_check.WebSpec.of(project)
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():
         raise FolderError(f"{root} is not a folder")
@@ -350,13 +357,19 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     except CandidateRejected as exc:
         raise FolderError(str(exc)) from exc
 
+    if web:
+        try:
+            server = web_check.find_server(bundle, web, server)
+        except web_check.NoServer as exc:
+            raise FolderError(f"{exc}\nSay which: {_SAY_SERVER}") from exc
     if CALLER in bundle:
         raise FolderError(f"{CALLER} is a name EquivGate uses; rename that file")
 
+    seed = seed if seed is not None else secrets.randbits(64)
     boundaries = project.required_boundary_cases()
     cases = {
         "training": project.inputs.cases("train"),
-        "hidden": project.inputs.cases("holdout", seed=seed if seed is not None else secrets.randbits(64),
+        "hidden": project.inputs.cases("holdout", seed=seed,
                                        baseline=project.baseline_path, required_boundary_cases=boundaries),
     }
     reports: dict[str, dict[str, Any]] = {}
@@ -394,12 +407,22 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         "approved_rules": sorted(set(approved_rules)),
         "rejected_rules": sorted(set(rejected_rules)),
         "rules_to_approve": sorted({*training["awaiting_rules"], *hidden["awaiting_rules"]}),
+        "web": None,
         "error": training.get("error"),
     }
+    if web and all(r["status"] != "SANDBOX_ERROR" for r in reports.values()):
+        try:
+            result["web"] = web_check.check_web(project, web, bundle, str(server), seed)
+        except web_check.CannotCompare as exc:
+            raise NotReady(str(exc)) from exc
     if any(r["status"] == "SANDBOX_ERROR" for r in reports.values()):
         result["verdict"] = CANNOT_RUN
         result["error"] = training.get("error") or "The code failed on the hidden cases, though the training cases ran"
-    elif any(r["migration_bug_count"] or r["db_row_mismatch_count"] for r in reports.values()):
+    elif result["web"] and result["web"]["error"]:
+        result["verdict"] = CANNOT_RUN
+        result["error"] = f"The web server {server} did not start:\n{result['web']['error']}"
+    elif any(r["migration_bug_count"] or r["db_row_mismatch_count"] for r in reports.values()) \
+            or web_check.different(result["web"]):
         result["verdict"] = BUGS
     elif any(r["regulatory_conflict_count"] for r in reports.values()):
         result["verdict"] = NEEDS_APPROVAL

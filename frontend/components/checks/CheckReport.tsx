@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type { CheckCounts, CheckDifference, FolderCheck, FolderCheckSummary, RuleDecision } from "@/lib/types";
+import type { CheckCounts, CheckDifference, CheckWeb, FolderCheck, FolderCheckSummary, RuleDecision } from "@/lib/types";
 import { Button, Notice, Panel, StatusIcon, type StatusKind } from "../ui";
 
 interface Outcome {
@@ -89,6 +89,64 @@ function Difference({ diff, oldName }: { diff: CheckDifference; oldName: string 
         </details>
       )}
     </li>
+  );
+}
+
+/** The new web server and page next to the old ones. */
+function WebApp({ web }: { web: CheckWeb }) {
+  const cell = "px-2 py-2 text-right tabular-nums";
+  const rows = [["Requests to the server", web.requests], ["Steps on the page", web.page]] as const;
+  const stopped = web.page && web.page.training.different + web.page.hidden.different > 0;
+  return (
+    <div className="border-t border-line">
+      <h3 className="px-4 pt-3 text-[12.5px] font-medium text-fg">Web server and page</h3>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12.5px]">
+          <thead className="text-[11.5px] text-fg-3">
+            <tr>
+              <th className="py-2 pl-4 pr-2 text-left font-medium">Old and new side by side</th>
+              <th className="px-2 py-2 text-right font-medium">Given, same</th>
+              <th className="py-2 pl-2 pr-4 text-right font-medium">Hidden, same</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, part]) => part && (
+              <tr key={label} className="border-t border-line">
+                <th scope="row" className="py-2 pl-4 pr-2 text-left font-normal text-fg-2">{label}</th>
+                <td className={`${cell} ${part.training.different ? "text-st-urgent" : ""}`}>{part.training.same} of {part.training.cases}</td>
+                <td className={`${cell} pr-4 ${part.hidden.different ? "text-st-urgent" : ""}`}>{part.hidden.same} of {part.hidden.cases}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-line px-4 py-2 text-[11.5px] text-fg-3">
+        The same clicks go to the old and the new page, and the text and the picture are compared after each one.
+        {stopped && " The steps stop at the first difference."}
+      </p>
+      {web.differences.length > 0 && (
+        <ul className="divide-y divide-line border-t border-line">
+          {web.differences.map((diff, i) => (
+            <li key={i} className="px-4 py-3">
+              <div className="break-words font-mono text-[12px] text-fg">{diff.where}</div>
+              <dl className="mt-1.5 grid grid-cols-[48px_minmax(0,1fr)] gap-x-2 text-[12px]">
+                <dt className="col-span-2 text-fg-3">{diff.part}: {diff.what}</dt>
+                {diff.sent !== null && (
+                  <>
+                    <dt className="text-fg-3">Sent</dt>
+                    <dd className="break-words font-mono text-[11.5px] text-fg-2">{show(diff.sent)}</dd>
+                  </>
+                )}
+                <dt className="text-fg-3">Old</dt>
+                <dd className="break-words font-mono text-[11.5px] text-fg">{show(diff.old)}</dd>
+                <dt className="text-fg-3">New</dt>
+                <dd className="break-words font-mono text-[11.5px] text-st-urgent">{show(diff.new)}</dd>
+              </dl>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -222,6 +280,8 @@ export function CheckReport({ check, deciding, onDecide, actions }: {
         </>
       )}
 
+      {result?.web && !result.web.error && <WebApp web={result.web} />}
+
       {result && (result.rules?.length ?? 0) > 0 && <Rules check={check} deciding={deciding} onDecide={onDecide} />}
       {result && !result.rules && result.rules_to_approve.length > 0 && (
         <p className="border-t border-line px-4 py-3 text-[12px] text-fg-2">
@@ -229,7 +289,7 @@ export function CheckReport({ check, deciding, onDecide, actions }: {
         </p>
       )}
 
-      {result?.verdict === "BUGS" && result.differences.length === 0 && (
+      {result?.verdict === "BUGS" && result.differences.length === 0 && !result.web?.differences.length && (
         <p className="border-t border-line px-4 py-3 text-[12px] text-fg-2">
           Only hidden cases showed the difference, so there is no example to show: the training cases miss this behaviour.
         </p>
@@ -256,6 +316,11 @@ export function CheckReport({ check, deciding, onDecide, actions }: {
           <Fact label="Called">
             <span className="font-mono text-[11.5px]">{result.entry}</span>
           </Fact>
+          {result.web && (
+            <Fact label="Web server">
+              <span className="font-mono text-[11.5px]">{result.web.server}</span>
+            </Fact>
+          )}
           <Fact label="Code read">
             <details>
               <summary className="cursor-pointer select-none">{result.files.length} files</summary>

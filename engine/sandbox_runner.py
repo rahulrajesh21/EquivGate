@@ -79,8 +79,8 @@ def _sbpl_quote(path: str) -> str:
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _macos_profile(workdir: str) -> str:
-    """Seatbelt profile: no network, no forks, no writes outside workdir, no reading file contents in
+def _macos_profile(workdir: str, port: int | None = None) -> str:
+    """Seatbelt profile: no network (with ``port``, only that one, on this machine), no forks, no writes outside workdir, no reading file contents in
     the home directory, project or temp dirs except the interpreter and workdir (metadata stays visible)."""
     interpreter_paths = {
         os.path.realpath(p)
@@ -88,11 +88,15 @@ def _macos_profile(workdir: str) -> str:
     }
     home = os.path.realpath(os.path.expanduser("~"))
     root = os.path.realpath(ROOT_DIR)
+    loopback = "" if port is None else f"""
+(allow network-bind (local tcp "localhost:{port}"))
+(allow network-inbound (local tcp "localhost:{port}"))
+(allow network-outbound (remote tcp "localhost:{port}"))"""
     allowed_reads = " ".join(f"(subpath {_sbpl_quote(p)})" for p in sorted(interpreter_paths))
     return f"""
 (version 1)
 (allow default)
-(deny network*)
+(deny network*){loopback}
 (deny process-fork)
 (deny file-write*)
 (deny file-read-data (subpath {_sbpl_quote(home)}) (subpath {_sbpl_quote(root)}) (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/Volumes"))
@@ -121,18 +125,18 @@ def _limit_resources(cpu_seconds: int) -> None:
             pass
 
 
-def _local_command(workdir: str) -> list[str]:
+def _local_command(workdir: str, harness: str = _SUBPROCESS_HARNESS, port: int | None = None) -> list[str]:
     cmd = [
         sys.executable,
         "-I",  # isolated: ignore PYTHON* env vars, user site-packages and the script dir
         "-B",
         "-c",
-        _SUBPROCESS_HARNESS,
+        harness,
         os.path.join(workdir, CANDIDATE_DIR),
         os.path.join(workdir, STATE_FILE),
     ]
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        cmd = [shutil.which("sandbox-exec") or "/usr/bin/sandbox-exec", "-p", _macos_profile(workdir)] + cmd
+        cmd = [shutil.which("sandbox-exec") or "/usr/bin/sandbox-exec", "-p", _macos_profile(workdir, port)] + cmd
     return cmd
 
 
@@ -156,7 +160,7 @@ def _run_local(workdir: str, stdin_text: str, timeout_seconds: int) -> subproces
 # ---------------------------------------------------------------------------
 
 
-def docker_command(workdir: str, container_name: str) -> list[str]:
+def docker_command(workdir: str, container_name: str, harness: str = _SUBPROCESS_HARNESS) -> list[str]:
     """Build the `docker run` invocation for one candidate execution."""
     image = os.getenv("EQUIVGATE_SANDBOX_IMAGE") or DEFAULT_IMAGE
     runtime = os.getenv("EQUIVGATE_SANDBOX_RUNTIME")
@@ -201,14 +205,18 @@ def docker_command(workdir: str, container_name: str) -> list[str]:
         "-I",
         "-B",
         "-c",
-        _SUBPROCESS_HARNESS,
+        harness,
         f"{CONTAINER_WORKDIR}/{CANDIDATE_DIR}",
         f"{CONTAINER_WORKDIR}/{STATE_FILE}",
     ]
     return cmd
 
 
-def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+def docker_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.startswith("DOCKER_") or k in {"PATH", "HOME"}}
+
+
+def open_to_container(workdir: str) -> None:
     if shutil.which("docker") is None:
         raise RuntimeError("Docker sandbox requested but the docker CLI is not installed")
     # The container user (nobody) must be able to write the state DB and its journal.
@@ -218,6 +226,10 @@ def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subproce
         os.chmod(dirpath, 0o755)
         for fname in filenames:
             os.chmod(os.path.join(dirpath, fname), 0o644)
+
+
+def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subprocess.CompletedProcess[str]:
+    open_to_container(workdir)
     name = f"equivgate-sbx-{uuid.uuid4().hex[:12]}"
     try:
         return subprocess.run(
@@ -227,7 +239,7 @@ def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subproce
             capture_output=True,
             timeout=timeout_seconds + 20,  # allow container start-up; the CPU limit bounds the candidate
             check=False,
-            env={k: v for k, v in os.environ.items() if k.startswith("DOCKER_") or k in {"PATH", "HOME"}},
+            env=docker_env(),
         )
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "kill", name], capture_output=True, check=False)
@@ -237,6 +249,14 @@ def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subproce
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+
+def backend_problem(chosen: str) -> str | None:
+    if chosen not in {"docker", "local"}:
+        return f"Unknown sandbox backend '{chosen}'"
+    if chosen == "local" and not settings.is_dev():
+        return "The local sandbox is dev-only; set EQUIVGATE_SANDBOX=docker outside EQUIVGATE_ENV=dev"
+    return None
 
 
 def run_candidate_sandbox(
@@ -264,13 +284,9 @@ def run_candidate_sandbox(
         module = SINGLE_FILE_MODULE
 
     chosen = (backend or settings.sandbox_backend()).lower()
-    if chosen not in {"docker", "local"}:
-        return {"ok": False, "error": f"Unknown sandbox backend '{chosen}'"}
-    if chosen == "local" and not settings.is_dev():
-        return {
-            "ok": False,
-            "error": "The local sandbox is dev-only; set EQUIVGATE_SANDBOX=docker outside EQUIVGATE_ENV=dev",
-        }
+    refused = backend_problem(chosen)
+    if refused:
+        return {"ok": False, "error": refused}
 
     try:
         cases_stdin = json.dumps({"entrypoint": entrypoint, "entry_module": module, "cases": cases})

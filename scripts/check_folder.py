@@ -1,6 +1,7 @@
 """Check a finished folder of migrated code against the legacy code, whoever or whatever wrote it.
 
     python scripts/check_folder.py FOLDER --project plugins/NAME/project.yaml [--entry file.py:function]
+                                    [--server file.py]
 
 FOLDER is the folder the code imports from. Needs no server and stores nothing. Exit status: 0 the code behaves
 the same, 1 it does not, 2 it could not be checked, 3 no bugs, but cases under an unapproved rule were not judged.
@@ -62,6 +63,13 @@ def render(result: dict[str, Any]) -> str:
                          + (f"; {c['held_for_rules']} held for a rule, not judged "
                             f"({c['held_same_as_legacy']} same as legacy)" if c["held_for_rules"] else ""))
         lines.append(f"The training cases ran {result['training']['legacy_code_run_percent']}% of the legacy lines.")
+    web = result["web"]
+    if web and not web["error"]:
+        for part, name in (("requests", "requests to the web server"), ("page", "steps on the page")):
+            given, hidden = web[part]["training"], web[part]["hidden"]
+            lines.append(f"{name.capitalize()}: {given['same']}/{given['cases']} the same, "
+                         f"hidden {hidden['same']}/{hidden['cases']}"
+                         + (" (a session stops at its first difference)" if part == "page" and (given["different"] or hidden["different"]) else ""))
     if result["approved_rules"]:
         lines.append("Approved rules, which replace the legacy behaviour: " + ", ".join(result["approved_rules"]))
     if result["rules_to_approve"]:
@@ -77,7 +85,13 @@ def render(result: dict[str, Any]) -> str:
         lines += ["", "First differences (training cases):"]
         for diff in result["differences"]:
             lines += describe(diff)
-    elif result["verdict"] == fc.BUGS:
+    if web and web["differences"]:
+        lines += ["", "First differences of the web app:"]
+        for diff in web["differences"]:
+            lines += [f"  {diff['where']}: {diff['part']}, {diff['what']} is {_short(diff['new'])}, expected {_short(diff['old'])}"]
+            if diff["sent"] is not None:
+                lines.append(f"    sent: {_short(diff['sent'])}")
+    if result["verdict"] == fc.BUGS and not result["differences"] and not (web and web["differences"]):
         lines += ["", "Only hidden cases showed the difference, so there is no example to show: "
                       "the training cases miss this behaviour."]
     return "\n".join(lines)
@@ -88,10 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("folder")
     parser.add_argument("--project", help="project.yaml to check against (default: EQUIVGATE_PROJECT)")
     parser.add_argument("--entry", help="what to call, as file.py:function (default: found by name)")
+    parser.add_argument("--server", help="the file that starts the new web server (default: found by its variables)")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = parser.parse_args(argv)
     try:
-        result = fc.check_folder(args.folder, args.entry, load_project(args.project))
+        result = fc.check_folder(args.folder, args.entry, load_project(args.project), server=args.server)
     except (fc.FolderError, ProjectConfigError, FileNotFoundError) as exc:
         print(f"Cannot check: {exc}", file=sys.stderr)
         return 2

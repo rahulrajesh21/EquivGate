@@ -101,7 +101,8 @@ the Chief of Staff. Build to final commit took 1 h 50 min:
 
 Nearly all of it was the model working, not commands or refused requests. EquivGate's check took under a second: no
 bugs, 12 of 89 cases held for POLICY-2026-11-S3. The card was answered "Wait for the rule" and the lead stopped there.
-The check covers the engine, not the web server or the screens.
+In this run the check covered the engine only. Since then it can also compare the web server and the page
+(`control/web_check.py`); so far only the notes project uses that.
 
 What the run showed:
 
@@ -206,6 +207,10 @@ checked, unless it already had a badge), and old badges and cards on part owners
 effort. Message to badge took 23 min: four part owners at the same time and one review round each. EquivGate: training
 36 of 36 and hidden 64 of 64 the same, and the same again with new hidden cases. Outside EquivGate's check, 424 requests
 to the old and the new web server and 24 steps in both pages also gave the same results.
+
+The check now does that part itself for the notes app. On the same code: 49 given requests and about 80 hidden ones, 29
+given steps on the page and 41 random ones, all the same, in about 12 seconds. 18 copies with one planted mistake each
+(10 in the server, 8 in the page) were all caught, and two copies written differently but behaving the same passed.
 
 **Keep EquivGate running.** A captain is checked again whenever something wakes it, and River Pilot wakes it every hour. If
 EquivGate is off at that moment, a "Passed" badge turns into "Not checked" although the code is the same; the next check
