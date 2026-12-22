@@ -10,6 +10,17 @@
 
 Instead of trusting LLM self-checks or hand-picked unit tests, EquivGate runs the legacy and modern systems side by side on pinned training cases and a hidden per-run holdout set, comparing both outputs and database state row-for-row. It separates **unintended migration bugs** from **planned compliance rule changes** awaiting sign-off, gates production cutover behind role-based human approval, and issues a cryptographically signed (**Ed25519**) certificate backed by an immutable audit ledger.
 
+There are two ways to use it:
+
+| | [Check finished code](#4-checking-finished-code) | Full run |
+|---|---|---|
+| Who writes the new code | Anyone: [River Pilot](https://github.com/riverai-org/river-pilot) agents, another tool, or a person | EquivGate's own agents, or River Pilot through EquivGate |
+| What EquivGate does | Only judges the result | Plans, judges, asks for approvals and releases |
+| Layout of the new code | Any | The one in the project's `project.yaml` |
+| You get | A verdict: passed, not passed, or a rule to decide | A signed certificate |
+
+In both, no AI decides the verdict.
+
 ---
 https://github.com/user-attachments/assets/8a221977-717a-48ea-8366-74ff7e66493f
 
@@ -68,6 +79,9 @@ flowchart LR
     subgraph Plugins["Plug-ins (plugins/*), selected by EQUIVGATE_PROJECT"]
         Ins["insurance_claims<br/>project.yaml · legacy · fixtures<br/>holdout.py · rules/BULLETIN-2026-04-S4.2"]
         Pay["payroll_tax<br/>project.yaml · legacy · fixtures<br/>holdout.py · rules/DOR-2026-07-S3"]
+        Loan["loan_origination (Java)<br/>rules/FCAD-2026-09-S2.1"]
+        Notion["notion_workspace (Node.js + web page)<br/>rules/POLICY-2026-11-S3"]
+        Notes["quick_notes (Node.js + web page)<br/>no rule changes"]
     end
 
     DB[("Control DB<br/>SQLite dev / Postgres<br/>runs · jobs · ledger · certificates")]
@@ -177,7 +191,7 @@ flowchart TB
 ### Prerequisites
 - **Python 3.12** (`uv` virtualenv at `equivgate/.venv`)
 - **Java 21+ JDK** (`java`, `javac` with `jdk.jdi`) and `sqlite3` CLI (for `loan_origination`)
-- **Node.js 22.5+** (`frontend/node_modules`, plus built-in `node:sqlite` and `node:inspector` for `notion_workspace`)
+- **Node.js 22.5+** (`frontend/node_modules`, plus built-in `node:sqlite` and `node:inspector` for `notion_workspace` and `quick_notes`)
 - Environment file: copy `.env.example` to `.env` and set `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `MODEL_ID`, `JWT_VERIFICATION_KEY`, `EQUIVGATE_ENV=dev`, and `EQUIVGATE_PROJECT`.
 
 ### Start Commands
@@ -197,12 +211,15 @@ cd frontend && npm run dev
 
 *Always on, on a Mac*: `sh integrations/macos/service.sh install` starts the server now and at every login, and again if it stops. `restart` it after changing EquivGate's Python code or `.env`; `uninstall` removes it. It uses port 7777, so do not also run `app.py` by hand.
 
-*Standalone Legacy Notion UI*:
+*The legacy demo apps in a browser*:
 ```bash
+# a Notion-like workspace: http://127.0.0.1:4100
 .venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
-node plugins/notion_workspace/legacy/server.js   # http://127.0.0.1:4100
+node plugins/notion_workspace/legacy/server.js
+
+# a small notes app: http://127.0.0.1:4200
 .venv/bin/python -m plugins.quick_notes.fixtures.seed_data
-NOTES_DB_PATH=data/quick_notes.db node plugins/quick_notes/legacy/server.js   # http://127.0.0.1:4200, a smaller app: notes with a web page
+NOTES_DB_PATH=data/quick_notes.db node plugins/quick_notes/legacy/server.js
 ```
 
 *Migrated Notion web app* (after a swarm run; the same frontend on the Python backend):
@@ -216,20 +233,86 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 - `EQUIVGATE_SWARM_BRAIN`: `llm` (default), `reference` (deterministic Python port for offline demos), or `river` (each task's code is written by a [River Pilot](https://github.com/riverai-org/river-pilot) agent through its CLI; the verifier, holdout and certificate are unchanged). See `swarm/river_pilot.py` for its settings (`EQUIVGATE_RIVER_PILOT_CMD`, `_WORKDIR`, `_TIMEOUT`, `_MODEL`, `_EFFORT`) and `swarm/river-pilot-integration-plan.md` for the plan and the security setup. River Pilot agents can run shell commands: on the same machine as EquivGate, use it with demo plug-ins only.
 - `EQUIVGATE_SWARM_MODEL_TIMEOUT`: seconds a swarm worker waits for one model call (default `600`; writing a large module can take several minutes).
 - `EQUIVGATE_SWARM_REVIEWER`: `probe` (default), `advisory`, or `off`.
-- Check a finished folder, whoever wrote it: `.venv/bin/python scripts/check_folder.py FOLDER --project plugins/insurance_claims/project.yaml --entry file.py:function`. It runs the legacy and the new code on the training cases and on new hidden cases, and exits 0 (same behaviour), 1 (different), 2 (could not be checked) or 3 (no bugs, but cases under an unapproved rule were not judged). It gives a verdict, not a certificate. This is the recommended way to use River Pilot: it writes the code its own way and EquivGate only judges it (see `swarm/river-pilot-integration-plan.md`). `integrations/github/` holds the same check for pull requests: a bug fails the check with the differences in its log, and a rule nobody has decided leaves a pending status for a person.
-- The same check on a screen: `http://localhost:3000/checks` (dev only, since it reads any folder you name). It keeps the results so you can reopen them, and shows training differences but only counts for the hidden cases. It is narrow enough to sit beside the chat in River Pilot: in the right pane choose **New browser tab** and enter the address; `?folder=…&project=…&entry=…&legacy=…` fills the form in, and `?latest=<folder>` opens the newest check of a folder. EquivGate Pilot, our build of River Pilot, starts this check by itself when an agent finishes, shows the result on the thread and asks you one question about it: ship it, send it back, or approve or reject a rule, which you confirm in a window on your Mac (see "Checks that start by themselves" in the plan). For a team that works at the same time, as in River's demo, begin the prompt with "Plan a warp to…" (the plan has the full prompt).
-- `generator: "external"` (in `POST /api/runs/start`): an outside generator such as a River Pilot lead agent writes the code through run-scoped endpoints (tasks, module and candidate checks, one final submission per loop) while the run waits; EquivGate's gates are unchanged. The submitter gets the agent's token from `POST /api/runs/{run_id}/generator-token`. The River Pilot skill is in `integrations/river-pilot/equivgate-migrate/`; `EQUIVGATE_EXTERNAL_TIMEOUT` (default `7200`) is how long Loop 1 waits. `integrations/river-pilot/equivgate-pilot/` builds EquivGate Pilot, River Pilot's daemon and CLI with an EquivGate module compiled in: threads started with `--flag equivgate` (and their children) get EquivGate's tools and no shell (`RIVER_PILOT_SRC=<river-pilot checkout> ./build.sh`; see the plan's Stage 3).
+- `EQUIVGATE_EXTERNAL_TIMEOUT`: seconds a run waits for an outside generator (default `7200`).
+
+### Tests
+
+```bash
+.venv/bin/python -m pytest tests                         # makes no model calls; about 2 minutes
+cd frontend && npx tsc --noEmit && npx eslint .
+```
 
 ---
 
-## 4. Key API Endpoints
+## 4. Checking Finished Code
+
+Give EquivGate a folder with the new code. It runs the old and the new code on the project's training cases and on hidden cases made new for every check, then compares every output and every database row.
+
+```bash
+.venv/bin/python scripts/check_folder.py FOLDER --project plugins/quick_notes/project.yaml
+```
+
+| Exit status | Verdict | Meaning |
+|---|---|---|
+| 0 | Passed | The same behaviour in every case |
+| 1 | Not passed | An output or a database row is different, with examples from the training cases |
+| 2 | No verdict | The code crashed, there is no function to call, or the sandbox is not working |
+| 3 | A rule to decide | No bugs, but some cases fall under a rule nobody has approved, so they were not judged |
+
+EquivGate finds the function to call by its name; add `--entry file.py:function` if it cannot. The same check is on a screen at `http://localhost:3000/checks` (dev only, because it reads any folder you name).
+
+**What a pass does not mean.** The check calls the project's main function. It does not compare the smaller functions one by one, and it does not look at web servers or web pages. A pass means no difference was found in the cases that ran; it is not a certificate.
+
+### With River Pilot
+
+EquivGate Pilot is our build of River Pilot. Its agents write the code their own way, with no instructions from EquivGate, and the check starts by itself when their work ends.
+
+```mermaid
+flowchart LR
+    You["You: one prompt"] --> Plan["Plan, then Build"]
+    Plan --> Team["Agents work at the same time<br/>and review each part"]
+    Team --> Check["EquivGate checks<br/>the finished code"]
+    Check --> Card["Badge and card"]
+    Card -->|ship it, or not yet| You
+    Card -->|send it back| Team
+    Card -->|approve or reject a rule| Window["EquivGate's own window<br/>on your Mac"]
+    Window --> Check
+```
+
+1. Commit `.github/equivgate.json` to the default branch of the repository you migrate. Repositories without it are not checked.
+   ```json
+   {"project": "plugins/quick_notes/project.yaml", "legacy": "legacy"}
+   ```
+2. Keep EquivGate running (`integrations/macos/service.sh install` on a Mac).
+3. Build the app from a River Pilot checkout: `RIVER_PILOT_SRC=<checkout> sh integrations/river-pilot/equivgate-pilot/build-app.sh`.
+4. Ask its Chief of Staff to "plan a warp to rewrite the app in `legacy/`…". The full prompt is in the [plan](swarm/river-pilot-integration-plan.md#like-rivers-demo-one-prompt-a-team-one-decision).
+
+Only a person can approve or reject a rule: an agent can answer a card, but the decision is the button pressed in EquivGate's own window. "Ship it" is your answer to the team; it merges and releases nothing. River Pilot's agents can run commands as your user, so use one machine for both with demo projects only.
+
+### On pull requests
+
+`integrations/github/` holds the same check as a GitHub workflow. A bug fails the check, with the differences in its log. A rule nobody has decided leaves a separate status pending for a person. It was tested with the workflow's own commands, but it has not run on GitHub yet. The set-up steps are in the [plan](swarm/river-pilot-integration-plan.md#the-pull-request-check).
+
+### River Pilot inside a full run
+
+Start a run with `generator: "external"` and an outside agent writes the code, while EquivGate's hidden cases, approvals and certificate stay the same. The run's submitter gets the agent a token that works for that run only. The agent reads its tasks, checks modules and candidates, and submits one final candidate per loop.
+
+- `integrations/river-pilot/equivgate-migrate/` is the skill a River Pilot lead agent follows.
+- `EQUIVGATE_SWARM_BRAIN=river` keeps EquivGate's own swarm and lets a River Pilot agent write each module.
+
+The [plan](swarm/river-pilot-integration-plan.md) has the design, the security set-up and the results of every trial.
+
+---
+
+## 5. Key API Endpoints
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/project` | Active domain summary, candidate contract, fields, tables, and rules |
 | `POST /api/checks` | Dev only: check a finished folder (`folder`, `project`, optional `entry` and `legacy`); `POST /api/checks/repository` checks the repository a `folder` is in by its committed `.github/equivgate.json`; `GET /api/checks` lists checks (`?folder=` for one folder), `GET /api/checks/{check_id}` returns one with its result, `GET /api/check-projects` lists the projects |
 | `POST /api/checks/{check_id}/rule` | Dev only: asks the person at this Mac, in a window, to approve or reject a rule (`rule_id`, `decision`, optional `reason` to fill in). Only the button they press decides |
-| `POST /api/runs/start` | Pin inputs & start Loop 1 (`generator`: `"agent"` or `"swarm"`, `mode`: `"SHADOW"` / `"PRODUCTION"`) |
+| `POST /api/runs/start` | Pin inputs & start Loop 1 (`generator`: `"agent"`, `"swarm"` or `"external"`, `mode`: `"SHADOW"` / `"PRODUCTION"`) |
+| `POST /api/runs/{run_id}/generator-token` | A token for an outside generator, valid for this one run. With it: `GET …/tasks` and `…/progress`, `POST …/split`, `…/check-module`, `…/check-candidate` and `…/candidates` |
 | `GET /api/runs/{run_id}/status` | Run state machine metadata, jobs, and redacted/visible replay reports |
 | `GET /api/runs/{run_id}/stream` | Server-Sent Events (SSE) stream of live run progress |
 | `GET /api/swarm/{run_id}/board?after=<id>` | Append-only swarm board posts, plan, and task cards |
