@@ -184,8 +184,13 @@ def test_a_finished_check_leaves_one_question_for_a_person(client: TestClient, p
     assert checks.decision(judged("PASS"))["recommendation"] == "Ship it"
     hidden_only = checks.decision(judged("BUGS", hidden={**judged("BUGS")["result"]["hidden"], "bugs": 1}))
     assert "Only hidden cases" in hidden_only["context"]
+    held = checks.decision(judged("PASS", hidden={**judged("PASS")["result"]["hidden"], "matched": 3, "held_for_rules": 1}))
+    assert held["context"].split("\n\n")[-1].splitlines() == [
+        "| | Given | Hidden |", "|---|---|---|", "| Engine cases the same | 4 of 4 | 3 of 4 |",
+        "| Engine cases held for a rule | 0 | 1 |", "| Database rows that differ | 0 | 0 |"]
     broken = checks.decision(judged("CANNOT_RUN", error="Boom ``` end"))
     assert broken["context"].count("```") == 4 and "Boom" in broken["context"]  # its own quotes cannot end the block
+    assert "| Given |" not in broken["context"]  # nothing was counted
     for card in (undecided, bad["decision"], hidden_only, broken, checks.decision(judged("PASS"))):
         assert card["question"].startswith("EquivGate: ") and card["recommendation"] in (None, *card["options"])  # checks.rs
 

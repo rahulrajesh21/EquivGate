@@ -10,7 +10,7 @@
 //!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread.
 //! * Which repositories are checked, and how, is EquivGate's to say: it reads `.github/equivgate.json` from the
 //!   default branch. A repository without that file is left alone.
-//! * Only this module sets the flags. One is taken off as soon as the thread works again, so a badge never speaks
+//! * Only this module sets the flags; the user can turn on "checking", which starts a check. A flag is taken off as soon as the thread works again, so a badge never speaks
 //!   for code that changed after its check. An open card is taken back at the same moment, and code whose card the
 //!   user has answered or dismissed is not asked about again.
 
@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use river_pilot_core::{
     app::Core,
     delegation::{Caller, RequestState},
@@ -159,6 +159,15 @@ impl ChecksModule {
         }
     }
 
+    /// The user asked for a check in the report. The flag that asked for it goes even when nothing is there to check.
+    async fn check_again(&self, core: &Core, id: &str) {
+        let turn = self.supersede(id);
+        self.check(core, id, turn).await;
+        if core.state.store.lock().thread(id).is_ok_and(|thread| thread.flags.contains(CHECKING)) {
+            self.show(core, id, turn, None);
+        }
+    }
+
     /// Whether the user has not yet settled this question about this code on this thread; it now counts as asked.
     fn first_time(&self, thread: &str, card: &Card) -> bool {
         let key = format!("{} {}", card.about, card.question);
@@ -248,12 +257,20 @@ impl ExtensionModule for Checks {
         FLAGS.to_vec()
     }
 
-    /// Every change that comes through River Pilot (a window, the CLI, a phone) is refused: a verdict is not a setting.
-    fn validate_thread_flag(&self, _: &Core, _: Option<&Thread>, flag: &str, _enabled: bool) -> Result<bool> {
-        if FLAGS.contains(&flag) {
-            bail!("{flag} is EquivGate's verdict; only a check can change it");
+    /// A verdict is not a setting, so every change is refused but one: "checking" on a thread that has a badge starts
+    /// a new check. River Pilot takes none while the thread works. Its command line can ask too, which only costs a check.
+    fn validate_thread_flag(&self, core: &Core, thread: Option<&Thread>, flag: &str, enabled: bool) -> Result<bool> {
+        if !FLAGS.contains(&flag) {
+            return Ok(false);
         }
-        Ok(false)
+        match thread {
+            Some(thread) if may_ask(&thread.flags, flag, enabled) => {
+                let (module, core, id) = (self.0, core.clone(), thread.id.clone());
+                core.clone().runtime().spawn(async move { module.check_again(&core, &id).await });
+                Ok(true)
+            }
+            _ => bail!("{flag} is EquivGate's verdict; only a check can change it"),
+        }
     }
 
     fn on_core_start(&self, core: &Core) {
@@ -348,13 +365,45 @@ async fn confirm_rule(folder: &str, answer: &Answered) -> Result<bool> {
         return Ok(false);
     }
     let gate = Gate::connect("compliance_officer", PERSON_ANSWERS_WITHIN).await?;
-    let newest = reqwest::Url::parse_with_params(&format!("{}/api/checks", gate.url), [("limit", "1"), ("folder", folder)])?;
-    let newest = format!("{}?{}", newest.path(), newest.query().unwrap_or_default());
-    let id = gate.call("GET", &newest, None).await?["checks"][0]["check_id"].as_str().context("no check of this folder")?.to_owned();
-    let check = gate.call("GET", &format!("/api/checks/{id}"), None).await?;
+    let newest = gate.checks_of(folder, "1").await?;
+    let path = path_of(newest["checks"][0]["check_id"].as_str().context("no check of this folder")?)?;
+    let check = gate.call("GET", &path, None).await?;
     let ruling = ruling(&check, answer).context("a newer check no longer asks this")?;
-    gate.call("POST", &format!("/api/checks/{id}/rule"), Some(ruling)).await?;
+    gate.call("POST", &format!("{path}/rule"), Some(ruling)).await?;
     Ok(true)
+}
+
+/// Turning "checking" on is the one change the user may make, on a thread whose check has ended.
+fn may_ask(flags: &std::collections::BTreeSet<String>, flag: &str, enabled: bool) -> bool {
+    flag == CHECKING && enabled && !flags.contains(CHECKING) && FLAGS.iter().any(|own| flags.contains(*own))
+}
+
+fn path_of(check: &str) -> Result<String> {
+    ensure!(!check.is_empty() && check.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "not a check: {check:?}");
+    Ok(format!("/api/checks/{check}"))
+}
+
+/// What the window's report (desktop/CheckPanel.tsx) may ask EquivGate for: reading checks, running the old and the new
+/// web app to try them, and `rule`, which only makes EquivGate ask the person at this Mac in a window of its own.
+pub async fn for_window(method: &str, params: &Value) -> Result<Value> {
+    let text = |name: &str| params[name].as_str().with_context(|| format!("{name} is missing"));
+    let patience = Duration::from_secs(30);
+    match method {
+        "checks" => Gate::connect("engineer", patience).await?.checks_of(text("folder")?, "20").await,
+        "check" => Gate::connect("engineer", patience).await?.call("GET", &path_of(text("check")?)?, None).await,
+        "apps" | "start_apps" | "stop_apps" => {
+            let path = format!("{}/apps{}", path_of(text("check")?)?, if method == "stop_apps" { "/stop" } else { "" });
+            // Two servers may take a while to start.
+            let gate = Gate::connect("engineer", Duration::from_secs(60)).await?;
+            gate.call(if method == "apps" { "GET" } else { "POST" }, &path, None).await
+        }
+        "rule" => {
+            let (path, ruling) = (path_of(text("check")?)?, json!({"rule_id": text("rule")?, "decision": text("decision")?}));
+            let gate = Gate::connect("compliance_officer", PERSON_ANSWERS_WITHIN).await?;
+            gate.call("POST", &format!("{path}/rule"), Some(ruling)).await
+        }
+        _ => bail!("{method} is not something the report asks for"),
+    }
 }
 
 /// The thread still shows what an earlier check found.
@@ -572,6 +621,12 @@ impl Gate {
         Ok(gate)
     }
 
+    /// The newest checks of a folder, one inside it or one around it.
+    async fn checks_of(&self, folder: &str, limit: &str) -> Result<Value> {
+        let url = reqwest::Url::parse_with_params(&format!("{}/api/checks", self.url), [("limit", limit), ("folder", folder)])?;
+        self.call("GET", &format!("/api/checks?{}", url.query().unwrap_or_default()), None).await
+    }
+
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let url = format!("{}{path}", self.url);
         let mut request = if method == "GET" { self.http.get(&url) } else { self.http.post(&url) };
@@ -585,7 +640,8 @@ impl Gate {
         let status = response.status();
         let value: Value = response.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
-            bail!("EquivGate refused ({status}): {}", value.get("detail").unwrap_or(&value));
+            let why = value.get("detail").unwrap_or(&value);
+            bail!("EquivGate refused ({status}): {}", why.as_str().map_or_else(|| why.to_string(), str::to_owned));
         }
         Ok(value)
     }
@@ -699,6 +755,28 @@ mod tests {
     fn only_our_flags_are_badges() {
         assert!(has_badge(&json!({"flags": ["other", PASS]})));
         assert!(!has_badge(&json!({"flags": ["other"]})) && !has_badge(&json!({"activeTurn": true})));
+    }
+
+    #[test]
+    fn the_user_may_ask_for_a_check_but_set_no_verdict() {
+        let flags = |own: &[&str]| own.iter().map(|flag| (*flag).to_owned()).collect();
+        assert!(may_ask(&flags(&[PASS]), CHECKING, true) && may_ask(&flags(&[NOT_CHECKED, "other"]), CHECKING, true));
+        assert!(!may_ask(&flags(&[]), CHECKING, true) && !may_ask(&flags(&["other"]), CHECKING, true));
+        assert!(!may_ask(&flags(&[CHECKING]), CHECKING, true) && !may_ask(&flags(&[CHECKING]), CHECKING, false));
+        for verdict in [PASS, DECIDE, BUGS, NOT_CHECKED] {
+            assert!(!may_ask(&flags(&[BUGS]), verdict, true) && !may_ask(&flags(&[verdict]), verdict, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_report_reaches_checks_and_nothing_else_of_equivgate() {
+        assert_eq!(path_of("check-1a2b3c4d").unwrap(), "/api/checks/check-1a2b3c4d");
+        for id in ["", "../cutover/commit", "a?b", "a/rule", "a%2Fb"] {
+            assert!(path_of(id).is_err(), "{id}");
+        }
+        assert!(for_window("commit", &json!({})).await.is_err());
+        assert!(for_window("start_apps", &json!({"check": "x/../y"})).await.is_err());
+        assert!(for_window("rule", &json!({"check": "../x", "rule": "R1", "decision": "APPROVED"})).await.is_err());
     }
 
     #[test]

@@ -1,13 +1,12 @@
-import type { ExtensionThreadBadge, FrontendExtension, ThreadBadgeInput } from '../../../apps/desktop/src/extensions';
+import type { ExtensionThreadBadge, FrontendExtension, ThreadBadgeInput } from '../extensions';
 
-// The window's half of src/checks.rs: draws the flag EquivGate's check left on a thread. The page it opens is
-// EquivGate's own, so the numbers and the wording live in one place.
-const CONSOLE = import.meta.env.VITE_EQUIVGATE_CONSOLE ?? 'http://localhost:3000';
+// The window's half of src/checks.rs: draws the flag EquivGate's check left on a thread. A click opens the report
+// (CheckPanel.tsx). build-app.sh copies this folder into the window's source as src/equivgate.
 
 const CIRCLE = 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z';
 const TICK = 'm4.7 8.2 1-1 1.6 1.6 3-3.2 1 1-4 4.2Z';
 
-const BADGES = [
+export const BADGES = [
   {
     flag: 'equivgate-checking',
     label: 'Checking…',
@@ -45,8 +44,14 @@ const BADGES = [
   },
 ] as const;
 
+export type Badge = (typeof BADGES)[number];
+
+export function badgeOf(thread: Pick<ThreadBadgeInput, 'flags'> | undefined): Badge | undefined {
+  return BADGES.find(({ flag }) => thread?.flags?.includes(flag));
+}
+
 function threadBadges(thread: ThreadBadgeInput): readonly ExtensionThreadBadge[] {
-  const badge = BADGES.find(({ flag }) => thread.flags?.includes(flag));
+  const badge = badgeOf(thread);
   if (!badge) return [];
   return [
     {
@@ -55,7 +60,7 @@ function threadBadges(thread: ThreadBadgeInput): readonly ExtensionThreadBadge[]
       tooltip: badge.tooltip,
       color: badge.color,
       icon: { viewBox: '0 0 16 16', paths: badge.paths },
-      url: `${CONSOLE}/checks?latest=${encodeURIComponent(thread.cwd ?? '')}`,
+      opensPanel: true,
     },
   ];
 }

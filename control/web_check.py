@@ -83,7 +83,7 @@ class WebSpec:
             raise ProjectConfigError(f"{project.id}: the web section has no {exc}") from exc
 
 
-def find_server(files: Mapping[str, str], spec: WebSpec, server: str | None = None) -> str:
+def find_server(files: Mapping[str, str], spec: Any, server: str | None = None) -> str:
     """The file that starts the new server: the one that runs as a program and names the old server's variables."""
     if server:
         if server not in files:
@@ -103,8 +103,10 @@ def find_server(files: Mapping[str, str], spec: WebSpec, server: str | None = No
 # --- the two servers ----------------------------------------------------------------------------------
 
 
-class _OldServer:
-    def __init__(self, spec: WebSpec, baseline: Path) -> None:
+class OldServer:
+    """The legacy server on a free port. ``spec`` is anything that names its file in ``server``."""
+
+    def __init__(self, spec: Any, baseline: Path) -> None:
         node = _find_node()
         if node is None:
             raise CannotCompare("Node.js (node) is needed to run the old web server")
@@ -113,10 +115,11 @@ class _OldServer:
         shutil.copyfile(baseline, self.db_path)
         self._port = free_port()
         self.url = f"http://127.0.0.1:{self._port}"
-        code = "require(process.argv[1]).createServer(process.argv[2]).listen(Number(process.argv[3]), '127.0.0.1')"
+        # It ends with this process: its standard input closes then.
+        code = "process.stdin.resume().on('end', () => process.exit()); require(process.argv[1]).createServer(process.argv[2]).listen(Number(process.argv[3]), '127.0.0.1')"
         with open(self._root / "log", "wb") as log:
             self._process = subprocess.Popen([node, "-e", code, str(spec.server), str(self.db_path), str(self._port)],
-                                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                                             stdin=subprocess.PIPE, stdout=log, stderr=log)
         until = time.monotonic() + 15
         while self.request("GET", "/", [], b"").get("error"):
             if self._process.poll() is not None or time.monotonic() > until:
@@ -136,12 +139,18 @@ class _OldServer:
         finally:
             conn.close()
 
+    @property
+    def running(self) -> bool:
+        return self._process.poll() is None
+
     def stop(self) -> None:
         self._process.kill()
         self._process.wait()
+        if self._process.stdin:
+            self._process.stdin.close()
         shutil.rmtree(self._root, ignore_errors=True)
 
-    def __enter__(self) -> "_OldServer":
+    def __enter__(self) -> "OldServer":
         return self
 
     def __exit__(self, *_: Any) -> None:
@@ -237,7 +246,7 @@ def _ask(server: Any, request: dict[str, Any]) -> dict[str, Any]:
 def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer],
                       requests: Sequence[dict[str, Any]]) -> dict[str, Any]:
     differences, same, unanswered = [], 0, 0
-    with _OldServer(spec, project.baseline_path) as old, start_new() as new:
+    with OldServer(spec, project.baseline_path) as old, start_new() as new:
         sides = [(old, _Reader(project, spec)), (new, _Reader(project, spec))]
         for number, request in enumerate(requests, 1):
             got = [_ask(server, request) for server, _ in sides]
@@ -261,7 +270,7 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
 
 def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer], browser: str,
                    what_to_do: dict[str, Any]) -> dict[str, Any]:
-    with _OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
+    with OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
         asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
                  "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS, **what_to_do}
         try:

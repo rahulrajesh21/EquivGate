@@ -247,6 +247,8 @@ def test_the_report_and_the_card_name_the_web_app(project) -> None:
     assert "server and page" in checks._judged(passed)["question"]
     card = checks._judged(failed)["context"]
     assert "The cases are the same." in card and "old Pinned, new Pin" in card
+    table = checks.decision({"status": "DONE", "result": failed})["context"]
+    assert "| Server answers the same | 5 of 5 | 5 of 5 |" in table and "| Page steps the same | 2 of 5 | 5 of 5 |" in table
     text = check_folder.render(failed)
     assert "Steps on the page: 2/5 the same" in text and "expected \"Pinned\"" in text and "Only hidden" not in text
     stopped = checks._judged(result(fc.CANNOT_RUN, good, [], "ImportError: x"))["context"]

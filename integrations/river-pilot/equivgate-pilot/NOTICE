@@ -7,9 +7,11 @@ uses River Pilot's public extension API (river_pilot_core::modules).
 
 The daemon and CLI (build.sh) change no River Pilot source file. The desktop app
 (build-app.sh) changes these, as listed in full in desktop.patch:
-apps/desktop/src/{App.tsx,ThreadLabel.tsx,extensions.ts} (a badge may link to a
-page) and apps/desktop/src-tauri/{Cargo.toml,src/main.rs} (the module is
-registered).
+apps/desktop/src/{App.tsx,RecordPane.tsx,ThreadLabel.tsx,extensions.ts,
+extensionsDefault.ts,workspace.ts} (an extension may have a view in the side
+pane, which its badge opens) and apps/desktop/src-tauri/{Cargo.toml,src/main.rs,
+src/app.rs} (the module is registered, and the view can ask it for a check). The
+files of desktop/ are added as apps/desktop/src/equivgate.
 
 A build carries River Pilot's LICENSE, NOTICE, LICENSES/ and
 THIRD-PARTY-NOTICES.txt unchanged next to it (build.sh copies them into
