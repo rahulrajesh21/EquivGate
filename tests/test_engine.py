@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from control.candidates import CandidateRegistry
 from control.runs import RunStore
 from control.verification import replay_latest_candidate
@@ -12,6 +14,14 @@ from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
 from engine.project import load_project
 from engine.replay import run_replay
+
+
+@pytest.fixture(autouse=True)
+def starting_database() -> None:
+    """git does not store the demo database, so a new clone has none."""
+    project = load_project()
+    if not project.baseline_path.is_file():
+        project.seed()
 
 
 BROKEN_SYNTAX_ENGINE = """
