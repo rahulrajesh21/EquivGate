@@ -35,6 +35,11 @@ def bind_host() -> str:
     return os.getenv("EQUIVGATE_HOST") or "127.0.0.1"
 
 
+def allowed_hosts() -> list[str]:
+    """Other names a development server answers to than this machine's own (EQUIVGATE_ALLOWED_HOSTS, comma-separated)."""
+    return [h.strip().lower() for h in (os.getenv("EQUIVGATE_ALLOWED_HOSTS") or "").split(",") if h.strip()]
+
+
 def cors_origins() -> list[str]:
     """Browser origins allowed to call the API: the console, plus any in EQUIVGATE_CORS_ORIGINS (comma-separated)."""
     extra = [o.strip().rstrip("/") for o in (os.getenv("EQUIVGATE_CORS_ORIGINS") or "").split(",") if o.strip()]

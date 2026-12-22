@@ -86,6 +86,12 @@ def _clip(value: Any, limit: int = 600) -> str:
     return text if len(text) <= limit else f"{text[:limit]}…"
 
 
+def _both(old: Any, new: Any, limit: int = 200) -> tuple[str, str]:
+    """Two values that differ, as they are read; as data where they would read the same, such as 1 and "1"."""
+    read = _clip(old, limit), _clip(new, limit)
+    return read if read[0] != read[1] else (_clip(json.dumps(old, default=str), limit), _clip(json.dumps(new, default=str), limit))
+
+
 def _difference(diff: dict[str, Any], old_name: str = "old") -> str:
     """One training difference as plain lines: where, the input, and each field's old and new value."""
     old, new = diff.get("expected"), diff.get("actual")
@@ -95,13 +101,15 @@ def _difference(diff: dict[str, Any], old_name: str = "old") -> str:
         lines += [f"  {old_name}: {_clip(old)}", f"  new: {_clip(new)}"]
     else:
         for name in diff.get("fields") or [k for k in {**old, **new} if old.get(k) != new.get(k)]:
-            lines += [f"  {name}: {old_name} {_clip(old.get(name), 200)}, new {_clip(new.get(name), 200)}"]
+            was, now = _both(old.get(name), new.get(name))
+            lines += [f"  {name}: {old_name} {was}, new {now}"]
     return "\n".join(lines)
 
 
 def _web_difference(diff: dict[str, Any]) -> str:
     lines = [f"{diff['part']}, {diff['where']}"] + ([f"  sent: {_clip(diff['sent'], 300)}"] if diff["sent"] is not None else [])
-    return "\n".join([*lines, f"  {diff['what']}: old {_clip(diff['old'], 200)}, new {_clip(diff['new'], 200)}"])
+    was, now = _both(diff["old"], diff["new"])
+    return "\n".join([*lines, f"  {diff['what']}: old {was}, new {now}"])
 
 
 def _web_counts(web: dict[str, Any] | None) -> str:
@@ -250,12 +258,16 @@ class CheckStore:
         if legacy:
             fc.inside(root, legacy)
         check_id = f"check-{uuid.uuid4().hex[:8]}"
-        with self.engine.begin() as conn:
-            conn.execute(insert(db.folder_checks).values(
-                check_id=check_id, created_at=_now(), requested_by=requested_by, project=project_id, folder=str(root),
-                entry=entry, legacy=legacy, status=RUNNING))
-        _ACTIVE.add(check_id)
-        _POOL.submit(self._run, check_id, root, project_id, entry, legacy, repository, server)
+        _ACTIVE.add(check_id)  # before the row can be read: without it, a running check looks interrupted
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(insert(db.folder_checks).values(
+                    check_id=check_id, created_at=_now(), requested_by=requested_by, project=project_id,
+                    folder=str(root), entry=entry, legacy=legacy, status=RUNNING))
+            _POOL.submit(self._run, check_id, root, project_id, entry, legacy, repository, server)
+        except BaseException:
+            _ACTIVE.discard(check_id)
+            raise
         return self.get(check_id)  # type: ignore[return-value]
 
     def start_repository(self, folder: str, requested_by: str) -> dict[str, Any] | None:
@@ -432,13 +444,23 @@ class CheckStore:
         return {"available": spec is not None, "running": None}
 
     def recent(self, limit: int = 30, folder: str | None = None) -> list[dict[str, Any]]:
-        """The newest checks; with ``folder``, only those of that folder, one inside it or one around it."""
+        """The newest checks; with ``folder``, only those of that folder, one inside it or one around it. If there is
+        none, those of the repository it is in: an agent may have worked next to the folder that is checked."""
         columns = [c for c in db.folder_checks.c if c.name != "result"]
         active = set(_ACTIVE)
         with self.engine.connect() as conn:
             rows = conn.execute(select(*columns).order_by(db.folder_checks.c.created_at.desc())
                                 .limit(None if folder else limit)).mappings().all()
         if folder:
+            def around(here: Path) -> list[Any]:
+                return [r for r in rows if here.is_relative_to(r["folder"]) or Path(r["folder"]).is_relative_to(here)]
+
             here = Path(folder).expanduser().resolve()
-            rows = [r for r in rows if here.is_relative_to(r["folder"]) or Path(r["folder"]).is_relative_to(here)][:limit]
+            found = around(here)
+            if not found and here.is_dir():
+                try:
+                    found = around(fc.repository_top(here) or here)
+                except fc.NotReady as exc:  # git did not answer: then there is only the folder to go by
+                    log.warning("%s", exc)
+            rows = found[:limit]
         return [self._shape(row, active) for row in rows]

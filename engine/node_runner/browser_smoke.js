@@ -3,20 +3,21 @@
 /**
  * Headless browser smoke check of a running web app, over the Chrome DevTools Protocol (no npm packages).
  *
- * Input (JSON on stdin): { browser, url, steps, timeout_ms }
+ * Input (JSON on stdin): { browser, url, steps, timeout_ms, limit_ms }
  *   steps: [{ wait_for: css, text?: substring }, { click: css }, { type: text }, { press: "Enter" },
  *           { capture: css, as?: name }]   // capture: the element's visible text, compared between systems
  * Output (JSON on stdout): { ok, steps: [{index, step, ok, ms, error?}], captures: {name: text},
  *                            console_errors: [...], failed_requests: [...], title }
  */
 
-const { Cdp, close, launch, newProfile, readStdin, sleep } = require("./devtools");
+const { Cdp, close, endAfter, launch, newProfile, readStdin, sleep } = require("./devtools");
 
 async function main() {
-  const { browser, url, steps, timeout_ms: stepTimeout = 8000 } = JSON.parse(await readStdin());
+  const { browser, url, steps, timeout_ms: stepTimeout = 8000, limit_ms: longest = 120000 } = JSON.parse(await readStdin());
   const profile = newProfile();
   const result = { ok: false, steps: [], captures: {}, console_errors: [], failed_requests: [], title: null };
   let child;
+  const limit = endAfter(longest, profile, () => child, { ok: false, steps: [], error: `the browser session took longer than ${longest / 1000}s` });
   try {
     const started = await launch(browser, profile);
     child = started.child;
@@ -118,6 +119,7 @@ async function main() {
   } catch (err) {
     result.error = err.message;
   } finally {
+    clearTimeout(limit);
     await close(child, profile);
   }
   process.stdout.write(JSON.stringify(result));

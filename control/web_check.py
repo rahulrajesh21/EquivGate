@@ -272,13 +272,14 @@ def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], Sa
                    what_to_do: dict[str, Any]) -> dict[str, Any]:
     with OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
         asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
-                 "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS, **what_to_do}
+                 "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS,
+                 "limit_ms": PAGE_SECONDS * 1000, **what_to_do}
         try:
             done = subprocess.run([_find_node() or "node", str(PAGE_COMPARE)], input=json.dumps(asked), capture_output=True,
-                                  text=True, timeout=PAGE_SECONDS)
+                                  text=True, timeout=PAGE_SECONDS + 30)
             out = json.loads(done.stdout)
         except subprocess.TimeoutExpired as exc:
-            raise CannotCompare(f"Comparing the old and the new page took longer than {PAGE_SECONDS} seconds") from exc
+            raise CannotCompare("Comparing the old and the new page did not end") from exc
         except ValueError as exc:
             raise CannotCompare(f"The page comparison ended early: {done.stderr[-500:]}") from exc
         if out.get("error"):

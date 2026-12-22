@@ -7,6 +7,7 @@ ordinary local one to a browser.
 
 from __future__ import annotations
 
+import contextlib
 import base64
 import json
 import os
@@ -88,6 +89,7 @@ os.environ.update({setup["port_env"]: str(setup["port"]), setup["db_env"]: db_pa
 sys.path[:0] = [root]
 sys.path.append(os.path.dirname(os.path.join(root, setup["file"])))
 sys.argv = [os.path.join(root, setup["file"])]
+os.chdir(root)
 try:
     runpy.run_module(setup["module"], run_name="__main__", alter_sys=True)
 except BaseException:
@@ -264,9 +266,10 @@ class Gateway:
                     if name.lower() not in {"connection", "transfer-encoding", "content-length"}:
                         self.send_header(name, value)
                 self.send_header("Content-Length", str(len(got["body"])))
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(got["body"])
+                with contextlib.suppress(ConnectionError):  # the browser no longer wants the answer
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(got["body"])
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _pass_on
 

@@ -11,6 +11,12 @@ function show(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
+/** Both values as they are read; as data where they would read the same, such as the number 1 and the text "1". */
+function showBoth(old: unknown, now: unknown): [string, string] {
+  const read: [string, string] = [show(old), show(now)];
+  return read[0] === read[1] ? [JSON.stringify(old) ?? read[0], JSON.stringify(now) ?? read[1]] : read;
+}
+
 const differ = (count: number) => `${count} ${count === 1 ? 'differs' : 'differ'}`;
 
 /** One count of the table. The words say what the colour says. */
@@ -82,13 +88,14 @@ function Compared({ result, hasApp }: { result: Result; hasApp: boolean }) {
 
 /** One value the old and the new code disagree on. */
 function Values({ name, old, now, oldName = 'Old' }: { name: string; old: unknown; now: unknown; oldName?: string }) {
+  const [before, after] = showBoth(old, now);
   return (
     <dl className="equivgate-values">
       <dt className="equivgate-field">{name}</dt>
       <dt>{oldName}</dt>
-      <dd>{show(old)}</dd>
+      <dd>{before}</dd>
       <dt>New</dt>
-      <dd className="equivgate-bad">{show(now)}</dd>
+      <dd className="equivgate-bad">{after}</dd>
     </dl>
   );
 }
@@ -97,7 +104,9 @@ function EngineDifference({ of: found, oldName }: { of: Difference; oldName: str
   const { expected, actual } = found;
   const fields = found.fields?.length
     ? found.fields
-    : Object.keys({ ...expected, ...actual }).filter((name) => show(expected?.[name]) !== show(actual?.[name]));
+    : Object.keys({ ...expected, ...actual }).filter(
+        (name) => JSON.stringify(expected?.[name]) !== JSON.stringify(actual?.[name]),
+      );
   return (
     <li>
       <code>{found.table ? `${found.table}, row ${found.primary_key}` : found.case_id}</code>
@@ -276,10 +285,11 @@ function Read({ check, result }: { check: Check; result: Result }) {
 
 export function CheckReport({
   check,
+  hasApp,
   apps,
   setApps,
   ...deciding
-}: { check: Check; apps?: Apps; setApps: (now: Apps) => void } & Deciding) {
+}: { check: Check; hasApp: boolean; apps?: Apps; setApps: (now: Apps) => void } & Deciding) {
   const { result } = check;
   const problem = check.error ?? result?.error ?? result?.web?.error;
   const ran = result && result.verdict !== 'CANNOT_RUN' ? result : undefined;
@@ -296,7 +306,7 @@ export function CheckReport({
         {...deciding}
       />
       {ran && <Differences result={ran} />}
-      {ran && <Compared result={ran} hasApp={!!apps?.available} />}
+      {ran && <Compared result={ran} hasApp={hasApp} />}
       {apps?.available && <TryApps key={check.check_id} check={check.check_id} apps={apps} setApps={setApps} />}
       <Rules check={check} rules={decided} title={decided.length > 1 ? 'Rules you decided' : 'The rule you decided'} {...deciding} />
       {result && <Read check={check} result={result} />}

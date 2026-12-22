@@ -102,6 +102,19 @@ def test_demo_tokens_only_exist_in_dev(client: TestClient, monkeypatch: pytest.M
         mint_persona_token("compliance_officer")
 
 
+def test_a_page_elsewhere_cannot_point_its_own_name_at_the_development_server(client: TestClient,
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    def ask(host: str) -> int:
+        return client.get("/api/auth/demo-tokens", headers={"host": host}).status_code
+
+    assert [ask(h) for h in ("localhost:7777", "127.0.0.1:7777", "[::1]:7777", "LOCALHOST", "app.localhost:7777")] == [200] * 5
+    assert [ask(h) for h in ("evil.example", "localhost.evil.example:7777", "127.0.0.1.evil.example", "")] == [421] * 4
+    monkeypatch.setenv("EQUIVGATE_ALLOWED_HOSTS", "my-mac.local, other")
+    assert ask("my-mac.local:7777") == 200
+    monkeypatch.setenv("EQUIVGATE_ENV", "production")  # reached by its public name there, and gives out no tokens
+    assert client.get("/health", headers={"host": "gate.example"}).status_code == 200
+
+
 def test_unset_environment_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     from control import settings
 

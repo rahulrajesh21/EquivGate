@@ -34,8 +34,8 @@ export function secondsOf({ created_at, finished_at }: CheckSummary): number | u
 }
 
 export function duration(seconds: number): string {
-  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
-  return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+  const whole = Math.max(1, Math.round(seconds));
+  return whole < 60 ? `${whole} s` : `${Math.floor(whole / 60)} min ${whole % 60} s`;
 }
 
 /** What went wrong in one line. Of a Python traceback that is its last line, after the sentence it may come with. */

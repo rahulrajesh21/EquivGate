@@ -28,12 +28,25 @@ NORMALISERS: dict[str, Callable[[Any], Any]] = {
 }
 
 
+def _exact(a: Any, b: Any) -> bool:
+    """Equal as data. Python's own == calls True and 1 the same, which whoever reads the output does not."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_exact(value, b[key]) for key, value in a.items())
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):  # a tuple comes back from the sandbox as a list
+        return len(a) == len(b) and all(map(_exact, a, b))
+    return a == b
+
+
 def _decimal(places: int) -> Comparator:
     quantum = Decimal(1).scaleb(-places)
 
     def compare(a: Any, b: Any) -> bool:
         if a is None or b is None:
             return a is b
+        if _exact(a, b):  # also numbers too large to round
+            return True
         try:
             return Decimal(str(a)).quantize(quantum) == Decimal(str(b)).quantize(quantum)
         except InvalidOperation:
@@ -52,7 +65,7 @@ def _unordered(a: Any, b: Any) -> bool:
 def parse_comparator(spec: str) -> Comparator:
     spec = spec.strip()
     if spec == "exact":
-        return lambda a, b: a == b
+        return _exact
     if spec == "ignore":
         return lambda a, b: True
     if spec == "unordered":

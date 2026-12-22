@@ -163,6 +163,49 @@ def test_a_repository_is_checked_by_its_committed_settings_only(client: TestClie
     assert start(port).json() == {"check": None}
 
 
+def test_the_checks_of_a_repository_are_found_from_a_folder_next_to_the_checked_one(client: TestClient, tmp_path: Path) -> None:
+    for folder in ("repo/new", "repo/docs", "other"):
+        (tmp_path / folder).mkdir(parents=True)
+    git(tmp_path / "repo", "init")
+    with db.get_engine().begin() as conn:
+        conn.execute(insert(db.folder_checks), [
+            {"check_id": f"check-{name}", "created_at": "2026-01-01T00:00:00+00:00", "requested_by": "x", "project": PROJECT,
+             "folder": str((tmp_path / folder).resolve()), "status": "DONE"} for name, folder in (("new", "repo/new"), ("other", "other"))])
+
+    def listed(folder: str) -> list[str]:
+        checks_of = client.get("/api/checks", params={"folder": str(tmp_path / folder)}, headers=ENGINEER).json()["checks"]
+        return [c["check_id"] for c in checks_of]
+
+    assert listed("repo/docs") == listed("repo") == listed("repo/new") == ["check-new"] and listed("other") == ["check-other"]
+
+
+def test_a_check_never_looks_interrupted_while_it_starts(port: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    seen = []
+    store = checks.CheckStore()
+
+    class Pool:
+        def submit(self, *args: object) -> None:  # the row is written and the caller's answer is not out yet
+            seen.append(store.recent(1)[0]["status"])
+
+    class Broken:
+        def submit(self, *args: object) -> None:
+            raise RuntimeError("shutting down")
+
+    monkeypatch.setattr(checks, "_POOL", Pool())
+    check = store.start(str(port), PROJECT, "run.py:decide", None, "x")
+    assert (check["status"], seen) == ("RUNNING", ["RUNNING"])
+    monkeypatch.setattr(checks, "_POOL", Broken())
+    with pytest.raises(RuntimeError):
+        store.start(str(port), PROJECT, "run.py:decide", None, "x")
+    assert store.recent(1)[0]["status"] == "NOT_CHECKED"  # nobody works on it
+    checks._ACTIVE.discard(check["check_id"])
+
+
+def test_values_that_read_the_same_are_shown_as_data() -> None:
+    assert checks._both("Pinned", "Pin") == ("Pinned", "Pin") and checks._both(1, True) == ("1", "true")
+    assert checks._both(1, "1") == ("1", '"1"') and checks._both(None, "null") == ("null", '"null"')
+
+
 def judged(verdict: str, **changes: object) -> dict:
     counts = {"cases": 4, "matched": 4, "bugs": 0, "database_row_differences": 0, "held_for_rules": 0,
               "held_same_as_legacy": 0}

@@ -30,6 +30,7 @@ from control.runs import APPROVED, CREATED, GENERATING, VERIFYING, valid_run_id
 from engine import ledger
 from engine.artifacts import ArtifactStore
 from engine.project import CandidateContract, load_project
+from engine.sandbox_runner import ASSET_SUFFIXES
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -40,8 +41,6 @@ DRAFTS_ROOT = WORKSPACE_DIR / "drafts"
 MAX_CANDIDATE_BYTES = 512 * 1024  # per file
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_BUNDLE_FILES = 64
-# Text files of a web frontend that a candidate may carry next to its modules (served, never imported).
-ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".map", ".webmanifest"})
 MANIFEST_FORMAT = "equivgate-candidate/1"
 ACCEPTS_CANDIDATES = {CREATED, GENERATING, APPROVED, VERIFYING}
 

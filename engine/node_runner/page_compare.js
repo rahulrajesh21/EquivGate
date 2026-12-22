@@ -6,17 +6,19 @@
  * A step finds its target on the OLD page only; the same mouse and key events then go to the same spot of both.
  * So the new page may be built in any way, as long as it looks and works the same.
  *
- * Input (JSON on stdin): { browser, old, new, steps | random: { seed, steps, words }, generated_ids, settle_ms, timeout_ms }
+ * Input (JSON on stdin): { browser, old, new, steps | random: { seed, steps, words }, generated_ids, settle_ms, timeout_ms, limit_ms }
  *   steps: { click: css, text?: part of its text } | { type: text } | { press: key } | { clear: true } | { scroll: css, by: px }
  *   random: instead of given steps, random clicks and typing drawn from the seed
  * Output (JSON on stdout): { planned, ran, difference: null | { step, what, old, new }, error? }
  *   Opening the page counts as a step. The session ends at the first difference: what follows would only repeat it.
  */
 
-const { Cdp, close, launch, newProfile, readStdin, sleep } = require("./devtools");
+const { Cdp, close, endAfter, launch, newProfile, readStdin, sleep, within } = require("./devtools");
 
 const KEYS = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
 const UNSEEN = 1; // of 255 levels of a colour: the browser rounds the edge of a rounded corner either way
+const ANSWERS_MS = 4000; // a page that says nothing for so long is frozen
+const RESTS_MS = 2000; // a page that is still loading after so long may never stop: it asks the server again and again
 const SELECT_ALL = process.platform === "darwin" ? 4 : 2; // the Command or the Control key
 const STILL = "*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; scroll-behavior: auto !important; }";
 
@@ -155,17 +157,23 @@ class Page {
       problems: [...this.problems], dialogs: [...this.dialogs], sent: [...this.sent], picture: data };
   }
 
-  // Wait until nothing is loading and the screen has stopped changing.
-  async settled(quiet, timeout) {
-    const until = Date.now() + timeout;
-    let last = null;
+  // The screen once nothing is loading and it has stopped changing. After `patience` the page is taken as it is then:
+  // `restless`, or `frozen` when it does not even say what it shows.
+  async settled(quiet, patience) {
+    const until = Date.now() + patience;
+    let last = null, silent = 0;
     for (;;) {
-      if (this.open.size === 0 && Date.now() - this.changed >= quiet) {
-        const now = await this.look().catch(() => null); // the page can be between two addresses
-        if (now && last && JSON.stringify(now) === JSON.stringify(last) && this.open.size === 0) return now;
+      const quietNow = this.open.size === 0 && Date.now() - this.changed >= quiet;
+      const late = Date.now() > until;
+      if (quietNow || late) {
+        const asked = Date.now();
+        const now = await within(this.look(), ANSWERS_MS).catch(() => null); // the page can be between two addresses
+        silent = now || Date.now() - asked < ANSWERS_MS ? 0 : silent + 1;
+        if (silent === 2) return { frozen: true, dialogs: [...this.dialogs] };
+        if (quietNow && now && last && JSON.stringify(now) === JSON.stringify(last) && this.open.size === 0) return now;
+        if (late && (now || last)) return { ...(now || last), restless: true };
         last = now;
       }
-      if (Date.now() > until) return last || this.look();
       await sleep(quiet / 3);
     }
   }
@@ -196,6 +204,7 @@ class Page {
 function difference(a, b) {
   const extra = (list, other) => list.filter((x) => !other.includes(x));
   for (const [key, what] of [["dialogs", "message box"], ["problems", "problem in the page"], ["sent", "what the page sends"]]) {
+    if (b.frozen && key !== "dialogs") return { what: "the page", old: "it works", new: "it does not respond any more" };
     if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) {
       const said = (list) => list.join("; ") || "none";
       return { what, old: said(extra(a[key], b[key])), new: said(extra(b[key], a[key])) };
@@ -242,14 +251,16 @@ async function session(cdp, input, steps, choose) {
       if (step > 0) {
         event = await choose(step - 1, tabs[0]);
         if (event === null) { result.planned = result.ran; break; } // nothing left to click on the old page
-        await Promise.all(tabs.map((page) => page.act(event.send)));
+        // A frozen page takes no click. That is seen when its screen is read.
+        await Promise.all(tabs.map((page) => within(page.act(event.send), ANSWERS_MS).catch(() => {})));
       }
       let found, screens;
       for (const again of [0, 1, 2, 3]) { // a message can be going away on one side and be gone on the other
         if (again) await sleep(250);
-        screens = await Promise.all(tabs.map((page) => page.settled(input.settle_ms, input.timeout_ms)));
+        screens = await Promise.all(tabs.map((page) => page.settled(input.settle_ms, again ? input.timeout_ms : RESTS_MS)));
+        if (screens[0].frozen) throw new Error("the old page does not respond any more");
         found = difference(...screens);
-        if (!found) break;
+        if (!found || screens[1].frozen || (again && screens.some((screen) => screen.restless))) break; // it had all its time
       }
       if (found?.pictures) {
         const at = await tabs[0].run(comparePictures, ...found.pictures, UNSEEN).catch(() => null);
@@ -266,7 +277,7 @@ async function session(cdp, input, steps, choose) {
       result.ran += 1;
     }
   } finally {
-    await Promise.all(tabs.map((page) => page.context && cdp.send("Target.disposeBrowserContext", { browserContextId: page.context }).catch(() => {})));
+    await Promise.all(tabs.map((page) => page.context && within(cdp.send("Target.disposeBrowserContext", { browserContextId: page.context }), 500).catch(() => {})));
   }
   return result;
 }
@@ -306,6 +317,7 @@ async function main() {
   const out = {};
   const profile = newProfile();
   let child;
+  const limit = endAfter(input.limit_ms, profile, () => child, { error: `it took longer than ${input.limit_ms / 1000} seconds` });
   try {
     // Only the two apps can be reached: everything else goes to a proxy that does not exist.
     const allowed = [input.old, input.new].map((url) => new URL(url).host).join(";");
@@ -320,6 +332,7 @@ async function main() {
   } catch (err) {
     out.error = err.message;
   } finally {
+    clearTimeout(limit);
     await close(child, profile);
   }
   process.stdout.write(JSON.stringify(out));

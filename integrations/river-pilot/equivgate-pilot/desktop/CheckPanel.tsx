@@ -258,6 +258,7 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
       {check && (
         <CheckReport
           check={check}
+          hasApp={!!apps?.available}
           apps={older ? undefined : apps}
           setApps={setApps}
           deciding={deciding}

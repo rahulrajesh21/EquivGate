@@ -20,9 +20,15 @@ function launch(browser, profile, extra = []) {
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", "--window-size=1280,900", ...extra, "about:blank",
   ];
   const child = spawn(browser, args, { stdio: ["ignore", "ignore", "pipe"] });
+  // After about a minute Chrome starts its updater, which keeps this pipe open long after the browser is gone. No
+  // switch prevents that, and waiting for it would lose a finished result.
+  child.stderr.unref();
   return new Promise((resolve, reject) => {
     let err = "";
-    const timer = setTimeout(() => reject(new Error(`browser did not start: ${err.slice(-400)}`)), 20000);
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`browser did not start: ${err.slice(-400)}`));
+    }, 20000);
     child.stderr.on("data", (chunk) => {
       err += chunk.toString();
       const m = err.match(/DevTools listening on (ws:\/\/\S+)/);
@@ -31,7 +37,10 @@ function launch(browser, profile, extra = []) {
         resolve({ child, ws: m[1] });
       }
     });
-    child.on("exit", (code) => reject(new Error(`browser exited (${code}): ${err.slice(-400)}`)));
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`browser exited (${code}): ${err.slice(-400)}`));
+    });
   });
 }
 
@@ -68,6 +77,13 @@ class Cdp {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The promise's result, or an error when it takes longer than that.
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 const newProfile = () => fs.mkdtempSync(path.join(os.tmpdir(), "equivgate-smoke-"));
 
 async function close(child, profile) {
@@ -81,4 +97,13 @@ async function close(child, profile) {
   } catch {}
 }
 
-module.exports = { Cdp, close, launch, newProfile, readStdin, sleep };
+// After `ms`, ends the browser and this program, with `said` as its output. A caller that gave up on this program could
+// not end the browser with it. Returns the timer.
+function endAfter(ms, profile, browser, said) {
+  return setTimeout(async () => {
+    await close(browser(), profile);
+    process.stdout.write(JSON.stringify(said), () => process.exit());
+  }, ms);
+}
+
+module.exports = { Cdp, close, endAfter, launch, newProfile, readStdin, sleep, within };
