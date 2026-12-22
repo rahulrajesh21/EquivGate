@@ -1,87 +1,59 @@
+/* The colours are River Pilot's own variables, so every theme of the app fits. */
 .equivgate-panel {
   box-sizing: border-box;
   height: 100%;
   overflow: auto;
-  padding: 16px 20px 32px;
+  padding: 16px 20px 40px;
   font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  container: equivgate / inline-size;
 }
 .equivgate-panel > * {
   max-width: 720px;
-  margin: 0 auto 20px;
-}
-.equivgate-panel header {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.equivgate-panel header svg {
-  flex: none;
-  margin-top: 1px;
-}
-.equivgate-panel header > div {
-  flex: 1;
-  min-width: 0;
-}
-.equivgate-panel header button {
-  flex: none;
-}
-.equivgate-panel h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.equivgate-panel h3 {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
+  margin: 0 auto 24px;
 }
 .equivgate-panel p {
   margin: 4px 0;
 }
 .equivgate-panel > p {
-  margin: 0 auto 20px;
+  margin: 0 auto 24px;
 }
-.equivgate-quiet,
-.equivgate-note {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
+.equivgate-panel h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
 }
-.equivgate-bad {
-  color: var(--error);
+.equivgate-panel h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
 }
-.equivgate-panel table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-.equivgate-panel th,
-.equivgate-panel td {
-  padding: 6px 0 6px 12px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 400;
-  text-align: right;
-}
-.equivgate-panel thead th {
-  color: var(--muted);
-  font-size: 12px;
-}
-.equivgate-panel th:first-child {
-  padding-left: 0;
-  text-align: left;
-}
-.equivgate-list,
-.equivgate-history {
+.equivgate-panel ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.equivgate-list > li {
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
+.equivgate-panel button {
+  white-space: nowrap;
+}
+.equivgate-quiet,
+.equivgate-panel small,
+.equivgate-panel summary {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.equivgate-panel .equivgate-bad {
+  color: var(--error);
+}
+.equivgate-panel summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.equivgate-panel summary:hover {
+  color: var(--text);
 }
 .equivgate-panel code,
 .equivgate-panel pre,
@@ -90,73 +62,264 @@
   margin: 0;
   font-family: var(--mono);
   font-size: 12px;
-  overflow-wrap: anywhere;
 }
 .equivgate-panel pre {
   max-height: 260px;
+  margin-top: 6px;
   overflow: auto;
   padding: 10px;
   border-radius: 6px;
   background: var(--surface);
+  color: var(--text);
   white-space: pre-wrap;
 }
-.equivgate-problem,
-.equivgate-panel pre.equivgate-problem {
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--error-bg);
-  color: var(--error);
+
+/* The verdict. */
+.equivgate-panel header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
 }
-.equivgate-doubt {
-  padding: 10px;
-  border-radius: 6px;
+.equivgate-panel header.equivgate-good {
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--success-bg);
+}
+.equivgate-panel header.equivgate-bad {
+  border-color: color-mix(in srgb, var(--error) 35%, transparent);
+  background: var(--error-bg);
+  color: var(--text);
+}
+.equivgate-panel header.equivgate-warn {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
   background: var(--warning-bg);
 }
-.equivgate-values,
-.equivgate-read dl {
+.equivgate-panel header > svg {
+  flex: none;
+}
+.equivgate-panel header > div {
+  flex: 1;
+  min-width: 0;
+}
+.equivgate-panel header > button {
+  flex: none;
+}
+.equivgate-progress {
+  height: 3px;
+  margin: 10px 0 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.equivgate-progress::before {
+  content: '';
+  display: block;
+  width: 35%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .equivgate-progress::before {
+    animation: equivgate-progress 1.4s ease-in-out infinite;
+  }
+}
+@keyframes equivgate-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+/* Messages. */
+.equivgate-problem,
+.equivgate-doubt {
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.equivgate-problem {
+  background: var(--error-bg);
+}
+.equivgate-doubt {
+  background: var(--warning-bg);
+}
+.equivgate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.equivgate-empty {
+  padding: 48px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+.equivgate-empty button {
+  margin-top: 10px;
+  color: var(--text);
+}
+.equivgate-empty strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* What was compared. */
+.equivgate-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.equivgate-panel th,
+.equivgate-panel td {
+  width: 30%;
+  padding: 7px 0 7px 12px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+}
+.equivgate-panel thead th {
+  color: var(--muted);
+  font-size: 12px;
+}
+.equivgate-panel tr > :first-child {
+  width: 40%;
+  padding-left: 0;
+}
+.equivgate-panel td small {
+  display: block;
+}
+
+/* Both apps. */
+.equivgate-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.equivgate-title .equivgate-more {
+  margin-inline: auto -6px;
+}
+.equivgate-live {
+  color: var(--success);
+  font-size: 12px;
+}
+.equivgate-live::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+.equivgate-apps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.equivgate-apps button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  text-align: left;
+  white-space: normal;
+}
+.equivgate-apps strong,
+.equivgate-apps strong + span {
+  display: block;
+}
+.equivgate-panel strong {
+  font-weight: 600;
+}
+.equivgate-apps svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.equivgate-panel section > .equivgate-problem {
+  margin-bottom: 8px;
+}
+
+/* A quiet button, for what is not the main thing to do. */
+.equivgate-panel button.equivgate-more {
+  margin-top: 6px;
+  padding: 3px 6px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.equivgate-panel button.equivgate-more:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.equivgate-panel .equivgate-title button.equivgate-more {
+  margin-block: 0;
+}
+
+/* Differences and rules. */
+.equivgate-cards > li {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.equivgate-cards > li > p:first-child {
+  margin-top: 0;
+}
+.equivgate-cards button.equivgate-more {
+  margin-left: -6px;
+}
+.equivgate-values {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 2px 12px;
-  margin: 6px 0;
+  margin: 8px 0;
 }
-.equivgate-values dt,
+.equivgate-values dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.equivgate-values dd {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.equivgate-values .equivgate-field {
+  grid-column: 1 / -1;
+  color: var(--text);
+}
+.equivgate-panel .row {
+  margin-top: 10px;
+}
+.equivgate-read dl {
+  margin: 8px 0;
+}
+.equivgate-read dl > div {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 4px 0;
+}
 .equivgate-read dt {
   color: var(--muted);
   font-size: 12px;
 }
-.equivgate-values .equivgate-field {
-  grid-column: 1 / -1;
-}
-.equivgate-apps {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 16px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.equivgate-apps > li {
-  display: contents;
-}
-.equivgate-panel button.equivgate-link {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  text-decoration: underline;
-}
-.equivgate-left-out {
-  display: contents;
-}
-.equivgate-panel summary {
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-.equivgate-panel .row {
-  margin-top: 6px;
-}
+
+/* Earlier checks. */
 .equivgate-history button {
   display: flex;
   align-items: center;
@@ -172,8 +335,27 @@
 .equivgate-history button[aria-current='true'] {
   background: var(--selected);
 }
+.equivgate-history svg {
+  flex: none;
+}
 .equivgate-history time {
   margin-left: auto;
   color: var(--muted);
   font-size: 12px;
+}
+
+@container equivgate (max-width: 440px) {
+  .equivgate-panel header {
+    flex-wrap: wrap;
+  }
+  .equivgate-panel header > div {
+    flex-basis: calc(100% - 32px);
+  }
+  .equivgate-panel header > button {
+    margin-left: 32px;
+  }
+  .equivgate-apps,
+  .equivgate-read dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
