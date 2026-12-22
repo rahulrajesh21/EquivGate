@@ -52,7 +52,16 @@ export interface Apps {
   running: { legacy: string; modernized: string; code_sha256: string } | null;
 }
 
+/** A rule of the business the code's behaviour may change by. */
+export interface Rule {
+  id: string;
+  title: string;
+  text: string;
+  source: string;
+}
+
 export interface Result {
+  code_sha256: string;
   entry: string;
   files: string[];
   left_out: Record<string, string[]>;
@@ -61,7 +70,7 @@ export interface Result {
   /** Counts only: EquivGate never sends the hidden cases. */
   hidden: Counts;
   differences: Difference[];
-  rules?: { id: string; title: string; text: string; source: string }[];
+  rules?: Rule[];
   approved_rules?: string[];
   web?: Web | null;
   error: string | null;

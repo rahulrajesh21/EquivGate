@@ -257,8 +257,9 @@ impl ExtensionModule for Checks {
         FLAGS.to_vec()
     }
 
-    /// A verdict is not a setting, so every change is refused but one: "checking" on a thread that has a badge starts
-    /// a new check. River Pilot takes none while the thread works. Its command line can ask too, which only costs a check.
+    /// A verdict is not a setting, so every change is refused but one: turning "checking" on starts a new check, also
+    /// after a turn the user stopped, which left no badge. River Pilot takes none while the thread works. Its command
+    /// line can ask too, which only costs a check.
     fn validate_thread_flag(&self, core: &Core, thread: Option<&Thread>, flag: &str, enabled: bool) -> Result<bool> {
         if !FLAGS.contains(&flag) {
             return Ok(false);
@@ -373,9 +374,9 @@ async fn confirm_rule(folder: &str, answer: &Answered) -> Result<bool> {
     Ok(true)
 }
 
-/// Turning "checking" on is the one change the user may make, on a thread whose check has ended.
+/// Turning "checking" on is the one change the user may make, unless a check runs already.
 fn may_ask(flags: &std::collections::BTreeSet<String>, flag: &str, enabled: bool) -> bool {
-    flag == CHECKING && enabled && !flags.contains(CHECKING) && FLAGS.iter().any(|own| flags.contains(*own))
+    flag == CHECKING && enabled && !flags.contains(CHECKING)
 }
 
 fn path_of(check: &str) -> Result<String> {
@@ -761,7 +762,7 @@ mod tests {
     fn the_user_may_ask_for_a_check_but_set_no_verdict() {
         let flags = |own: &[&str]| own.iter().map(|flag| (*flag).to_owned()).collect();
         assert!(may_ask(&flags(&[PASS]), CHECKING, true) && may_ask(&flags(&[NOT_CHECKED, "other"]), CHECKING, true));
-        assert!(!may_ask(&flags(&[]), CHECKING, true) && !may_ask(&flags(&["other"]), CHECKING, true));
+        assert!(may_ask(&flags(&[]), CHECKING, true), "a stopped turn leaves no badge");
         assert!(!may_ask(&flags(&[CHECKING]), CHECKING, true) && !may_ask(&flags(&[CHECKING]), CHECKING, false));
         for verdict in [PASS, DECIDE, BUGS, NOT_CHECKED] {
             assert!(!may_ask(&flags(&[BUGS]), verdict, true) && !may_ask(&flags(&[verdict]), verdict, false));

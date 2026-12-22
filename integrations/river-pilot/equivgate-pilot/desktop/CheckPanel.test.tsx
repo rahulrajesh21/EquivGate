@@ -8,6 +8,7 @@ import { OpenBrowserTab } from '../src/hooks';
 import { openLink } from '../src/openLink';
 import { CheckPanel } from '../src/equivgate/CheckPanel';
 import type { Apps, Check, Counts } from '../src/equivgate/check';
+import { gist, when } from '../src/equivgate/words';
 import type { Thread } from '../src/types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -32,6 +33,7 @@ function made(id: string, change: Partial<Check> = {}, result: Partial<Check['re
     verdict: 'PASS',
     error: null,
     result: {
+      code_sha256: '5134f0bbaa4f9f69810f5164e720641996a331eab18376bb2acf26b43997273c',
       entry: 'modern/entrypoint.py:run',
       files: ['modern/entrypoint.py'],
       left_out: {},
@@ -47,8 +49,8 @@ function made(id: string, change: Partial<Check> = {}, result: Partial<Check['re
   };
 }
 
-const thread = (id: string, flag?: string, cwd = '/work/app') =>
-  ({ id, title: id, cwd, flags: flag ? [flag] : [] }) as unknown as Thread;
+const thread = (id: string, flag?: string, cwd = '/work/app', activeTurn = false) =>
+  ({ id, title: id, cwd, activeTurn, flags: flag ? [flag] : [] }) as unknown as Thread;
 
 let host: HTMLElement;
 let root: Root;
@@ -94,7 +96,10 @@ it('shows the newest check of the folder with its numbers, and stops asking once
   stored = { '/work/app': [made('check-2'), made('check-1', { verdict: 'BUGS' })] };
   await draw(thread('t', 'equivgate-pass'));
   expect(text()).toContain('The new code behaves the same as the old code');
-  expect([...host.querySelectorAll('tbody tr')].map((row) => row.textContent)).toEqual(['Given3636000', 'Hidden6464000']);
+  expect([...host.querySelectorAll('tbody tr')].map((row) => row.textContent)).toEqual([
+    'Results of the code36 of 36 the same64 of 64 the same',
+    'Database rowsAll the sameAll the same',
+  ]);
   const reads = asked.length;
   await wait(10_000);
   expect(asked).toHaveLength(reads);
@@ -116,7 +121,8 @@ it('starts both web apps on the first click and opens the one that was clicked',
       </OpenBrowserTab>,
     ),
   );
-  const links = () => [...host.querySelectorAll<HTMLButtonElement>('.equivgate-link')];
+  const links = () => [...host.querySelectorAll<HTMLButtonElement>('.equivgate-apps button')];
+  const under = () => links().map((one) => one.querySelector('.equivgate-quiet')?.textContent);
   expect(asked.some((one) => one.method === 'start_apps')).toBe(false);
   await settle(async () => links()[1].click());
   expect(host.querySelector('[role="alert"]')?.textContent).toBe('The modernized app did not start');
@@ -126,11 +132,11 @@ it('starts both web apps on the first click and opens the one that was clicked',
   await settle(async () => links()[1].click());
   expect(openLink).toHaveBeenLastCalledWith(running.modernized, { openBrowserTab: tab });
   expect(host.querySelector('[role="alert"]')).toBeNull();
-  expect(links().map((one) => one.textContent)).toEqual([running.legacy, running.modernized]);
+  expect(under()).toEqual(['127.0.0.1:5001', '127.0.0.1:5002']);
   await settle(async () => links()[0].click());
   expect(openLink).toHaveBeenLastCalledWith(running.legacy, { openBrowserTab: tab });
   await press('Stop both');
-  expect(links().map((one) => one.textContent)).toEqual(['Open', 'Open']);
+  expect(under()).toEqual(['Start and open', 'Start and open']);
 });
 
 it('offers no web app where the project has none', async () => {
@@ -138,6 +144,7 @@ it('offers no web app where the project has none', async () => {
   await draw(thread('t', 'equivgate-pass'));
   expect(text()).toContain('behaves the same');
   expect(text()).not.toContain('Try both apps');
+  expect(text()).not.toContain('Not compared');
 });
 
 it('asks nothing while it is out of sight', async () => {
@@ -151,10 +158,14 @@ it('follows a running check to its end', async () => {
   stored = { '/work/app': [made('check-1', { status: 'RUNNING', verdict: null, result: null, finished_at: null })] };
   await draw(thread('t', 'equivgate-checking'));
   expect(host.querySelector('h2')?.textContent).toBe('Checking…');
-  expect(button('Checking…')?.disabled).toBe(true);
+  expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(button('Check again')).toBeUndefined();
   stored = { '/work/app': [made('check-1')] };
   await wait(1_100);
-  expect(host.querySelector('h2')?.textContent).toContain('behaves the same');
+  expect(host.querySelector('h2')?.textContent).toBe('Passed');
+  expect(button('Checking…')?.disabled).toBe(true); // until the badge follows
+  await draw(thread('t', 'equivgate-pass'));
+  expect(button('Check again')?.disabled).toBe(false);
 });
 
 it('never shows one thread the report of another', async () => {
@@ -162,7 +173,7 @@ it('never shows one thread the report of another', async () => {
   await draw(thread('t', 'equivgate-pass'));
   await draw(thread('u', undefined, '/work/other'));
   expect(text()).not.toContain('behaves the same');
-  expect(text()).toContain('has not checked this folder yet');
+  expect(text()).toContain('No check yet');
 });
 
 it('shows what differs in the engine, the server and the page', async () => {
@@ -184,10 +195,12 @@ it('shows what differs in the engine, the server and the page', async () => {
     ],
   };
   await draw(thread('t', 'equivgate-bugs'));
-  expect(host.querySelector('h2')?.textContent).toContain('behaves differently');
-  expect(text()).toContain('47 of 49');
-  expect(text()).toContain('4 of 5');
-  const [engine, server] = [...host.querySelectorAll('.equivgate-list > li')].map((one) => one.textContent);
+  expect(host.querySelector('h2')?.textContent).toBe('Not passed');
+  expect(text()).toContain('behaves differently');
+  expect(text()).toContain('47 of 49 the same2 differ');
+  expect(text()).toContain('4 of 5 the same1 differs');
+  expect(text()).toContain('Not reached');
+  const [server, engine] = [...host.querySelectorAll('.equivgate-cards > li')].map((one) => one.textContent);
   expect(engine).toContain('case-7totalOld5New6');
   expect(engine).not.toContain('tax');
   expect(server).toContain('GET /xserver: statusOld404New500');
@@ -200,7 +213,8 @@ it('never calls an unfinished, unknown or failed check a pass', async () => {
   ] as Partial<Check>[]) {
     stored = { '/work/app': [made('check-1', change)] };
     await draw(thread(String(change.status), 'equivgate-not-checked'));
-    expect(host.querySelector('h2')?.textContent).toBe('This code could not be checked');
+    expect(host.querySelector('h2')?.textContent).toBe('Not checked');
+    expect(text()).toContain('was not judged');
   }
   stored = new Error('EquivGate is not reachable: refused');
   await draw(thread('v', 'equivgate-pass'));
@@ -220,7 +234,7 @@ it('warns when the newest result is not about the code as it is now', async () =
     return host.querySelector('.equivgate-doubt')?.textContent;
   };
   expect(await warning('equivgate-pass')).toBeUndefined();
-  expect(await warning()).toContain('may have changed the code');
+  expect(await warning()).toContain('may have changed after this check');
   expect(await warning('equivgate-not-checked')).toContain('could not check the code as it is now');
   expect(await warning('equivgate-bugs')).toContain('another check');
 });
@@ -228,14 +242,93 @@ it('warns when the newest result is not about the code as it is now', async () =
 it('asks the background program for a new check, and says when it refuses', async () => {
   stored = { '/work/app': [made('check-2'), made('check-1', { verdict: 'BUGS' })] };
   await draw(thread('t', 'equivgate-pass'));
+  host.querySelector('.equivgate-panel')!.scrollTop = 500;
   await press('Not passed');
-  expect(text()).toContain('an earlier check');
+  expect(text()).toContain('This is an earlier check');
+  expect(host.querySelector('.equivgate-panel')!.scrollTop).toBe(0);
+  expect(button('Check again')).toBeUndefined();
+  await press('Show the newest');
+  expect(text()).not.toContain('This is an earlier check');
   vi.mocked(act).mockRejectedValueOnce('EquivGate refused (409 Conflict): Wait for the current turn.');
   await press('Check again');
   expect(host.querySelector('[role="alert"]')?.textContent).toBe('Wait for the current turn.');
   await press('Check again');
   expect(act).toHaveBeenLastCalledWith({ action: 'set_flag', id: 't', flag: 'equivgate-checking', enabled: true });
-  expect(text()).not.toContain('an earlier check');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('offers a check after a turn the user stopped, but not while the agent works', async () => {
+  stored = { '/work/app': [made('check-1')] };
+  await draw(thread('t', undefined, '/work/app', true));
+  expect(button('Check again')?.disabled).toBe(true);
+  expect(text()).toContain('The agent is working');
+  await draw(thread('t'));
+  expect(button('Check again')?.disabled).toBe(false);
+});
+
+it('says so when the check the user asked for was not made', async () => {
+  stored = { '/work/app': [made('check-1')] };
+  await draw(thread('t'));
+  await press('Check again');
+  expect(text()).not.toContain('started no check');
+  await wait(1_600);
+  expect(text()).toContain('EquivGate started no check here');
+  await press('Check again');
+  stored = { '/work/app': [made('check-2'), made('check-1')] };
+  await wait(1_600);
+  expect(text()).not.toContain('started no check');
+});
+
+it('can start the first check of a folder', async () => {
+  stored = {};
+  await draw(thread('t'));
+  await press('Check now');
+  expect(act).toHaveBeenLastCalledWith({ action: 'set_flag', id: 't', flag: 'equivgate-checking', enabled: true });
+  await wait(1_600);
+  expect(text()).toContain('EquivGate started no check here');
+  stored = { '/work/app': [made('check-1')] };
+  await draw(thread('t', 'equivgate-pass'));
+  expect(host.querySelector('h2')?.textContent).toBe('Passed');
+});
+
+it('says what was not compared', async () => {
+  stored = { '/work/app': [made('check-1')] };
+  apps = { apps: { available: true, running: null } };
+  await draw(thread('t', 'equivgate-pass'));
+  expect([...host.querySelectorAll('tbody tr')].at(-1)?.textContent).toBe('Web server and pageNot compared');
+});
+
+it('shows five checks of a long list until the user asks for all', async () => {
+  stored = { '/work/app': Array.from({ length: 12 }, (_, at) => made(`check-${at}`)) };
+  await draw(thread('t', 'equivgate-pass'));
+  const listed = () => host.querySelectorAll('.equivgate-history li').length;
+  expect(listed()).toBe(5);
+  await press('Show all 12');
+  expect(listed()).toBe(12);
+  await press('Show fewer');
+  expect(listed()).toBe(5);
+});
+
+it('keeps the window alive when a result cannot be drawn', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  stored = { '/work/app': [made('check-1', {}, { files: undefined })] };
+  await draw(thread('t', 'equivgate-pass'));
+  expect(text()).toContain('The EquivGate report stopped working.');
+  stored = { '/work/other': [made('check-2')] };
+  await draw(thread('u', 'equivgate-pass', '/work/other'));
+  expect(host.querySelector('h2')?.textContent).toBe('Passed');
+});
+
+it('says a problem in one line and a time in words', () => {
+  expect(gist('no Chrome here')).toBe('no Chrome here');
+  const trace = 'Traceback (most recent call last):\n  File "a.py", line 3, in <module>\nImportError: no x\n';
+  expect(gist(trace)).toBe('ImportError: no x');
+  expect(gist(`The modernized app did not start:\n${trace}`)).toBe('The modernized app did not start: ImportError: no x');
+  expect(gist('…  File "a.py", line 3\n    x()\n  File "b.py", line 1\nKeyError: 1')).toBe('KeyError: 1');
+  vi.setSystemTime(new Date(2026, 11, 22, 0, 5));
+  expect(when(new Date(2026, 11, 22, 0, 1).toISOString())).toMatch(/^today at /);
+  expect(when(new Date(2026, 11, 21, 23, 59).toISOString())).toMatch(/^yesterday at /);
+  expect(when(new Date(2026, 11, 20, 23, 59).toISOString())).toContain('2026');
 });
 
 it('lets the user open the question about a rule, only on the newest check', async () => {
@@ -249,6 +342,21 @@ it('lets the user open the question about a rule, only on the newest check', asy
   expect(asked).toContainEqual({ method: 'rule', params: { check: 'check-2', rule: 'R1', decision: 'APPROVED' } });
   expect(act).toHaveBeenCalledOnce();
   await settle(async () => host.querySelectorAll<HTMLButtonElement>('.equivgate-history button')[1].click());
-  expect(text()).toContain('an earlier check');
+  expect(text()).toContain('This is an earlier check');
   expect(button('Approve…')).toBeUndefined();
+});
+
+it('does not ask again for a rule that was decided after the check', async () => {
+  const rule = { id: 'R1', title: 'Round up', text: 'Round up.', source: 'law' };
+  const said = { decision: 'APPROVED', by: 'sam', reason: 'Legal agreed', at: '2026-12-22T11:00:00+00:00' } as const;
+  stored = {
+    '/work/app': [
+      made('check-1', { verdict: 'NEEDS_APPROVAL', rule_decisions: { R1: said } }, { verdict: 'NEEDS_APPROVAL', rules: [rule] }),
+    ],
+  };
+  await draw(thread('t', 'equivgate-decide'));
+  expect(text()).toContain('You decided the rule after this check');
+  expect(text()).toContain('Reason: “Legal agreed”');
+  await press('Reject it instead…');
+  expect(asked).toContainEqual({ method: 'rule', params: { check: 'check-1', rule: 'R1', decision: 'REJECTED' } });
 });

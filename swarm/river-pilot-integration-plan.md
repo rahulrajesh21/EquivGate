@@ -159,21 +159,28 @@ result on the thread. The checking engine stays in EquivGate, where River Pilot'
 ### The report in EquivGate Pilot
 
 A click on the badge in the title bar opens the report beside the chat, as a view of the app's own side pane; the pane's
-"+" menu has it too, as **EquivGate**. No browser and no web page are involved. It shows the counts, what differs (never
-a hidden case), the rules, what was read, and the earlier checks of the folder.
+"+" menu has it too, as **EquivGate**. No browser and no web page are involved. The verdict is at the top, then what needs
+you: a rule to decide, and what differs (never a hidden case). Below are the counts, what was read, and the earlier checks
+of the folder, five until you ask for all (EquivGate sends the last 20).
 
 - **Try both apps** has two links, to the legacy and to the modernized web app. The first click starts both, each on a
   free port of this Mac with its own copy of the sample data, and opens the one you clicked. The modernized one runs the
   folder's code as it is now, in the sandbox. They run until **Stop both**, until EquivGate stops, or until a fourth
   folder's apps start; the addresses work on this Mac only. A project needs `server`, `port_env` and `db_env` under `web`
   or `app` in its `project.yaml`; the notes app and the Notion workspace have them.
-- **Check again** starts a new check, and the badge and the card follow. It is off while the agent works.
-- **It says when a result may be old:** while the agent works again, and when EquivGate could not check the newest code.
+- **Check again** starts a new check, and the badge and the card follow. It is off while the agent works. It also works
+  after you stopped an agent, when the thread has no badge, and for the first check of a folder (**Check now**). If
+  EquivGate starts no check (no `.github/equivgate.json`, a helper's thread, a team still at work), the report says so.
+- **Not compared** in the table means that the project has a web app but no `web` section in its `project.yaml`, so only
+  the code and the database were compared. The Notion workspace is such a project.
+- **It says when a result may be old:** while the agent works, after a turn without a check, and when EquivGate could not
+  check the newest code.
+- An error in the report stops only the report, not the side pane.
 - The window can ask EquivGate only for checks, for the two apps, and to open its question about a rule (`for_window` in `checks.rs`).
   An agent with a shell could start a check too (`thread flag` on River Pilot's command line), but nobody can set or
   remove a verdict by hand.
 
-Code: `desktop/CheckPanel.tsx`, `control/web_apps.py`, `check_again` and `for_window` in `checks.rs`. `build-app.sh check` runs its tests.
+Code: `desktop/CheckPanel.tsx` (its parts are in `CheckReport.tsx` and `TryApps.tsx`), `control/web_apps.py`, `check_again` and `for_window` in `checks.rs`. `build-app.sh check` runs its tests.
 
 ### The card
 
