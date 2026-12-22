@@ -29,7 +29,7 @@ from control import db
 from control.runs import APPROVED, CREATED, GENERATING, VERIFYING, valid_run_id
 from engine import ledger
 from engine.artifacts import ArtifactStore
-from engine.project import load_project
+from engine.project import CandidateContract, load_project
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -89,13 +89,15 @@ def module_name(path: str) -> str:
     return ".".join(parts)
 
 
-def check_bundle(files: Mapping[str, str]) -> dict[str, str]:
-    """Validate a bundle and return it with normalized paths; raises CandidateRejected."""
+def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = None) -> dict[str, str]:
+    """Validate a bundle and return it with normalized paths; raises CandidateRejected.
+
+    `contract` (default: the active project's) names the entry file and function it must have."""
     if not isinstance(files, Mapping) or not files:
         raise CandidateRejected("A candidate needs at least one file")
     if len(files) > MAX_BUNDLE_FILES:
         raise CandidateRejected(f"Candidate has {len(files)} files; at most {MAX_BUNDLE_FILES} are allowed")
-    contract = load_project().candidate
+    contract = contract or load_project().candidate
     out: dict[str, str] = {}
     total = 0
     for raw_path, code in files.items():

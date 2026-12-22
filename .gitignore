@@ -11,3 +11,5 @@ workspace/runs/
 data/*.pem
 data/ledger-export/
 data/java_cache/
+.DS_Store
+.claude/launch.json

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import type { DemoTokensResponse, ProjectInfo, RoleKey, RunGenerator, RunSummary, RuntimeMode } from "@/lib/types";
 import { Avatar, Button, Segmented, StatusIcon, cx, type StatusKind } from "./ui";
 
@@ -40,7 +41,7 @@ interface SidebarProps {
 }
 
 /** "3m ago", "5h ago", "2d ago", or the date for older runs. */
-function ago(iso: string): string {
+export function ago(iso: string): string {
   const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
   if (!Number.isFinite(seconds)) return "";
   if (seconds < 60) return "just now";
@@ -168,6 +169,16 @@ export function Sidebar({
             {n.label}
           </a>
         ))}
+        <Link
+          href="/checks"
+          title="Check a finished folder of new code against the legacy code, whoever wrote it"
+          className="flex h-7 items-center gap-2 rounded-md px-2 text-[13px] text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+        >
+          <span className="text-fg-3">
+            <IconCheck />
+          </span>
+          Folder checks
+        </Link>
       </nav>
 
       {/* Project */}

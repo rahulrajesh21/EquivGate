@@ -1,0 +1,17 @@
+EquivGate Pilot
+
+EquivGate Pilot is River Pilot (https://github.com/riverai-org/river-pilot),
+Copyright 2026 River AI Inc., licensed under the Apache License, Version 2.0,
+with the EquivGate extension module in this folder compiled in. The module
+uses River Pilot's public extension API (river_pilot_core::modules).
+
+The daemon and CLI (build.sh) change no River Pilot source file. The desktop app
+(build-app.sh) changes these, as listed in full in desktop.patch:
+apps/desktop/src/{App.tsx,ThreadLabel.tsx,extensions.ts} (a badge may link to a
+page) and apps/desktop/src-tauri/{Cargo.toml,src/main.rs} (the module is
+registered).
+
+A build carries River Pilot's LICENSE, NOTICE, LICENSES/ and
+THIRD-PARTY-NOTICES.txt unchanged next to it (build.sh copies them into
+dist/). EquivGate Pilot is not River Pilot, is not made or endorsed by River
+AI, and uses none of River AI's names or marks for itself.

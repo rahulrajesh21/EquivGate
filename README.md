@@ -195,10 +195,14 @@ cd frontend && npm run dev
 
 *Production deployment*: run `app.py` with `EQUIVGATE_EMBEDDED_WORKERS=0` and dedicated workers (`python -m control.worker`) backed by PostgreSQL (`EQUIVGATE_DATABASE_URL`, e.g., `docker compose up -d`).
 
+*Always on, on a Mac*: `sh integrations/macos/service.sh install` starts the server now and at every login, and again if it stops. `restart` it after changing EquivGate's Python code or `.env`; `uninstall` removes it. It uses port 7777, so do not also run `app.py` by hand.
+
 *Standalone Legacy Notion UI*:
 ```bash
 .venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
 node plugins/notion_workspace/legacy/server.js   # http://127.0.0.1:4100
+.venv/bin/python -m plugins.quick_notes.fixtures.seed_data
+NOTES_DB_PATH=data/quick_notes.db node plugins/quick_notes/legacy/server.js   # http://127.0.0.1:4200, a smaller app: notes with a web page
 ```
 
 *Migrated Notion web app* (after a swarm run; the same frontend on the Python backend):
@@ -207,11 +211,14 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 ```
 
 ### Useful Environment Variables
-- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, or `plugins/notion_workspace/project.yaml`).
+- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, or `plugins/quick_notes/project.yaml`).
 - `EQUIVGATE_SWARM_MAX_WORKERS`: default `4` (max `8`).
-- `EQUIVGATE_SWARM_BRAIN`: `llm` (default) or `reference` (deterministic Python port for offline demos).
+- `EQUIVGATE_SWARM_BRAIN`: `llm` (default), `reference` (deterministic Python port for offline demos), or `river` (each task's code is written by a [River Pilot](https://github.com/riverai-org/river-pilot) agent through its CLI; the verifier, holdout and certificate are unchanged). See `swarm/river_pilot.py` for its settings (`EQUIVGATE_RIVER_PILOT_CMD`, `_WORKDIR`, `_TIMEOUT`, `_MODEL`, `_EFFORT`) and `swarm/river-pilot-integration-plan.md` for the plan and the security setup. River Pilot agents can run shell commands: on the same machine as EquivGate, use it with demo plug-ins only.
 - `EQUIVGATE_SWARM_MODEL_TIMEOUT`: seconds a swarm worker waits for one model call (default `600`; writing a large module can take several minutes).
 - `EQUIVGATE_SWARM_REVIEWER`: `probe` (default), `advisory`, or `off`.
+- Check a finished folder, whoever wrote it: `.venv/bin/python scripts/check_folder.py FOLDER --project plugins/insurance_claims/project.yaml --entry file.py:function`. It runs the legacy and the new code on the training cases and on new hidden cases, and exits 0 (same behaviour), 1 (different), 2 (could not be checked) or 3 (no bugs, but cases under an unapproved rule were not judged). It gives a verdict, not a certificate. This is the recommended way to use River Pilot: it writes the code its own way and EquivGate only judges it (see `swarm/river-pilot-integration-plan.md`). `integrations/github/` holds the same check for pull requests: a bug fails the check with the differences in its log, and a rule nobody has decided leaves a pending status for a person.
+- The same check on a screen: `http://localhost:3000/checks` (dev only, since it reads any folder you name). It keeps the results so you can reopen them, and shows training differences but only counts for the hidden cases. It is narrow enough to sit beside the chat in River Pilot: in the right pane choose **New browser tab** and enter the address; `?folder=…&project=…&entry=…&legacy=…` fills the form in, and `?latest=<folder>` opens the newest check of a folder. EquivGate Pilot, our build of River Pilot, starts this check by itself when an agent finishes, shows the result on the thread and asks you one question about it: ship it, send it back, or approve or reject a rule, which you confirm in a window on your Mac (see "Checks that start by themselves" in the plan). For a team that works at the same time, as in River's demo, begin the prompt with "Plan a warp to…" (the plan has the full prompt).
+- `generator: "external"` (in `POST /api/runs/start`): an outside generator such as a River Pilot lead agent writes the code through run-scoped endpoints (tasks, module and candidate checks, one final submission per loop) while the run waits; EquivGate's gates are unchanged. The submitter gets the agent's token from `POST /api/runs/{run_id}/generator-token`. The River Pilot skill is in `integrations/river-pilot/equivgate-migrate/`; `EQUIVGATE_EXTERNAL_TIMEOUT` (default `7200`) is how long Loop 1 waits. `integrations/river-pilot/equivgate-pilot/` builds EquivGate Pilot, River Pilot's daemon and CLI with an EquivGate module compiled in: threads started with `--flag equivgate` (and their children) get EquivGate's tools and no shell (`RIVER_PILOT_SRC=<river-pilot checkout> ./build.sh`; see the plan's Stage 3).
 
 ---
 
@@ -220,6 +227,8 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/project` | Active domain summary, candidate contract, fields, tables, and rules |
+| `POST /api/checks` | Dev only: check a finished folder (`folder`, `project`, optional `entry` and `legacy`); `POST /api/checks/repository` checks the repository a `folder` is in by its committed `.github/equivgate.json`; `GET /api/checks` lists checks (`?folder=` for one folder), `GET /api/checks/{check_id}` returns one with its result, `GET /api/check-projects` lists the projects |
+| `POST /api/checks/{check_id}/rule` | Dev only: asks the person at this Mac, in a window, to approve or reject a rule (`rule_id`, `decision`, optional `reason` to fill in). Only the button they press decides |
 | `POST /api/runs/start` | Pin inputs & start Loop 1 (`generator`: `"agent"` or `"swarm"`, `mode`: `"SHADOW"` / `"PRODUCTION"`) |
 | `GET /api/runs/{run_id}/status` | Run state machine metadata, jobs, and redacted/visible replay reports |
 | `GET /api/runs/{run_id}/stream` | Server-Sent Events (SSE) stream of live run progress |

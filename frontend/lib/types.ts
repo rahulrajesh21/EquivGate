@@ -373,3 +373,80 @@ export interface SmokeReport {
   browser?: string;
   captures?: number;
 }
+
+/** A project a finished folder can be checked against. */
+export interface CheckProject {
+  id: string;
+  title: string;
+  active: boolean;
+  rules: CheckRule[];
+}
+
+export interface CheckRule {
+  id: string;
+  title: string;
+  source: string;
+  applies_when: string;
+  text: string;
+}
+
+export type RuleDecision = "APPROVED" | "REJECTED";
+
+export interface CheckCounts {
+  cases: number;
+  matched: number;
+  bugs: number;
+  database_row_differences: number;
+  held_for_rules: number;
+  held_same_as_legacy: number;
+}
+
+/** One difference on a training case: an output (case_id) or a database row (table). */
+export interface CheckDifference {
+  case_id?: string;
+  fields?: string[];
+  case?: Record<string, unknown> | null;
+  table?: string;
+  primary_key?: string;
+  expected?: Record<string, unknown> | null;
+  actual?: Record<string, unknown> | null;
+}
+
+export type CheckVerdict = "PASS" | "BUGS" | "NEEDS_APPROVAL" | "CANNOT_RUN";
+
+export interface CheckResult {
+  entry: string;
+  files: string[];
+  left_out: Record<string, string[]>;
+  unchanged_legacy_files: string[];
+  code_sha256: string;
+  training: CheckCounts & { legacy_code_run_percent: number | null };
+  hidden: CheckCounts; // counts only: the hidden cases themselves are never sent
+  differences: CheckDifference[];
+  rules_to_approve: string[];
+  /** Every rule this check met or followed; checks from before rules could be decided here have none. */
+  rules?: CheckRule[];
+  approved_rules?: string[];
+  rejected_rules?: string[];
+  error: string | null;
+  verdict: CheckVerdict;
+}
+
+export interface FolderCheckSummary {
+  check_id: string;
+  created_at: string;
+  finished_at: string | null;
+  project: string;
+  folder: string;
+  entry: string | null;
+  legacy: string | null;
+  status: "RUNNING" | "DONE" | "NOT_CHECKED";
+  verdict: CheckVerdict | null;
+  error: string | null;
+}
+
+export interface FolderCheck extends FolderCheckSummary {
+  result: CheckResult | null;
+  /** By rule id, as it stands now: it can be newer than the check. */
+  rule_decisions?: Record<string, { decision: RuleDecision; by: string; reason: string; at: string }>;
+}

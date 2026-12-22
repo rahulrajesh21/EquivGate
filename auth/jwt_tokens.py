@@ -32,6 +32,10 @@ PERSONA_SCOPES: dict[str, list[str]] = {
 }
 
 
+GENERATOR_ROLE = "generator"
+GENERATOR_SCOPES = ["generator:run"]  # tasks, module and candidate checks, one final submission: nothing else
+
+
 class JwtConfigError(RuntimeError):
     """Raised at startup when the JWT verification key is missing or too weak."""
 
@@ -77,6 +81,22 @@ def mint_persona_token(
         "scopes": PERSONA_SCOPES[role],
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=expires_hours)).timestamp()),
+    }
+    return jwt.encode(payload, get_jwt_verification_key(), algorithm="HS256")
+
+
+def mint_generator_token(run_id: str, issued_by: str, expires_hours: int = 8) -> str:
+    """A token for an outside generator (a River Pilot agent), bound to one run. Minted by the server for the
+    run's submitter, so it works outside dev too. It carries no approval, release or holdout scope."""
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {
+        "sub": f"generator:{run_id}",
+        "role": GENERATOR_ROLE,
+        "scopes": GENERATOR_SCOPES,
+        "run_id": run_id,
+        "issued_by": issued_by,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=max(1, min(int(expires_hours), 24)))).timestamp()),
     }
     return jwt.encode(payload, get_jwt_verification_key(), algorithm="HS256")
 

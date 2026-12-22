@@ -1,0 +1,80 @@
+# EquivGate's pull request check. Copy to .github/workflows/equivgate.yml on the default branch of the repository
+# whose code is being migrated, with equivgate.json next to it as .github/equivgate.json, and fill in EQUIVGATE_REF.
+#
+# pull_request_target is used on purpose: GitHub then takes this file from the default branch, so a pull request
+# cannot rewrite its own check. That event is only safe while nothing from the pull request runs here directly:
+# never add a step that installs, builds, imports or runs anything from head/. EquivGate runs that code only in a
+# container without network, credentials or this machine's files.
+name: EquivGate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  statuses: write   # the "EquivGate rules" status
+
+concurrency:
+  group: equivgate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  EQUIVGATE_REPOSITORY: rahulrajesh21/EquivGate
+  EQUIVGATE_REF: FILL-IN-A-COMMIT   # a full commit id, so the judge changes only when you change it
+
+jobs:
+  behaviour:
+    name: Same behaviour as the legacy code
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Get EquivGate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.EQUIVGATE_REPOSITORY }}
+          ref: ${{ env.EQUIVGATE_REF }}
+          token: ${{ secrets.EQUIVGATE_TOKEN || github.token }}   # the secret is needed only if EquivGate is private
+          path: equivgate
+          persist-credentials: false
+
+      - name: Get the settings from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Get the pull request's code, as data only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Prepare the checker and its sandbox
+        run: |
+          python -m pip install --quiet -r equivgate/integrations/github/requirements.txt
+          docker pull --quiet python:3.12-slim
+
+      - name: Compare old and new behaviour
+        id: check
+        env:
+          EQUIVGATE_SANDBOX: docker
+        run: python equivgate/scripts/check_pr.py --trusted trusted --head head
+
+      - name: Say whether a rule is waiting for a person
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          STATE: ${{ steps.check.outputs.state }}
+          DESCRIPTION: ${{ steps.check.outputs.description }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f context="EquivGate rules" -f state="$STATE" -f description="$DESCRIPTION" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

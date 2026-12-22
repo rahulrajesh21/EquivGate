@@ -1,0 +1,5 @@
+{
+  "project": "plugins/insurance_claims/project.yaml",
+  "legacy": "legacy",
+  "approved_rules": []
+}

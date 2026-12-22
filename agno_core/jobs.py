@@ -114,6 +114,14 @@ def swarm_rule_job(ctx: JobContext) -> bool:
     return True
 
 
+def external_job(ctx: JobContext, loop: str) -> None:
+    """Loop 1 or 2 for an outside generator (River Pilot): wait for its final candidate, then replay it on the
+    training cases. The worker's holdout stage, outcome decision and certificate follow as for any generator."""
+    from control.external import wait_and_replay
+
+    wait_and_replay(ctx.run_id, loop, ctx.check, lambda stage: ctx.progress(stage, "External generator"))
+
+
 def build_job_handlers(pre_approval: Any | None = None, post_approval: Any | None = None) -> dict[str, Handler]:
     if pre_approval is None or post_approval is None:
         from agno_core.agents import get_runtime_db
@@ -124,12 +132,19 @@ def build_job_handlers(pre_approval: Any | None = None, post_approval: Any | Non
         post_approval = post_approval or build_post_approval_workflow(db=db)
 
     def loop2(ctx: JobContext) -> None:
+        from control.external import is_external_run
+
+        if is_external_run(ctx.run_id):
+            external_job(ctx, "loop2")
+            return
         if not swarm_rule_job(ctx):
             _stream_workflow(ctx, post_approval, True, loop2_input(ctx.run_id))
 
     def loop1(ctx: JobContext) -> None:
         if ctx.payload.get("generator") == "swarm":
             swarm_job(ctx)
+        elif ctx.payload.get("generator") == "external":
+            external_job(ctx, "loop1")
         else:
             _stream_workflow(ctx, pre_approval, False, LOOP1_INPUT)
 

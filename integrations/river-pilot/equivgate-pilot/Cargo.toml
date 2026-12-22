@@ -1,0 +1,30 @@
+[package]
+name = "equivgate-pilot"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "EquivGate Pilot: River Pilot's daemon with the EquivGate extension module (River Pilot is Apache-2.0, see NOTICE)"
+
+[lib]
+name = "equivgate_pilot"
+
+[[bin]]
+name = "equivgate-pilot-daemon"
+path = "src/bin/equivgate-pilot-daemon.rs"
+
+# Built inside a River Pilot checkout as crates/equivgate-pilot (see build.sh), so these paths are its siblings
+# and the checkout's Cargo.lock and toolchain apply.
+[dependencies]
+river-pilot-core = { path = "../core" }
+river-pilot-daemon = { path = "../daemon" }
+river-pilot-harness = { path = "../harness" }
+river-pilot-installer = { path = "../installer" }
+anyhow = "1"
+chrono = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync"] }
