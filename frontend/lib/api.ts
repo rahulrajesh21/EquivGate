@@ -1,8 +1,12 @@
 import type {
+  CheckProject,
   CutoverCertificateResponse,
   DemoTokensResponse,
+  FolderCheck,
+  FolderCheckSummary,
   ModernCodeResponse,
   ProjectInfo,
+  RuleDecision,
   RunGenerator,
   RunStatusResponse,
   RunSummary,
@@ -151,4 +155,32 @@ export async function fetchCertificate(
     `/api/certificate/${encodeURIComponent(runId)}`,
     token
   );
+}
+
+export async function fetchCheckProjects(token: string): Promise<CheckProject[]> {
+  return (await requestJson<{ projects: CheckProject[] }>("/api/check-projects", token)).projects;
+}
+
+export async function startCheck(
+  token: string,
+  body: { folder: string; project: string; entry?: string; legacy?: string }
+): Promise<FolderCheck> {
+  return requestJson<FolderCheck>("/api/checks", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function fetchChecks(token: string, limit = 30, folder?: string): Promise<FolderCheckSummary[]> {
+  const where = folder ? `&folder=${encodeURIComponent(folder)}` : "";
+  return (await requestJson<{ checks: FolderCheckSummary[] }>(`/api/checks?limit=${limit}${where}`, token)).checks;
+}
+
+/** Opens a window on this Mac that asks the person there, and waits for the answer. */
+export async function decideRule(checkId: string, ruleId: string, decision: RuleDecision, officer: string): Promise<FolderCheck> {
+  return requestJson<FolderCheck>(`/api/checks/${encodeURIComponent(checkId)}/rule`, officer, {
+    method: "POST",
+    body: JSON.stringify({ rule_id: ruleId, decision }),
+  });
+}
+
+export async function fetchCheck(checkId: string, token: string): Promise<FolderCheck> {
+  return requestJson<FolderCheck>(`/api/checks/${encodeURIComponent(checkId)}`, token);
 }

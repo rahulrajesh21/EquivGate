@@ -73,12 +73,17 @@ def default_max_workers() -> int:
 
 
 def default_brain_factory() -> BrainFactory:
-    """EQUIVGATE_SWARM_BRAIN=llm (default: one model agent per worker) or reference (deterministic port)."""
+    """EQUIVGATE_SWARM_BRAIN=llm (default: one model agent per worker), reference (deterministic port) or
+    river (a River Pilot agent per task, through its CLI: swarm/river_pilot.py)."""
     kind = (os.getenv("EQUIVGATE_SWARM_BRAIN") or "llm").strip().lower()
     if kind == "reference":
         return lambda worker, run_id: ReferencePortBrain()
+    if kind == "river":
+        from swarm.river_pilot import RiverPilotBrain
+
+        return lambda worker, run_id: RiverPilotBrain(worker, run_id)
     if kind != "llm":
-        raise ValueError(f"Unknown EQUIVGATE_SWARM_BRAIN '{kind}' (expected llm or reference)")
+        raise ValueError(f"Unknown EQUIVGATE_SWARM_BRAIN '{kind}' (expected llm, reference or river)")
     return lambda worker, run_id: LLMWorkerBrain(worker, run_id)
 
 

@@ -1,0 +1,77 @@
+# EquivGate project: a small notes app with a web page, legacy Node.js/HTML/SQLite -> Python.
+id: quick-notes
+title: Quick Notes, a notes app with notebooks, tags, pins and an archive (JavaScript/HTML legacy -> Python)
+case:
+  id_field: event_id
+  noun: action
+  noun_plural: actions
+
+systems:
+  legacy:
+    type: node_function
+    module: entrypoint.js
+    function: executeNoteAction
+    code_dir: plugins/quick_notes/legacy/engine
+  candidate:
+    type: sandboxed_python
+    filename: modern_notes_engine.py
+    entrypoint: execute_note_action
+    signature: execute_note_action(event, db_path)
+    layout:
+      - { legacy: entrypoint.js, modern: modern_notes_engine.py }
+      - { legacy: text_stats.js, modern: modern_notes/text_stats.py }
+      - { legacy: note_fields.js, modern: modern_notes/note_fields.py }
+      - { legacy: limits.js, modern: modern_notes/limits.py }
+      - { legacy: notes_store.js, modern: modern_notes/notes_store.py }
+
+state:
+  type: sqlite_file
+  baseline: data/quick_notes.db
+  seed: plugins.quick_notes.fixtures.seed_data:seed_baseline
+  tables:
+    notebooks:
+      key: notebook_id
+      columns: [notebook_id, name, note_count, pinned_count, word_total, change_seq]
+    notes:
+      key: note_id
+      columns: [note_id, notebook_id, title, body, preview, tags, word_count, reading_minutes, is_pinned, is_archived, revision, changed_seq]
+    note_activity:
+      key: event_id
+      case_key: event_id
+      columns: [event_id, note_id, action, status, reason_code, revision]
+
+inputs:
+  train: plugins/quick_notes/fixtures/events_36.json
+  holdout_generator: plugins.quick_notes.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      note_id: exact
+      status: exact
+      reason_code: exact
+      revision: exact
+      word_count: exact
+      reading_minutes: exact
+      preview: exact
+      tags: exact
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: reason_code
+  categorical: [action]
+
+rules_dir: plugins/quick_notes/rules   # none: the new code must do exactly what the old code does
+
+generator:
+  documents: []
+  discovery_brief: >-
+    Document the rules of the legacy notes engine: limits and pins (limits.js), word count, reading time, preview and
+    tags (text_stats.js), and which rows each action changes (notes_store.js, entrypoint.js).
+  audit_brief: There are no planned rule changes; list anything in the legacy code that looks unintended.
+  build_brief: >-
+    Translate the legacy JavaScript modules into self-contained Python using sqlite3, with exactly the same behaviour.
+
+approvals:
+  approver_label: Product owner

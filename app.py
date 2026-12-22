@@ -22,13 +22,16 @@ from agno_core.agents import build_agents, get_runtime_db
 from agno_core.hooks import write_interception_hook
 from agno_core.tools import commit_cutover_release
 from agno_core.workflow import build_post_approval_workflow, build_pre_approval_workflow
-from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens
+from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens, mint_generator_token
 from auth.rbac_config import install_auth_middleware, require_scopes
 from auth.route_guard import RouteGuardMiddleware
 from control import queue as q
 from control import runs as rs
+from control import external as ext
 from control import settings
 from control.candidates import CandidateRegistry
+from control.checks import CheckStore, projects as check_projects
+from control.folder_check import FolderError
 from control.gates import (
     GateError,
     apply_approval,
@@ -39,7 +42,7 @@ from control.gates import (
 from control.release import verify_run_certificate
 from control.verification import holdout_details_visible, redact_replays
 from engine import ledger, signing
-from engine.project import load_project
+from engine.project import ProjectConfigError, load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
 from swarm.board import read_board, summarize_tasks
@@ -56,7 +59,9 @@ class StartRunRequest(BaseModel):
 
     mode: str = "SHADOW"
     run_id: str | None = None
-    generator: Literal["agent", "swarm"] = "agent"  # swarm: Coordinator + parallel Workers + Verifiers
+    # swarm: Coordinator + parallel Workers + Verifiers; external: an outside generator (River Pilot) writes the
+    # code through the generator endpoints below, and the run waits for it
+    generator: Literal["agent", "swarm", "external"] = "agent"
     max_workers: int | None = Field(default=None, ge=1, le=HARD_MAX_WORKERS)
 
 
@@ -68,6 +73,64 @@ class ComplianceRulingRequest(BaseModel):
     run_id: str
     rule_id: str
     rationale: str
+
+
+class GeneratorTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expires_hours: int = Field(default=8, ge=1, le=24)
+
+
+class ModuleCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str
+    files: dict[str, str]
+
+
+class SplitPackage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    modules: list[str]
+    title: str = Field(default="", max_length=200)
+    reason: str = Field(default="", max_length=2000)
+    extra_files: dict[str, list[str]] = {}
+
+
+class SplitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    packages: list[SplitPackage]
+
+
+class CandidateFilesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    files: dict[str, str]
+
+
+class FolderCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=4096)
+    project: str = Field(min_length=1, max_length=255)
+    entry: str | None = Field(default=None, max_length=1024)  # file.py:function; found by name when left out
+    legacy: str | None = Field(default=None, max_length=1024)  # the old code's folder inside `folder`, left out whole
+
+
+class RepositoryCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=4096)
+
+
+class RuleDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a name sent along must not look accepted
+
+    rule_id: str = Field(min_length=1, max_length=255)
+    decision: Literal["APPROVED", "REJECTED"]
+    reason: str = Field(default="", max_length=1000)  # filled in for the person, who can change it
 
 
 class CutoverCommitRequest(BaseModel):
@@ -170,7 +233,8 @@ def start_run(
         job_payload = {**_job_payload(claims), "mode": mode, "generator": payload.generator}
         if payload.max_workers:
             job_payload["max_workers"] = payload.max_workers
-        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn)
+        timeout = {"timeout_seconds": ext.loop1_timeout()} if payload.generator == ext.GENERATOR else {}
+        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn, **timeout)
     return {"ok": True, "run_id": run_id, "status": "RUNNING", "state": rs.CREATED, "mode": mode, "job_id": job_id,
             "generator": payload.generator}
 
@@ -199,6 +263,93 @@ def cancel_run(
         except (rs.IllegalTransition, rs.ConcurrentUpdate) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "run_id": run_id, "jobs": cancelled_jobs, "meta": runs.meta(run_id)}
+
+
+# --- an outside generator (River Pilot): see control/external.py ------------------------------------------
+
+
+def _generator_for(run_id: str, claims: dict[str, Any]) -> None:
+    """Generator tokens are bound to one run."""
+    if claims.get("run_id") != run_id:
+        raise HTTPException(status_code=403, detail="This generator token is for another run")
+
+
+def _external(fn, *args: Any) -> Any:
+    try:
+        return fn(*args)
+    except ext.ExternalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@custom_api.post("/api/runs/{run_id}/generator-token")
+def create_generator_token(
+    run_id: str,
+    payload: GeneratorTokenRequest | None = None,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    """A token an outside generator uses for this run only (its submitter asks for it)."""
+    run = rs.RunStore().get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Unknown run '{run_id}'")
+    if str(claims.get("sub")) != run["submitter_sub"]:
+        raise HTTPException(status_code=403, detail="Only the run's submitter can hand it to a generator")
+    if not ext.is_external_run(run_id):
+        raise HTTPException(status_code=409, detail=f"Run '{run_id}' was not started with generator 'external'")
+    hours = (payload or GeneratorTokenRequest()).expires_hours
+    return {"run_id": run_id, "role": "generator", "expires_hours": hours,
+            "token": mint_generator_token(run_id, str(claims.get("sub")), hours)}
+
+
+@custom_api.get("/api/runs/{run_id}/tasks")
+def get_generator_tasks(run_id: str, claims: dict[str, Any] = Depends(require_scopes("generator:run"))) -> dict[str, Any]:
+    """The module inventory with legacy sources and briefs, and the generator's accepted split, if any."""
+    _generator_for(run_id, claims)
+    return _external(ext.tasks, run_id)
+
+
+@custom_api.post("/api/runs/{run_id}/split")
+def propose_generator_split(
+    run_id: str, payload: SplitRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
+) -> dict[str, Any]:
+    """How the generator divides the modules among its agents; EquivGate checks coverage and ownership."""
+    _generator_for(run_id, claims)
+    return _external(ext.propose_split, run_id, [p.model_dump() for p in payload.packages])
+
+
+@custom_api.post("/api/runs/{run_id}/check-module")
+def check_generator_module(
+    run_id: str, payload: ModuleCheckRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
+) -> dict[str, Any]:
+    """EquivGate's verifier on one task's files (static, probe, replay), on training cases only."""
+    _generator_for(run_id, claims)
+    return _external(ext.check_module, run_id, payload.task, payload.files)
+
+
+@custom_api.post("/api/runs/{run_id}/check-candidate")
+def check_generator_candidate(
+    run_id: str, payload: CandidateFilesRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
+) -> dict[str, Any]:
+    """A training replay of the whole candidate, not recorded as evidence."""
+    _generator_for(run_id, claims)
+    return _external(ext.check_candidate, run_id, payload.files)
+
+
+@custom_api.post("/api/runs/{run_id}/candidates")
+def submit_generator_candidate(
+    run_id: str, payload: CandidateFilesRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
+) -> dict[str, Any]:
+    """The generator's final candidate for the current loop; the run's job takes it through the gates."""
+    _generator_for(run_id, claims)
+    return _external(ext.submit_final, run_id, payload.files)
+
+
+@custom_api.get("/api/runs/{run_id}/progress")
+def get_generator_progress(
+    run_id: str, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
+) -> dict[str, Any]:
+    """Run state and training replays for the generator; holdout cases and outputs stay hidden."""
+    _generator_for(run_id, claims)
+    return _external(ext.progress, run_id)
 
 
 @custom_api.get("/api/runs")
@@ -288,6 +439,73 @@ def get_swarm_board(
 def get_project(claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
     """The active project: case naming, candidate contract, compared fields and the rule registry."""
     return load_project().public_summary()
+
+
+@custom_api.get("/api/check-projects")
+def get_check_projects(claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
+    """The installed projects a finished folder can be checked against."""
+    return {"projects": check_projects()}
+
+
+@custom_api.post("/api/checks")
+def start_folder_check(
+    payload: FolderCheckRequest,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    """Judge a finished folder on this computer, whoever wrote it (dev only: it reads a path the caller names)."""
+    _require_dev("Checking a folder")
+    try:
+        return CheckStore().start(payload.folder.strip(), payload.project, (payload.entry or "").strip() or None,
+                                  (payload.legacy or "").strip() or None, str(claims.get("sub")))
+    except FolderError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@custom_api.post("/api/checks/repository")
+def start_repository_check(
+    payload: RepositoryCheckRequest,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    """Judge the repository a folder is in, by the settings on its default branch. ``check`` is null when it has none."""
+    _require_dev("Checking a folder")
+    try:
+        return {"check": CheckStore().start_repository(payload.folder.strip(), str(claims.get("sub")))}
+    except (FolderError, ProjectConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@custom_api.get("/api/checks")
+def list_folder_checks(
+    limit: int = Query(30, ge=1, le=200),
+    folder: str | None = Query(None, max_length=4096),
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    return {"checks": CheckStore().recent(limit, folder)}
+
+
+@custom_api.get("/api/checks/{check_id}")
+def get_folder_check(
+    check_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    """One check. The result has training differences, and only counts for the hidden cases."""
+    check = CheckStore().get(check_id)
+    if check is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown check {check_id}")
+    return check
+
+
+@custom_api.post("/api/checks/{check_id}/rule")
+def decide_check_rule(
+    check_id: str,
+    payload: RuleDecisionRequest,
+    claims: dict[str, Any] = Depends(require_scopes("compliance:approve")),
+) -> dict[str, Any]:
+    """Open a window on this Mac that asks a person to approve or reject a rule, and wait for the answer. The request
+    cannot answer for them."""
+    _require_dev("Deciding a rule on this computer")
+    return _gate(CheckStore().decide_rule, check_id, payload.rule_id, payload.decision, claims.get("role"),
+                 payload.reason)
 
 
 @custom_api.post("/api/cutover/commit")

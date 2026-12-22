@@ -25,6 +25,19 @@ EQUIVGATE_SCOPE_MAPPINGS: dict[str, list[str]] = {
     "GET /api/ledger": ["replay:read"],
     "GET /api/project": ["replay:read"],
     "GET /api/ledger/verify": ["replay:read"],
+    "POST /api/runs/*/generator-token": ["workflows:run"],
+    "GET /api/runs/*/tasks": ["generator:run"],
+    "POST /api/runs/*/split": ["generator:run"],
+    "POST /api/runs/*/check-module": ["generator:run"],
+    "POST /api/runs/*/check-candidate": ["generator:run"],
+    "POST /api/runs/*/candidates": ["generator:run"],
+    "GET /api/runs/*/progress": ["generator:run"],
+    "GET /api/check-projects": ["replay:read"],
+    "GET /api/checks": ["replay:read"],
+    "GET /api/checks/*": ["replay:read"],
+    "POST /api/checks": ["workflows:run"],
+    "POST /api/checks/repository": ["workflows:run"],
+    "POST /api/checks/*/rule": ["compliance:approve"],
 }
 
 EQUIVGATE_EXCLUDED_PATHS: list[str] = [

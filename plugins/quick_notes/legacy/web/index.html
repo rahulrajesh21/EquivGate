@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quick Notes</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside class="books">
+      <h1>Quick Notes</h1>
+      <nav id="book-list" aria-label="Notebooks"></nav>
+      <button id="archive-view" class="book" type="button"><span>Archive</span><span id="archive-count" class="count"></span></button>
+    </aside>
+    <section class="list" aria-label="Notes">
+      <div class="list-top">
+        <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" />
+        <button id="new-note" class="primary" type="button">New note</button>
+      </div>
+      <p id="list-title"></p>
+      <ul id="note-list"></ul>
+    </section>
+    <main id="editor">
+      <div class="bar">
+        <span id="stats"></span>
+        <span class="grow"></span>
+        <button id="pin" type="button">Pin</button>
+        <button id="archive" type="button">Archive</button>
+        <button id="delete" type="button" class="danger">Delete</button>
+        <button id="save" type="button" class="primary">Save</button>
+      </div>
+      <input id="title" aria-label="Title" placeholder="Title" />
+      <div id="tags"></div>
+      <textarea id="body" aria-label="Text" placeholder="Write something. Use #tags anywhere."></textarea>
+    </main>
+    <p id="empty">Choose a note, or make a new one.</p>
+    <div id="toast" role="status"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

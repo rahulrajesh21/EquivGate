@@ -183,8 +183,14 @@ async function main() {
   } catch (err) {
     result.error = err.message;
   } finally {
-    if (child) child.kill("SIGKILL");
-    fs.rmSync(profile, { recursive: true, force: true });
+    if (child) {
+      const gone = new Promise((resolve) => child.once("exit", resolve));
+      if (child.exitCode === null && child.signalCode === null && child.kill("SIGKILL")) await Promise.race([gone, sleep(3000)]);
+    }
+    // The browser's helper processes can still write here for a moment. A leftover folder says nothing about the app.
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {}
   }
   process.stdout.write(JSON.stringify(result));
 }

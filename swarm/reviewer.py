@@ -79,10 +79,15 @@ def review_mode() -> str:
 
 
 def default_reviewer_factory() -> ReviewerFactory | None:
-    """A model reviewer per Verifier, unless the swarm runs without a model (EQUIVGATE_SWARM_BRAIN=reference)."""
+    """A model reviewer per Verifier, unless the swarm runs without a model (EQUIVGATE_SWARM_BRAIN=reference).
+
+    With River Pilot writing the code (EQUIVGATE_SWARM_BRAIN=river) the reviewer stays EquivGate's own model,
+    independent of the agents it checks; set EQUIVGATE_SWARM_REVIEWER=off to run without one."""
     brain = (os.getenv("EQUIVGATE_SWARM_REVIEWER_BRAIN") or os.getenv("EQUIVGATE_SWARM_BRAIN") or "llm").strip().lower()
     if brain == "reference":
         return None
+    if brain == "river":
+        brain = "llm"
     if brain != "llm":
         raise ValueError(f"Unknown reviewer brain '{brain}' (expected llm or reference)")
     return lambda verifier, run_id: LLMReviewerBrain(verifier, run_id)

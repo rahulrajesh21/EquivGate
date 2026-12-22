@@ -1,0 +1,65 @@
+import type { ExtensionThreadBadge, FrontendExtension, ThreadBadgeInput } from '../../../apps/desktop/src/extensions';
+
+// The window's half of src/checks.rs: draws the flag EquivGate's check left on a thread. The page it opens is
+// EquivGate's own, so the numbers and the wording live in one place.
+const CONSOLE = import.meta.env.VITE_EQUIVGATE_CONSOLE ?? 'http://localhost:3000';
+
+const CIRCLE = 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z';
+const TICK = 'm4.7 8.2 1-1 1.6 1.6 3-3.2 1 1-4 4.2Z';
+
+const BADGES = [
+  {
+    flag: 'equivgate-checking',
+    label: 'Checking…',
+    tooltip: 'EquivGate is comparing this code with the legacy code',
+    color: 'var(--muted)',
+    paths: [CIRCLE, 'M7.3 4.5h1.4v3.2l2.2 1.3-.7 1.2-2.9-1.7Z'],
+  },
+  {
+    flag: 'equivgate-pass',
+    label: 'Passed',
+    tooltip: 'EquivGate: when the agent finished, this code did what the legacy code and your approved rules ask for',
+    color: '#4cb782',
+    paths: [CIRCLE, TICK],
+  },
+  {
+    flag: 'equivgate-decide',
+    label: 'No bugs, rule to decide',
+    tooltip: 'EquivGate: no bugs found, but you must approve or reject a rule',
+    color: '#4cb782',
+    paths: [CIRCLE, 'M7.2 4.2h1.6v4.6H7.2ZM7.2 10h1.6v1.6H7.2Z'],
+  },
+  {
+    flag: 'equivgate-bugs',
+    label: 'Not passed',
+    tooltip: 'EquivGate: this code crashes, or does not do what the legacy code and your approved rules ask for',
+    color: '#eb5757',
+    paths: [CIRCLE, 'm5.8 4.8 2.2 2.2 2.2-2.2 1 1L9 8l2.2 2.2-1 1L8 9l-2.2 2.2-1-1L7 8 4.8 5.8Z'],
+  },
+  {
+    flag: 'equivgate-not-checked',
+    label: 'Not checked',
+    tooltip: 'EquivGate could not check this code, so it was not judged',
+    color: 'var(--warning)',
+    paths: [CIRCLE, 'M4.8 7.2h6.4v1.6H4.8Z'],
+  },
+] as const;
+
+function threadBadges(thread: ThreadBadgeInput): readonly ExtensionThreadBadge[] {
+  const badge = BADGES.find(({ flag }) => thread.flags?.includes(flag));
+  if (!badge) return [];
+  return [
+    {
+      id: badge.flag,
+      label: badge.label,
+      tooltip: badge.tooltip,
+      color: badge.color,
+      icon: { viewBox: '0 0 16 16', paths: badge.paths },
+      url: `${CONSOLE}/checks?latest=${encodeURIComponent(thread.cwd ?? '')}`,
+    },
+  ];
+}
+
+export const registeredExtensions: readonly FrontendExtension[] = [
+  { id: 'equivgate-checks', label: 'EquivGate checks', badge: 'EquivGate', urlScheme: 'equivgate-pilot', threadBadges },
+];

@@ -129,10 +129,14 @@ def _strip_fences(code: str) -> str:
     return (match.group(1) if match else stripped).rstrip() + "\n"
 
 
-def render_order(order: WorkOrder) -> str:
+WRITE_WITH_TOOL = "Write each with write_module(path, python_code)."
+
+
+def render_order(order: WorkOrder, delivery: str = WRITE_WITH_TOOL) -> str:
+    """The task brief a worker brain gets. ``delivery`` says how the brain hands its files back."""
     task, contract = order.task, order.task.contract
     parts = [f"## Task {task.id} (attempt {order.attempt} of {order.max_attempts}): {task.title}",
-             f"You own exactly these files: {list(task.owned_files)}. Write each with write_module(path, python_code)."]
+             f"You own exactly these files: {list(task.owned_files)}. {delivery}"]
     if task.is_entry:
         parts.append(f"Entry point: {contract['signature']}. {contract.get('note', '')}")
     if contract.get("app"):

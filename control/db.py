@@ -115,6 +115,24 @@ candidates = Table(
     UniqueConstraint("run_id", "seq", name="uq_candidates_run_seq"),
 )
 
+# Folder checks started from the console. Not evidence: outside the ledger, and nothing is released from them.
+folder_checks = Table(
+    "folder_checks",
+    metadata,
+    Column("check_id", String(64), primary_key=True),
+    Column("created_at", String(40), nullable=False, index=True),
+    Column("finished_at", String(40), nullable=True),
+    Column("requested_by", String(255), nullable=False),
+    Column("project", String(255), nullable=False),
+    Column("folder", Text, nullable=False),
+    Column("entry", Text, nullable=True),
+    Column("legacy", Text, nullable=True),
+    Column("status", String(32), nullable=False),
+    Column("verdict", String(32), nullable=True),
+    Column("error", Text, nullable=True),
+    Column("result", Text, nullable=True),
+)
+
 replay_runs = Table(
     "replay_runs",
     metadata,
