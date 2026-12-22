@@ -1,0 +1,322 @@
+"""Judge the web server and the web page of a finished folder: do they answer and look like the old ones?
+
+A project with a ``web`` section gets this next to the cases of ``folder_check``. There is no AI in it. In four parts,
+each with a fresh pair of servers, the old and the new one on their own copy of the starting database:
+
+* requests: the same HTTP requests go to both. The status, content type, redirect address and body must match, and so
+  must the database after every request. Of a page file only the first two: how a page is written does not matter,
+  what it shows and sends does;
+* the page: one browser uses both. A click is found on the old page and goes to the same spot of both; after
+  every step the text, the pixels, the address, message boxes, errors and what it sent must match, and at the end the database
+  (see engine/node_runner/page_compare.js);
+* both once as the project gives them, and once with random ones from a new seed, of which only counts are reported.
+
+The new server is told its port and database in the environment variables that the old one reads. It runs in the
+sandbox; the browser can open nothing but the two apps.
+"""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from control.candidates import module_name
+from engine.browser import find_browser
+from engine.plugins import StateHandle, _find_node, import_object
+from engine.project import Project, ProjectConfigError
+from engine.sandbox_server import Gateway, SandboxDown, SandboxedServer, ServerFailed, free_port
+
+PAGE_COMPARE = Path(__file__).resolve().parent.parent / "engine" / "node_runner" / "page_compare.js"
+PAGE_SECONDS = 300
+SETTLE_MS, SETTLE_TIMEOUT_MS = 150, 8000
+MAX_DETAILS = 3
+MAX_UNANSWERED = 3  # then the rest of the requests is not sent: each one costs the whole time limit
+
+
+class NoServer(ValueError):
+    """Which file starts the new server is not clear; the message says what was looked for."""
+
+
+class CannotCompare(RuntimeError):
+    """The old app, the project's steps or this computer is the reason, not the new code."""
+
+
+@dataclass(frozen=True)
+class WebSpec:
+    server: Path
+    port_env: str
+    db_env: str
+    requests: list[dict[str, Any]]
+    generate: Callable[[int, Path], list[dict[str, Any]]]
+    generated_ids: list[str]
+    steps: list[dict[str, Any]]
+    random_steps: int
+    words: list[str]
+
+    @classmethod
+    def of(cls, project: Project) -> "WebSpec | None":
+        cfg = project.config.get("web")
+        if not cfg:
+            return None
+        if project.rules:  # an approved rule may change an answer, and nothing here could tell that from a bug
+            raise ProjectConfigError(f"{project.id}: a project with rules cannot have a web section yet")
+        try:
+            page = cfg["page"]
+            return cls(server=project.resolve(cfg["server"]), port_env=cfg["port_env"], db_env=cfg["db_env"],
+                       requests=json.loads(project.resolve(cfg["requests"]).read_text(encoding="utf-8")),
+                       generate=import_object(cfg["request_generator"]), generated_ids=list(cfg.get("generated_ids") or []),
+                       steps=list(page["steps"]), random_steps=int(page["random_steps"]), words=list(page["words"]))
+        except KeyError as exc:
+            raise ProjectConfigError(f"{project.id}: the web section has no {exc}") from exc
+
+
+def find_server(files: Mapping[str, str], spec: WebSpec, server: str | None = None) -> str:
+    """The file that starts the new server: the one that runs as a program and names the old server's variables."""
+    if server:
+        if server not in files:
+            raise NoServer(f"The server file {server} is not among the folder's code: {sorted(files)[:20]}")
+        return server
+    programs = [path for path, code in files.items() if path.endswith(".py")
+                and (path.rsplit("/", 1)[-1] == "__main__.py" or re.search(r"__name__\s*==\s*['\"]__main__['\"]", code))]
+    named = [path for path in programs if spec.port_env in files[path] and spec.db_env in files[path]]
+    for found in (named, programs):
+        if len(found) == 1:
+            return found[0]
+    raise NoServer(f"The old app has a web server and a page, so the new one needs them too. {'Several files' if programs else 'No file'} "
+                   f"can be started as a program that reads {spec.port_env} and {spec.db_env}"
+                   + (f": {named or programs}" if programs else ""))
+
+
+# --- the two servers ----------------------------------------------------------------------------------
+
+
+class _OldServer:
+    def __init__(self, spec: WebSpec, baseline: Path) -> None:
+        node = _find_node()
+        if node is None:
+            raise CannotCompare("Node.js (node) is needed to run the old web server")
+        self._root = Path(tempfile.mkdtemp(prefix="equivgate-oldweb-"))
+        self.db_path = self._root / "state.db"
+        shutil.copyfile(baseline, self.db_path)
+        self._port = free_port()
+        self.url = f"http://127.0.0.1:{self._port}"
+        code = "require(process.argv[1]).createServer(process.argv[2]).listen(Number(process.argv[3]), '127.0.0.1')"
+        with open(self._root / "log", "wb") as log:
+            self._process = subprocess.Popen([node, "-e", code, str(spec.server), str(self.db_path), str(self._port)],
+                                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        until = time.monotonic() + 15
+        while self.request("GET", "/", [], b"").get("error"):
+            if self._process.poll() is not None or time.monotonic() > until:
+                said = (self._root / "log").read_text(errors="replace")[-1500:]
+                self.stop()
+                raise CannotCompare(f"The old web server did not start: {said}")
+            time.sleep(0.05)
+
+    def request(self, method: str, path: str, headers: list[tuple[str, str]], body: bytes) -> dict[str, Any]:
+        conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=15)
+        try:
+            conn.request(method, path, body or None, dict(headers))
+            got = conn.getresponse()
+            return {"status": got.status, "headers": got.getheaders(), "body": got.read()}
+        except (OSError, http.client.HTTPException) as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            conn.close()
+
+    def stop(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        shutil.rmtree(self._root, ignore_errors=True)
+
+    def __enter__(self) -> "_OldServer":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.stop()
+
+
+class _Reader:
+    """One side's answers and rows, with ids the server made up from the clock numbered by first appearance."""
+
+    def __init__(self, project: Project, spec: WebSpec) -> None:
+        self._project = project
+        self._ids = re.compile("|".join(f"(?:{p})" for p in spec.generated_ids) or r"(?!)")
+        self._seen: dict[str, str] = {}
+        self._page_files = {path.read_bytes() for path in spec.server.parent.rglob("*.html")}
+
+    def _masked(self, value: Any) -> Any:
+        text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+        return json.loads(self._ids.sub(lambda m: self._seen.setdefault(m[0], f"<made-up id {len(self._seen) + 1}>"), text))
+
+    def is_page_file(self, got: dict[str, Any]) -> bool:
+        return got.get("body") in self._page_files
+
+    def answer(self, got: dict[str, Any], page_file: bool = False) -> dict[str, Any]:
+        if "status" not in got:
+            return {"status": f"no answer: {got.get('error')}"}
+        headers = {k.lower(): v for k, v in got["headers"]}
+        kind = re.sub(r"\s*;\s*", "; ", headers.get("content-type", "").strip().lower())
+        out = {"status": got["status"], "content type": kind, "sent on to": headers.get("location")}
+        data, body = got["body"], None
+        if "json" in kind:
+            try:
+                body = _numbers(json.loads(data))
+            except ValueError:
+                body = None
+        if page_file:
+            body = "a page"
+        elif got["status"] >= 500:  # the message of a crash is worded by the language, not by the app
+            body = "an error" if isinstance(body, dict) and "error" in body else "no error message"
+        elif body is None:
+            try:
+                body = data.decode("utf-8")
+            except UnicodeDecodeError:
+                body = base64.b64encode(data).decode()
+        return self._masked({**out, "answer": body})
+
+    def rows(self, db_path: Path) -> Any:
+        if db_path.is_symlink():  # the new code can write here; a link could lead to any database on this machine
+            return "the database file was replaced by a link"
+        try:
+            return self._masked(self._project.state.snapshot(StateHandle(db_path)))
+        except Exception as exc:  # the new code left something that is not the database
+            return f"the database cannot be read: {exc}"
+
+
+def _numbers(value: Any) -> Any:
+    """JavaScript has one kind of number: 1.0 and 1 are the same to a page."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_numbers(v) for v in value]
+    return {k: _numbers(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
+def _same(old: Any, new: Any) -> bool:
+    return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)  # in Python 1 == True
+
+
+def _first_difference(old: Any, new: Any, at: str = "") -> tuple[str, Any, Any]:
+    if isinstance(old, dict) and isinstance(new, dict):
+        both = [k for k in old if k in new]
+        for key in [*both, *(k for k in (*old, *new) if k not in both)]:
+            if key not in both or not _same(old[key], new[key]):
+                return _first_difference(old.get(key, "missing"), new.get(key, "missing"), f"{at} › {key}" if at else str(key))
+    if isinstance(old, list) and isinstance(new, list):
+        for i, (a, b) in enumerate(zip(old, new)):
+            if not _same(a, b):
+                return _first_difference(a, b, f"{at} › {i + 1}")
+        return f"{at} › length", len(old), len(new)
+    if isinstance(old, str) and isinstance(new, str) and len(old) > 80:
+        start = max(0, next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new))) - 30)
+        return at, old[start:start + 200], new[start:start + 200]
+    return at, old, new
+
+
+# --- the comparisons ------------------------------------------------------------------------------------
+
+
+def _ask(server: Any, request: dict[str, Any]) -> dict[str, Any]:
+    body = request["raw_body"] if "raw_body" in request else json.dumps(request["body"], ensure_ascii=False) if "body" in request else ""
+    return server.request(request["method"], request["path"], [("Content-Type", "application/json")] if body else [], body.encode())
+
+
+def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer],
+                      requests: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    differences, same, unanswered = [], 0, 0
+    with _OldServer(spec, project.baseline_path) as old, start_new() as new:
+        sides = [(old, _Reader(project, spec)), (new, _Reader(project, spec))]
+        for number, request in enumerate(requests, 1):
+            got = [_ask(server, request) for server, _ in sides]
+            page_file = sides[0][1].is_page_file(got[0])
+            answers = [reader.answer(answer, page_file) for answer, (_, reader) in zip(got, sides)]
+            rows = [reader.rows(server.db_path) for server, reader in sides]
+            pair, part = (answers, "server") if not _same(*answers) else (rows, "database")
+            if not _same(*pair):
+                what, was, now = _first_difference(*pair)
+                differences.append({"part": part, "where": f"request {number}: {request['method']} {request['path']}",
+                                    "sent": request.get("raw_body", request.get("body")), "what": what, "old": was, "new": now})
+            else:
+                same += 1
+            unanswered += "status" not in got[1]
+            if unanswered == MAX_UNANSWERED:
+                break
+            time.sleep(0.002)  # an id made from the clock's milliseconds must not come twice
+    return {"cases": len(requests), "same": same, "different": len(differences),
+            "differences": differences[:MAX_DETAILS]}
+
+
+def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer], browser: str,
+                   what_to_do: dict[str, Any]) -> dict[str, Any]:
+    with _OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
+        asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
+                 "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS, **what_to_do}
+        try:
+            done = subprocess.run([_find_node() or "node", str(PAGE_COMPARE)], input=json.dumps(asked), capture_output=True,
+                                  text=True, timeout=PAGE_SECONDS)
+            out = json.loads(done.stdout)
+        except subprocess.TimeoutExpired as exc:
+            raise CannotCompare(f"Comparing the old and the new page took longer than {PAGE_SECONDS} seconds") from exc
+        except ValueError as exc:
+            raise CannotCompare(f"The page comparison ended early: {done.stderr[-500:]}") from exc
+        if out.get("error"):
+            raise CannotCompare(f"The old and the new page could not be compared: {out['error']}")
+        differences = []
+        if out["difference"]:
+            found = out["difference"]
+            differences.append({"part": "page", "where": f"step {out['ran']}: {found['step']}" if out["ran"] else found["step"],
+                                "sent": None, "what": found["what"], "old": found["old"], "new": found["new"]})
+        else:
+            rows = [_Reader(project, spec).rows(server.db_path) for server in (old, new)]
+            if not _same(*rows):
+                what, was, now = _first_difference(*rows)
+                differences.append({"part": "database", "where": "after all steps on the page", "sent": None, "what": what,
+                                    "old": was, "new": now})
+    return {"cases": out["planned"], "same": out["ran"], "different": len(differences), "differences": differences}
+
+
+def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, seed: int) -> dict[str, Any]:
+    """Counts for each part, and the differences found with the project's own requests and steps."""
+    browser = find_browser()
+    if browser is None:
+        raise CannotCompare("The page was not compared: no Chromium-family browser was found (set EQUIVGATE_BROWSER)")
+
+    def start_new() -> SandboxedServer:
+        return SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env)
+
+    draw = random.Random(seed)
+    given, hidden = spec.requests, spec.generate(draw.getrandbits(48), project.baseline_path)
+    clicks = {"random": {"seed": draw.getrandbits(32), "steps": spec.random_steps, "words": spec.words}}
+    result: dict[str, Any] = {"server": server, "requests": None, "page": None, "differences": [], "error": None}
+    try:
+        start_new().stop()  # once alone, so a server that cannot start is reported once
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(_compare_requests, project, spec, start_new, requests) for requests in (given, hidden)]
+            jobs += [pool.submit(_compare_screens, project, spec, start_new, browser, what) for what in ({"steps": spec.steps}, clicks)]
+            parts = [job.result() for job in jobs]
+    except ServerFailed as exc:
+        return {**result, "error": str(exc)}
+    except SandboxDown as exc:
+        raise CannotCompare(str(exc)) from exc
+    for part in parts[1::2]:
+        del part["differences"]  # the hidden ones stay hidden
+    result["differences"] = [d for part in parts[::2] for d in part.pop("differences")]
+    return {**result, "requests": dict(zip(("training", "hidden"), parts[:2])), "page": dict(zip(("training", "hidden"), parts[2:]))}
+
+
+def different(web: dict[str, Any] | None) -> int:
+    """How many answers and page sessions were not the same."""
+    return 0 if not web or web["error"] else sum(web[k][split]["different"] for k in ("requests", "page") for split in ("training", "hidden"))

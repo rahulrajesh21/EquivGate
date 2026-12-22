@@ -40,6 +40,48 @@ state:
       case_key: event_id
       columns: [event_id, note_id, action, status, reason_code, revision]
 
+# The web server and the page, compared with the old ones whenever a folder is checked (control/web_check.py).
+web:
+  server: plugins/quick_notes/legacy/server.js   # exports createServer(dbPath)
+  port_env: NOTES_PORT       # the old server reads its port and database from these, so the new one must too
+  db_env: NOTES_DB_PATH
+  requests: plugins/quick_notes/fixtures/web_requests.json
+  request_generator: plugins.quick_notes.web_requests:generate_requests   # hidden, new for every check
+  generated_ids: ["NT-\\d{13}", "WEB-\\d{13}"]   # made up from the clock, so they never match
+  page:
+    # The target is found on the old page; the same click then goes to the same spot of the new one.
+    steps:
+      - { click: ".note", text: Packing list }
+      - { click: "#pin" }
+      - { click: "#title" }
+      - { clear: true }
+      - { type: "Trip to Zürich" }
+      - { click: "#body" }
+      - { type: " and a book #reading" }
+      - { click: "#save" }
+      - { click: "#new-note" }
+      - { type: "Call Anna" }
+      - { press: Tab }
+      - { type: "About the garden #home #call" }
+      - { click: "#save" }
+      - { click: ".book", text: Work }
+      - { click: ".note", text: Desk plants }
+      - { click: "#pin" }                      # refused: a notebook can have 3 pinned notes
+      - { click: "#archive" }
+      - { click: "#archive-view" }
+      - { click: ".note", text: Expense report }
+      - { click: "#archive" }                  # restore it
+      - { click: ".note", text: Desk plants }
+      - { click: "#delete" }
+      - { click: "#search" }
+      - { type: "work" }
+      - { clear: true }
+      - { type: "nothing has this" }
+      - { clear: true }
+      - { click: ".book", text: Personal }
+    random_steps: 40
+    words: [coffee, train, Garden, "#home", "#Work", "café", "🌱", notes, a, "100%"]
+
 inputs:
   train: plugins/quick_notes/fixtures/events_36.json
   holdout_generator: plugins.quick_notes.holdout:generate_holdout

@@ -238,7 +238,7 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 ### Tests
 
 ```bash
-.venv/bin/python -m pytest tests                         # makes no model calls; about 2 minutes
+.venv/bin/python -m pytest tests                         # makes no model calls; about 3 minutes; the page check needs Chrome or another Chromium browser
 cd frontend && npx tsc --noEmit && npx eslint .
 ```
 
@@ -246,7 +246,14 @@ cd frontend && npx tsc --noEmit && npx eslint .
 
 ## 4. Checking Finished Code
 
-Give EquivGate a folder with the new code. It runs the old and the new code on the project's training cases and on hidden cases made new for every check, then compares every output and every database row.
+Give EquivGate a folder with the new code. It runs the old and the new code on the project's training cases and on hidden cases made new for every check, then compares every output and every database row. No AI takes part in it.
+
+If the project has a web app, both apps are also started and compared side by side (`control/web_check.py`):
+
+- **The web server.** The same HTTP requests go to both. The status, content type, redirect address and answer must match, and so must the database after each request.
+- **The web page.** One browser opens both. Each click or key goes to the same spot of the old and the new page. After every step the text, the pixels, errors and what the page sends must match. So the new page may be written in any way, as long as it looks and works the same.
+
+Both parts have given requests and steps, and hidden ones: random requests and random clicks, new for every check. Of the hidden ones only the counts are shown.
 
 ```bash
 .venv/bin/python scripts/check_folder.py FOLDER --project plugins/quick_notes/project.yaml
@@ -255,13 +262,15 @@ Give EquivGate a folder with the new code. It runs the old and the new code on t
 | Exit status | Verdict | Meaning |
 |---|---|---|
 | 0 | Passed | The same behaviour in every case |
-| 1 | Not passed | An output or a database row is different, with examples from the training cases |
-| 2 | No verdict | The code crashed, there is no function to call, or the sandbox is not working |
+| 1 | Not passed | An output, a database row, a server answer or the page is different, with examples from the training cases |
+| 2 | No verdict | The code crashed, there is no function to call or no server to start, or something is missing on this computer (the sandbox, or a browser for the page) |
 | 3 | A rule to decide | No bugs, but some cases fall under a rule nobody has approved, so they were not judged |
 
-EquivGate finds the function to call by its name; add `--entry file.py:function` if it cannot. The same check is on a screen at `http://localhost:3000/checks` (dev only, because it reads any folder you name).
+EquivGate finds the function to call by its name; add `--entry file.py:function` if it cannot. The new web server is the file that can be started as a program and reads its port and database from the same environment variables as the old one; add `--server file.py` if there are several. The same check is on a screen at `http://localhost:3000/checks` (dev only, because it reads any folder you name).
 
-**What a pass does not mean.** The check calls the project's main function. It does not compare the smaller functions one by one, and it does not look at web servers or web pages. A pass means no difference was found in the cases that ran; it is not a certificate.
+**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. So far the notes app is the only project with one. It needs a Node.js server that exports `createServer(dbPath)`, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
+
+**What a pass does not mean.** The check calls the project's main function. It does not compare the smaller functions one by one. On the page it sees only the window of 1280 × 900 pixels in the light colour scheme, in one browser, and only what the steps reach. A pass means no difference was found in the cases that ran; it is not a certificate.
 
 ### With River Pilot
 
@@ -283,6 +292,7 @@ flowchart LR
    ```json
    {"project": "plugins/quick_notes/project.yaml", "legacy": "legacy"}
    ```
+   `"entry"` and `"server"` can name the function to call and the server to start.
 2. Keep EquivGate running (`integrations/macos/service.sh install` on a Mac).
 3. Build the app from a River Pilot checkout: `RIVER_PILOT_SRC=<checkout> sh integrations/river-pilot/equivgate-pilot/build-app.sh`.
 4. Ask its Chief of Staff to "plan a warp to rewrite the app in `legacy/`…". The full prompt is in the [plan](swarm/river-pilot-integration-plan.md#like-rivers-demo-one-prompt-a-team-one-decision).

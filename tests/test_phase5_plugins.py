@@ -110,6 +110,7 @@ def test_core_has_no_insurance_terms() -> None:
     hits = []
     for path in _core_files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            line = line.replace("--webrtc-ip-handling-policy", "")  # the name of a Chrome setting
             for match in (exact.search(line), loose.search(line)):
                 if match:
                     hits.append(f"{path.relative_to(ROOT_DIR)}:{n}: {match.group(0)!r}: {line.strip()[:100]}")

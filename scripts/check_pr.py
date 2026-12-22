@@ -8,6 +8,7 @@ Run by integrations/github/equivgate.yml. The settings are ``.github/equivgate.j
     legacy          the folder with the old code; left out whole, so new code that calls it fails
     folder          the folder the new code imports from (default: the repository itself)
     entry           file.py:function to call (default: found by name)
+    server          the file that starts the new web server, for a project with a web app (default: found by name)
     approved_rules  rules a person has approved; the new code must follow them instead of the legacy code
 
 Nothing from the pull request runs outside the sandbox. Exit status: 0 no bugs, 1 the code behaves differently,
@@ -51,7 +52,7 @@ def check(trusted: Path, head: Path) -> dict[str, Any]:
         project.seed()
     return fc.check_folder(fc.inside(head, settings.get("folder", ".")), settings.get("entry"), project,
                            leave_out=[fc.inside(head, settings["legacy"])] if settings.get("legacy") else (),
-                           approved_rules=settings.get("approved_rules", ()))
+                           approved_rules=settings.get("approved_rules", ()), server=settings.get("server"))
 
 
 def show(text: str) -> None:
