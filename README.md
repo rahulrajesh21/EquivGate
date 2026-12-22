@@ -1,6 +1,6 @@
 # EquivGate
 
-**EquivGate** is a **Legacy-to-Modern Behavioral Equivalence & Cutover Gate Engine** built on **Python 3.12**, **FastAPI**, **Agno 3.3 (`AgentOS`)**, **PostgreSQL / SQLite**, and **Next.js**.
+**EquivGate** is a **Legacy-to-Modern Behavioral Equivalence & Cutover Gate Engine** built on **Agno 3.3 (`AgentOS`)**, **Python 3.12**, **FastAPI**, **PostgreSQL / SQLite**, and **Next.js**.
 
 ---
 
