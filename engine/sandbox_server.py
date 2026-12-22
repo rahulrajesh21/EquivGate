@@ -191,6 +191,10 @@ class SandboxedServer:
             if not waiting.done():
                 waiting.set_result({"error": "the server stopped"})
 
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
     def printed(self) -> str:
         size = self._log.seek(0, os.SEEK_END)
         self._log.seek(max(0, size - 3000))
@@ -275,5 +279,8 @@ class Gateway:
         return self
 
     def __exit__(self, *_: Any) -> None:
+        self.stop()
+
+    def stop(self) -> None:
         self._http.shutdown()
         self._http.server_close()

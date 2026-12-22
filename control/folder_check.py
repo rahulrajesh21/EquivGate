@@ -38,7 +38,7 @@ from control import web_check
 from control.candidates import CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from engine.coverage import coverage_summary
 from engine.plugins import PythonFunctionSystem, SystemRunError
-from engine.project import ROOT_DIR, Project, load_project
+from engine.project import ROOT_DIR, CandidateContract, Project, load_project
 from engine.replay import run_replay
 from engine.sandbox_runner import run_candidate_sandbox
 
@@ -326,6 +326,24 @@ def _counts(report: dict[str, Any], project: Project) -> dict[str, int]:
                                        and not project.comparison.differing_fields(h["expected"], h["actual"]))}
 
 
+def load_code(root: Path, project: Project, leave_out: Sequence[Path] = (),
+              entry: str | None = None) -> tuple[dict[str, str], dict[str, list[str]], CandidateContract]:
+    """The folder's code as it is judged, what was left out of it, and the contract with the function to call."""
+    files, left_out = read_folder(root, project, [Path(p).resolve() for p in leave_out])
+    if not files:
+        raise FolderError(f"No code to check in {root}" + (f" (left out: {left_out})" if left_out else ""))
+    path, function = find_entry(files, project, entry)
+    contract = replace(project.candidate, filename=path, entrypoint=function, signature=f"{function}(case, state_path)")
+    try:
+        return check_bundle(files, contract), left_out, contract
+    except CandidateRejected as exc:
+        raise FolderError(str(exc)) from exc
+
+
+def code_sha256(bundle: dict[str, str]) -> str:
+    return hashlib.sha256("".join(f"{p}\0{t}\0" for p, t in bundle.items()).encode()).hexdigest()
+
+
 def check_folder(folder: str | Path, entry: str | None = None, project: Project | None = None,
                  seed: int | None = None, leave_out: Sequence[Path] = (),
                  approved_rules: Sequence[str] = (), rejected_rules: Sequence[str] = (),
@@ -345,18 +363,10 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     unknown = sorted(set(approved_rules) - set(project.rules))
     if unknown:
         raise FolderError(f"Unknown approved rules {unknown}; the project has {sorted(project.rules)}")
-    files, left_out = read_folder(root, project, [Path(p).resolve() for p in leave_out])
-    if not files:
-        raise FolderError(f"No code to check in {root}" + (f" (left out: {left_out})" if left_out else ""))
-    path, function = find_entry(files, project, entry)
-    contract = replace(project.candidate, filename=path, entrypoint=function, signature=f"{function}(case, state_path)")
+    bundle, left_out, contract = load_code(root, project, leave_out, entry)
+    path, function = contract.filename, contract.entrypoint
     judged = replace(project, candidate=replace(contract, filename=CALLER, entrypoint="call"),
                      rules={rule_id: rule for rule_id, rule in project.rules.items() if rule_id not in rejected_rules})
-    try:
-        bundle = check_bundle(files, contract)
-    except CandidateRejected as exc:
-        raise FolderError(str(exc)) from exc
-
     if web:
         try:
             server = web_check.find_server(bundle, web, server)
@@ -397,7 +407,7 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         "project": project.id, "folder": str(root), "entry": f"{path}:{function}",
         "entry_module": module_name(path), "files": sorted(bundle), "left_out": left_out,
         "unchanged_legacy_files": sorted(p for p, t in bundle.items() if _sha(t.encode()) in _legacy_hashes(project)[0]),
-        "code_sha256": hashlib.sha256("".join(f"{p}\0{t}\0" for p, t in bundle.items()).encode()).hexdigest(),
+        "code_sha256": code_sha256(bundle),
         "training": {**_counts(training, project), "legacy_code_run_percent":
                      (coverage_summary(training["coverage"]) or {}).get("legacy_lines_percent")},
         "hidden": _counts(hidden, project),

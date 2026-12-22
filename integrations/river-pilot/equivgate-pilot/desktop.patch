@@ -10,6 +10,33 @@ index fef7fee..bafefe7 100644
  fs-err = "3"
  indicatif = "0.18.6"
  parking_lot = "0.12"
+diff --git a/apps/desktop/src-tauri/src/app.rs b/apps/desktop/src-tauri/src/app.rs
+index 06bef3f..9e5c0f0 100644
+--- a/apps/desktop/src-tauri/src/app.rs
++++ b/apps/desktop/src-tauri/src/app.rs
+@@ -1102,6 +1102,7 @@ where
+             launch_committed,
+             vendor_sign_ins,
+             extension_metadata,
++            extension_call,
+             #[cfg(river_pilot_chatgpt_sign_in)]
+             chatgpt_status,
+             #[cfg(river_pilot_chatgpt_sign_in)]
+@@ -2166,6 +2167,14 @@ async fn extension_metadata(hub: tauri::State<'_, Hub>) -> Result<Value, String>
+     }
+ }
+ 
++/// What the extension's own panel asks for.
++#[tauri::command]
++async fn extension_call(method: String, params: Value) -> Result<Value, String> {
++    equivgate_pilot::checks::for_window(&method, &params)
++        .await
++        .map_err(|error| format!("{error:#}"))
++}
++
+ /// Asks the core holding this window's sign-ins (`sign_in_*`, `chatgpt_*`).
+ async fn account_call(hub: &Hub, method: &str, params: Value) -> Result<Value, String> {
+     handle(
 diff --git a/apps/desktop/src-tauri/src/main.rs b/apps/desktop/src-tauri/src/main.rs
 index 6bfa4df..1db5c56 100644
 --- a/apps/desktop/src-tauri/src/main.rs
@@ -26,10 +53,15 @@ index 6bfa4df..1db5c56 100644
      river_pilot_lib::run_with_context(|| tauri::generate_context!())
  }
 diff --git a/apps/desktop/src/App.tsx b/apps/desktop/src/App.tsx
-index 875aab1..b473268 100644
+index 875aab1..758bacd 100644
 --- a/apps/desktop/src/App.tsx
 +++ b/apps/desktop/src/App.tsx
-@@ -187,7 +187,7 @@ import { ChiefHint } from './ChiefHint';
+@@ -1,3 +1,4 @@
++import { registeredPanel } from '@river-pilot-palettes';
+ import {
+   Activity,
+   type CSSProperties,
+@@ -187,7 +188,7 @@ import { ChiefHint } from './ChiefHint';
  import {
    DELEGATE_TOOLTIP,
    DelegateMark,
@@ -38,18 +70,77 @@ index 875aab1..b473268 100644
    ThreadFlagMarks,
    ThreadLabel,
    TitleWarp,
-@@ -5759,8 +5759,8 @@ export function App() {
+@@ -2607,6 +2608,7 @@ export function App() {
+         'new-plan': 'New plan',
+         browser: 'Web page',
+         reader: 'Reader',
++        extension: registeredPanel?.label ?? 'Extension',
+       };
+       return withThread(
+         tab.kind === 'plan' && tab.artifactKind === 'brief'
+@@ -5759,8 +5761,13 @@ export function App() {
          className="title-flag-mark"
          focusable
        />
 -      <ThreadBadgeMarks thread={thread} size={14} className="title-flag-mark" focusable />
        <h1>{thread?.title ?? ''}</h1>
-+      <ThreadBadgeLinks thread={thread} open={(url) => dispatchBrowserTab(url, thread?.id)} />
++      <ThreadBadgeLinks
++        thread={thread}
++        open={() =>
++          window.dispatchEvent(new CustomEvent(OPEN_WORKSPACE_VIEW, { detail: 'extension' }))
++        }
++      />
      </div>
    );
    // The Inbox count is in the thread list. With the list out of sight, its toggle carries it.
+diff --git a/apps/desktop/src/RecordPane.tsx b/apps/desktop/src/RecordPane.tsx
+index f9839ae..dc136b4 100644
+--- a/apps/desktop/src/RecordPane.tsx
++++ b/apps/desktop/src/RecordPane.tsx
+@@ -1,3 +1,4 @@
++import { registeredPanel } from '@river-pilot-palettes';
+ import {
+   createRef,
+   Fragment,
+@@ -257,6 +258,13 @@ const allViews = [
+     label: 'Simulator',
+     path: 'M6 2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M8.5 15.5h3',
+   },
++  {
++    kind: 'extension',
++    // No key opens it.
++    action: null,
++    label: registeredPanel?.label ?? 'Extension',
++    path: registeredPanel?.path ?? '',
++  },
+ ] as const;
+ type View = (typeof allViews)[number];
+ /** Which of the strip's one-time hints have been seen: none, `plus`, then `seen`. */
+@@ -590,7 +598,8 @@ export function RecordPane({
+           // A daemon from before `thread_prs` cannot list thread PRs, so it offers no PRs view.
+           (view.kind !== 'thread-prs' || capabilities.includes('thread_prs')) &&
+           // Simulators run where Xcode (macOS) or the Android SDK (macOS/Linux) is installed.
+-          (view.kind !== 'simulator' || simulators),
++          (view.kind !== 'simulator' || simulators) &&
++          (view.kind !== 'extension' || !!registeredPanel),
+       ),
+     [config.daily, config.memory, capabilities, simulators],
+   );
+@@ -3856,6 +3865,12 @@ export function RecordPane({
+                     />
+                   </Suspense>
+                 )}
++                {tab.kind === 'extension' && registeredPanel && (
++                  <registeredPanel.Component
++                    thread={thread}
++                    visible={visible && workspace.active === tab.id}
++                  />
++                )}
+                 {tab.kind === 'analytics' && (
+                   <Analytics
+                     warps={warps}
 diff --git a/apps/desktop/src/ThreadLabel.tsx b/apps/desktop/src/ThreadLabel.tsx
-index 0e6e478..43b6ff5 100644
+index 0e6e478..b9c321b 100644
 --- a/apps/desktop/src/ThreadLabel.tsx
 +++ b/apps/desktop/src/ThreadLabel.tsx
 @@ -134,6 +134,7 @@ export function ThreadBadgeMark({
@@ -64,17 +155,17 @@ index 0e6e478..43b6ff5 100644
    );
  }
  
-+/** The badges that have a page, by name, for the title bar. */
++/** The badges that open their extension's panel, by name, for the title bar. */
 +export function ThreadBadgeLinks({
 +  thread,
 +  open,
 +}: {
 +  thread: ThreadBadgeInput | null | undefined;
-+  open: (url: string) => void;
++  open: () => void;
 +}) {
 +  return activeThreadBadges(thread).map(
-+    ({ id, label, tooltip, url, color }) =>
-+      url && (
++    ({ id, label, tooltip, opensPanel, color }) =>
++      opensPanel && (
 +        <button
 +          key={id}
 +          type="button"
@@ -82,7 +173,7 @@ index 0e6e478..43b6ff5 100644
 +          style={{ color, cursor: 'pointer' }}
 +          title={tooltip}
 +          data-tauri-drag-region="false"
-+          onClick={() => open(url)}
++          onClick={open}
 +        >
 +          {label}
 +        </button>
@@ -94,17 +185,71 @@ index 0e6e478..43b6ff5 100644
    thread,
    warp,
 diff --git a/apps/desktop/src/extensions.ts b/apps/desktop/src/extensions.ts
-index a448698..fafdbe4 100644
+index a448698..b792538 100644
 --- a/apps/desktop/src/extensions.ts
 +++ b/apps/desktop/src/extensions.ts
-@@ -44,6 +44,10 @@ export interface ExtensionThreadBadge {
+@@ -44,10 +44,28 @@ export interface ExtensionThreadBadge {
    readonly label: string;
    readonly tooltip: string;
    readonly icon: ExtensionIcon;
-+  /** A page about this badge. The thread's title bar then shows the label, and a click opens the page. */
-+  readonly url?: string;
++  /** The thread's title bar shows the label, and a click opens the extension's panel. */
++  readonly opensPanel?: boolean;
 +  /** CSS colour of the icon and that label. */
 +  readonly color?: string;
  }
  
  export type ThreadBadgeInput = Pick<Thread, 'id' | 'title'> & Partial<Thread>;
+ 
++export interface ExtensionPanelProps {
++  readonly thread?: Thread;
++  /** Whether the panel is on the screen now. */
++  readonly visible: boolean;
++}
++
++/** An extension's own view in the side pane (`registeredPanel` of `palettes.tsx`). */
++export interface ExtensionPanel {
++  readonly label: string;
++  /** Its icon, drawn as the other views' are. */
++  readonly path: string;
++  readonly Component: ComponentType<ExtensionPanelProps>;
++}
++
+ /** Non-sensitive module metadata reported by the daemon. */
+ export interface ExtensionModuleInfo {
+   id: string;
+diff --git a/apps/desktop/src/extensionsDefault.ts b/apps/desktop/src/extensionsDefault.ts
+index 06f2e64..042473b 100644
+--- a/apps/desktop/src/extensionsDefault.ts
++++ b/apps/desktop/src/extensionsDefault.ts
+@@ -1,7 +1,8 @@
+-import type { FrontendExtension } from './extensions';
++import type { ExtensionPanel, FrontendExtension } from './extensions';
+ 
+ /** Open-source builds register no frontend extensions. */
+ export const registeredExtensions: readonly FrontendExtension[] = [];
+ 
+ // Keep the desktop UI separate from the metadata used by workers.
+ export const registeredPalettes = [] as const;
++export const registeredPanel: ExtensionPanel | undefined = undefined as ExtensionPanel | undefined;
+diff --git a/apps/desktop/src/workspace.ts b/apps/desktop/src/workspace.ts
+index 40dd757..1870b81 100644
+--- a/apps/desktop/src/workspace.ts
++++ b/apps/desktop/src/workspace.ts
+@@ -194,6 +194,7 @@ export const WORKSPACE_TAB_KINDS = [
+   'pdf',
+   'file',
+   'reader',
++  'extension',
+ ] as const;
+ 
+ type WorkspaceTabBody =
+@@ -210,7 +211,8 @@ type WorkspaceTabBody =
+         | 'needs'
+         | 'analytics'
+         | 'simulator'
+-        | 'memory';
++        | 'memory'
++        | 'extension';
+     }
+   | {
+       id: string;

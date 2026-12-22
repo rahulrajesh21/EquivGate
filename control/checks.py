@@ -22,11 +22,12 @@ from typing import Any
 
 from sqlalchemy import Engine, insert, select, update
 
-from control import ask_person, db
+from control import ask_person, db, web_apps, web_check
 from control import folder_check as fc
 from control.gates import GateError
 from engine import ledger
 from engine.project import ROOT_DIR, ProjectConfigError, load_project, project_path
+from engine.sandbox_server import SandboxDown, ServerFailed
 
 log = logging.getLogger("equivgate.checks")
 
@@ -112,6 +113,19 @@ def _web_counts(web: dict[str, Any] | None) -> str:
     return f" {said}, and " + ("the page does not look or work the same." if screens else "the page is the same.")
 
 
+def _table(result: dict[str, Any]) -> str:
+    """The report's counts for the card, as a Markdown table."""
+    training, hidden, web = result["training"], result["hidden"], result.get("web")
+    rows = [("Engine cases the same", *(f"{part['matched']} of {part['cases']}" for part in (training, hidden)))]
+    if training["held_for_rules"] or hidden["held_for_rules"]:
+        rows.append(("Engine cases held for a rule", training["held_for_rules"], hidden["held_for_rules"]))
+    rows.append(("Database rows that differ", training["database_row_differences"], hidden["database_row_differences"]))
+    if web and not web["error"]:
+        rows += [(name, *(f"{web[part][split]['same']} of {web[part][split]['cases']}" for split in ("training", "hidden")))
+                 for name, part in (("Server answers the same", "requests"), ("Page steps the same", "page"))]
+    return "\n".join(["| | Given | Hidden |", "|---|---|---|", *(f"| {name} | {given} | {new} |" for name, given, new in rows)])
+
+
 def decision(check: dict[str, Any]) -> dict[str, Any] | None:
     """The question a finished check leaves for a person, or None when there is nothing to decide.
 
@@ -124,6 +138,8 @@ def decision(check: dict[str, Any]) -> dict[str, Any] | None:
     if check["status"] != DONE or not result:
         return None
     asked = _judged(result)
+    if asked and result["verdict"] != fc.CANNOT_RUN:
+        asked["context"] += f"\n\n{_table(result)}"
     return asked and {"about": result["code_sha256"], **asked}
 
 
@@ -377,6 +393,43 @@ class CheckStore:
                 "rule_sha256": rule.sha256, "decision": decision, "by": by, "reason": reason,
                 "role": role, "check_id": check_id, "code_sha256": check["result"]["code_sha256"]})
         return self.get(check_id)  # type: ignore[return-value]
+
+    def _judged_app(self, check_id: str) -> tuple[dict[str, Any], Any, web_apps.AppSpec | None]:
+        check = self.get(check_id)
+        if check is None:
+            raise GateError(404, f"Unknown check {check_id}")
+        try:
+            project = _load(check["project"])
+        except fc.FolderError as exc:
+            raise GateError(409, str(exc)) from exc
+        return check, project, web_apps.AppSpec.of(project) if check["result"] else None
+
+    def apps(self, check_id: str) -> dict[str, Any]:
+        """Whether the check's folder has a web app to try, and the addresses of the old and the new one if they run."""
+        check, _, spec = self._judged_app(check_id)
+        return {"available": spec is not None, "running": web_apps.links(check["folder"]) if spec else None}
+
+    def start_apps(self, check_id: str) -> dict[str, Any]:
+        """Run the legacy web app and the folder's code as it is now, side by side, until they are stopped."""
+        check, project, spec = self._judged_app(check_id)
+        if spec is None:
+            raise GateError(409, "This project has no web app to open.")
+        root, web = Path(check["folder"]), check["result"].get("web") or {}
+        try:
+            files, _, _ = fc.load_code(root, project, [fc.inside(root, check["legacy"])] if check["legacy"] else [],
+                                       check["result"]["entry"])
+            server = web_check.find_server(files, spec, web["server"] if web.get("server") in files else None)
+            running = web_apps.start(str(root), project, spec, files, server, fc.code_sha256(files))
+        except ServerFailed as exc:
+            raise GateError(409, f"The modernized app did not start:\n{exc}") from exc
+        except (ValueError, OSError, web_check.CannotCompare, SandboxDown) as exc:
+            raise GateError(409, str(exc)) from exc
+        return {"available": True, "running": running}
+
+    def stop_apps(self, check_id: str) -> dict[str, Any]:
+        check, _, spec = self._judged_app(check_id)
+        web_apps.stop(check["folder"])
+        return {"available": spec is not None, "running": None}
 
     def recent(self, limit: int = 30, folder: str | None = None) -> list[dict[str, Any]]:
         """The newest checks; with ``folder``, only those of that folder, one inside it or one around it."""

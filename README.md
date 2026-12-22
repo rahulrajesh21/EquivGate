@@ -319,7 +319,7 @@ The [plan](swarm/river-pilot-integration-plan.md) has the design, the security s
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/project` | Active domain summary, candidate contract, fields, tables, and rules |
-| `POST /api/checks` | Dev only: check a finished folder (`folder`, `project`, optional `entry` and `legacy`); `POST /api/checks/repository` checks the repository a `folder` is in by its committed `.github/equivgate.json`; `GET /api/checks` lists checks (`?folder=` for one folder), `GET /api/checks/{check_id}` returns one with its result, `GET /api/check-projects` lists the projects |
+| `POST /api/checks` | Dev only: check a finished folder (`folder`, `project`, optional `entry` and `legacy`); `POST /api/checks/repository` checks the repository a `folder` is in by its committed `.github/equivgate.json`; `GET /api/checks` lists checks (`?folder=` for one folder), `GET /api/checks/{check_id}` returns one with its result, `POST /api/checks/{check_id}/apps` runs the legacy and the modernized web app and returns their addresses (`GET` only looks, `…/apps/stop` ends both), `GET /api/check-projects` lists the projects |
 | `POST /api/checks/{check_id}/rule` | Dev only: asks the person at this Mac, in a window, to approve or reject a rule (`rule_id`, `decision`, optional `reason` to fill in). Only the button they press decides |
 | `POST /api/runs/start` | Pin inputs & start Loop 1 (`generator`: `"agent"`, `"swarm"` or `"external"`, `mode`: `"SHADOW"` / `"PRODUCTION"`) |
 | `POST /api/runs/{run_id}/generator-token` | A token for an outside generator, valid for this one run. With it: `GET …/tasks` and `…/progress`, `POST …/split`, `…/check-module`, `…/check-candidate` and `…/candidates` |

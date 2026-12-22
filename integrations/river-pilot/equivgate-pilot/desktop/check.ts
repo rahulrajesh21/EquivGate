@@ -1,0 +1,75 @@
+// What EquivGate's API says about a check (`CheckStore.get` in control/checks.py).
+
+export type Ruling = 'APPROVED' | 'REJECTED';
+
+export interface CheckSummary {
+  check_id: string;
+  created_at: string;
+  finished_at: string | null;
+  folder: string;
+  status: 'RUNNING' | 'DONE' | 'NOT_CHECKED';
+  verdict: 'PASS' | 'BUGS' | 'NEEDS_APPROVAL' | 'CANNOT_RUN' | null;
+  error: string | null;
+}
+
+export interface Counts {
+  cases: number;
+  matched: number;
+  bugs: number;
+  database_row_differences: number;
+  held_for_rules: number;
+}
+
+/** An output (`case_id`) or a database row (`table`) that is not as it should be. */
+export interface Difference {
+  case_id?: string;
+  fields?: string[];
+  case?: Record<string, unknown> | null;
+  table?: string;
+  primary_key?: string;
+  expected?: Record<string, unknown> | null;
+  actual?: Record<string, unknown> | null;
+}
+
+export interface Part {
+  cases: number;
+  same: number;
+  different: number;
+}
+
+/** The new web server and page next to the old ones, for a project that has them. */
+export interface Web {
+  server: string;
+  requests: { training: Part; hidden: Part } | null;
+  page: { training: Part; hidden: Part } | null;
+  differences: { part: string; where: string; sent: unknown; what: string; old: unknown; new: unknown }[];
+  error: string | null;
+}
+
+/** The checked folder's web app, to try (`CheckStore.apps`). `running` has the addresses of both while they run. */
+export interface Apps {
+  available: boolean;
+  running: { legacy: string; modernized: string; code_sha256: string } | null;
+}
+
+export interface Result {
+  entry: string;
+  files: string[];
+  left_out: Record<string, string[]>;
+  unchanged_legacy_files: string[];
+  training: Counts & { legacy_code_run_percent: number | null };
+  /** Counts only: EquivGate never sends the hidden cases. */
+  hidden: Counts;
+  differences: Difference[];
+  rules?: { id: string; title: string; text: string; source: string }[];
+  approved_rules?: string[];
+  web?: Web | null;
+  error: string | null;
+  verdict: NonNullable<CheckSummary['verdict']>;
+}
+
+export interface Check extends CheckSummary {
+  result: Result | null;
+  /** By rule, as it stands now: it can be newer than the check. */
+  rule_decisions?: Record<string, { decision: Ruling; by: string; reason: string; at: string }>;
+}

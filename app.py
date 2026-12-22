@@ -495,6 +495,34 @@ def get_folder_check(
     return check
 
 
+@custom_api.get("/api/checks/{check_id}/apps")
+def get_check_apps(
+    check_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
+) -> dict[str, Any]:
+    """Whether the checked folder has a web app, and where the legacy and the modernized one run now."""
+    return _gate(CheckStore().apps, check_id)
+
+
+@custom_api.post("/api/checks/{check_id}/apps")
+def start_check_apps(
+    check_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    """Run the legacy and the modernized web app on this computer, each on its own copy of the starting database."""
+    _require_dev("Running a folder's web app")
+    return _gate(CheckStore().start_apps, check_id)
+
+
+@custom_api.post("/api/checks/{check_id}/apps/stop")
+def stop_check_apps(
+    check_id: str,
+    claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
+) -> dict[str, Any]:
+    _require_dev("Running a folder's web app")
+    return _gate(CheckStore().stop_apps, check_id)
+
+
 @custom_api.post("/api/checks/{check_id}/rule")
 def decide_check_rule(
     check_id: str,

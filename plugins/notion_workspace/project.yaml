@@ -30,6 +30,8 @@ systems:
 # The swarm ports the server to Python too, so the same frontend runs on the Python backend.
 app:
   server: plugins/notion_workspace/legacy/server.js   # exports createServer(dbPath)
+  port_env: NOTION_PORT      # the old server reads its port and database from these, so a finished folder's server does too
+  db_env: NOTION_DB_PATH
   web_dir: plugins/notion_workspace/legacy/web        # the frontend, served unchanged
   modern: modern_notion_app.py
   requests: plugins/notion_workspace/fixtures/web_requests.json

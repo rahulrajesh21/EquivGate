@@ -116,7 +116,9 @@ What the run showed:
 **Not built yet.** The check gives a verdict, not evidence: the certificate still needs a run, and a run
 still expects the project's own entry file name.
 
-### The Checks screen inside River Pilot
+### The Checks screen inside the normal River Pilot
+
+EquivGate Pilot does not need this screen: it has [a report of its own](#the-report-in-equivgate-pilot).
 
 `http://localhost:3000/checks` runs the same check from a form and shows the result. River Pilot's own browser tab
 (macOS) opens it beside the chat, in the normal app: show the right pane, choose **New browser tab**, enter the
@@ -154,8 +156,30 @@ result on the thread. The checking engine stays in EquivGate, where River Pilot'
 - **What agents get:** nothing from the check: no tool, no instruction and no message, and only a check can change the
   badge. An agent hears of a result only when you answer the card, and then it reads the whole card.
 
-**The card.** A finished check also asks you one question on Needs you. EquivGate writes it (`decision` in
-`control/checks.py`), so new wording needs no new build, except when EquivGate cannot be reached (`no_answer` in `checks.rs`).
+### The report in EquivGate Pilot
+
+A click on the badge in the title bar opens the report beside the chat, as a view of the app's own side pane; the pane's
+"+" menu has it too, as **EquivGate**. No browser and no web page are involved. It shows the counts, what differs (never
+a hidden case), the rules, what was read, and the earlier checks of the folder.
+
+- **Try both apps** has two links, to the legacy and to the modernized web app. The first click starts both, each on a
+  free port of this Mac with its own copy of the sample data, and opens the one you clicked. The modernized one runs the
+  folder's code as it is now, in the sandbox. They run until **Stop both**, until EquivGate stops, or until a fourth
+  folder's apps start; the addresses work on this Mac only. A project needs `server`, `port_env` and `db_env` under `web`
+  or `app` in its `project.yaml`; the notes app and the Notion workspace have them.
+- **Check again** starts a new check, and the badge and the card follow. It is off while the agent works.
+- **It says when a result may be old:** while the agent works again, and when EquivGate could not check the newest code.
+- The window can ask EquivGate only for checks, for the two apps, and to open its question about a rule (`for_window` in `checks.rs`).
+  An agent with a shell could start a check too (`thread flag` on River Pilot's command line), but nobody can set or
+  remove a verdict by hand.
+
+Code: `desktop/CheckPanel.tsx`, `control/web_apps.py`, `check_again` and `for_window` in `checks.rs`. `build-app.sh check` runs its tests.
+
+### The card
+
+A finished check also asks you one question on Needs you. EquivGate writes it (`decision` in
+`control/checks.py`), so new wording needs no new build, except when EquivGate cannot be reached (`no_answer` in `checks.rs`). A card about code
+that ran ends with a small table of the counts.
 
 | Verdict | Choices (the recommended one first) |
 |---|---|
@@ -185,6 +209,10 @@ decide), red (not passed), orange (not checked) and grey (checking).
 deleted settings file, two quick turns, a lead with a helper, a captain with a worker, a badge set by hand (refused), EquivGate switched off and
 a restart in the middle of a check. In the built app: the badge in the thread list, the button in the title bar that
 opens the report beside the chat, and a planted bug going from "Checking…" to "Differs from legacy".
+
+**The report was tried** (22 Dec 2026) in the built app, with a data folder and an EquivGate of its own and the scripted
+model: the notes app as it is, with two planted mistakes, and a Notion copy with an undecided rule; "Check again", a rule
+cancelled and then approved (with a stand-in for the person's click), an agent working again, and EquivGate switched off.
 
 **The card was tried** (22 Dec 2026) with the built daemon and the scripted model: correct code, a second turn with the
 card open, a planted bug, "Fix the differences", the repair, "Ship it as it is", another turn on the same code, and code
@@ -221,7 +249,7 @@ puts it right. On a Mac, `sh integrations/macos/service.sh install` keeps the se
 The card for an undecided rule shows what the rule says. You choose **Approve the rule** or **Reject the rule**, can
 write your reason in "Answer or details…", and press Send. EquivGate then opens a small window of its own on your Mac
 with your reason filled in. The button you press there is the decision. The report behind the badge has the same two
-buttons, and there you can also change a decision.
+buttons, and there you can also change a decision. After either, EquivGate checks the code again.
 
 | You decide | The cases under the rule | Then |
 |---|---|---|
