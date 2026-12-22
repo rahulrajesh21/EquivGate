@@ -45,10 +45,10 @@ def drive(browser: str, url: str, steps: list[dict[str, Any]]) -> dict[str, Any]
     node = find_node()
     if node is None:
         return {"ok": False, "error": "node is not installed", "steps": []}
-    payload = json.dumps({"browser": browser, "url": url, "steps": steps})
+    payload = json.dumps({"browser": browser, "url": url, "steps": steps, "limit_ms": SMOKE_TIMEOUT * 1000})
     try:
         proc = subprocess.run([node, str(SMOKE_JS)], input=payload, capture_output=True, text=True,
-                              timeout=SMOKE_TIMEOUT)
+                              timeout=SMOKE_TIMEOUT + 30)  # it ends itself, and its browser, before that
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"the browser session took longer than {SMOKE_TIMEOUT}s", "steps": []}
     try:

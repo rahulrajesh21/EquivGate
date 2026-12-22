@@ -7,7 +7,9 @@ engine is a stand-in as well: it passes on nothing, so these tests are about the
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -153,6 +155,60 @@ def test_the_new_page_reaches_nothing_else_on_this_computer(project, files) -> N
         web = run(project, files)
         other.shutdown()
     assert asked == [] and web["differences"][0]["what"] == "problem in the page"
+
+
+def browsers() -> set[str]:
+    return set(subprocess.run(["pgrep", "-f", "user-data-dir=.*equivgate-smoke-"], capture_output=True, text=True).stdout.split())
+
+
+@needs_browser
+@pytest.mark.parametrize("does, says", [
+    ("for (;;) {}", "it does not respond any more"),
+    ("setInterval(() => alert('again'), 20)", "alert: again"),
+])
+def test_a_new_page_that_freezes_is_a_difference(project, files, does, says) -> None:
+    files["web/app.js"] = files["web/app.js"].replace("function open(where) {", f"function open(where) {{ {does};")
+    first = run(project, files)["differences"][0]
+    assert first["where"].startswith("step 1") and says in first["new"]
+
+
+@needs_browser
+def test_a_page_that_never_stops_loading_is_still_compared(project, files) -> None:
+    files["web/app.js"] += "\n(async () => { for (;;) await fetch('/api/state'); })();"
+    web = run(project, files, steps=STEPS[:1])
+    assert web_check.different(web) == 0 and web["page"]["training"]["same"] == 2
+
+
+@needs_browser
+def test_a_comparison_that_takes_too_long_leaves_no_browser_behind(project, files, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(web_check, "PAGE_SECONDS", 3)
+    files["web/app.js"] += "\nsetTimeout(() => { for (;;) {} }, 50);"
+    before = browsers()
+    with pytest.raises(web_check.CannotCompare, match="longer than 3 seconds"):
+        run(project, files)
+    for _ in range(30):  # the browser's helpers end a moment after it
+        if not browsers() - before:
+            return
+        time.sleep(0.1)
+    raise AssertionError("a browser still runs")
+
+
+@needs_browser
+def test_what_the_browser_leaves_running_does_not_hold_up_the_result(project, files, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After about a minute Chrome starts its updater, which goes on after the browser is gone."""
+    browser = tmp_path / "browser"
+    browser.write_text(f'#!/bin/sh\nsleep 30 &\nexec "{find_browser()}" "$@"\n', encoding="utf-8")
+    browser.chmod(0o755)
+    monkeypatch.setattr(web_check, "find_browser", lambda: str(browser))
+    began = time.monotonic()
+    assert web_check.different(run(project, files)) == 0
+    assert time.monotonic() - began < 25
+
+
+@needs_browser
+def test_the_server_may_read_its_files_from_the_folder_it_starts_in(project, files) -> None:
+    files["app.py"] = files["app.py"].replace('Path(__file__).parent / "web"', 'Path("web")')
+    assert web_check.different(run(project, files)) == 0
 
 
 @needs_browser

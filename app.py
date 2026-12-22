@@ -24,7 +24,7 @@ from agno_core.tools import commit_cutover_release
 from agno_core.workflow import build_post_approval_workflow, build_pre_approval_workflow
 from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens, mint_generator_token
 from auth.rbac_config import install_auth_middleware, require_scopes
-from auth.route_guard import RouteGuardMiddleware
+from auth.route_guard import LocalNamesMiddleware, RouteGuardMiddleware
 from control import queue as q
 from control import runs as rs
 from control import external as ext
@@ -150,6 +150,7 @@ custom_api.add_middleware(
 install_auth_middleware(custom_api)
 # Added last so it runs first: AgentOS run/write routes are internal-only.
 custom_api.add_middleware(RouteGuardMiddleware)
+custom_api.add_middleware(LocalNamesMiddleware)
 # Prevent AgentOS.get_app() from installing a duplicate RS256 AuthMiddleware
 # when JWT_VERIFICATION_KEY is set in .env; our HS256 AuthMiddleware is already installed.
 import os as _os

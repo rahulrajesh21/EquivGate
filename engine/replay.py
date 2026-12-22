@@ -81,6 +81,10 @@ def run_replay(
     candidate_state = project.state.fork(baseline, Path(f"{prefix}_candidate.db"))
     try:
         actual_results = project.candidate_system(candidate_code).run_batch(clean, candidate_state)
+        try:
+            actual_snapshot = project.state.snapshot(candidate_state)
+        except Exception as exc:  # the candidate changed its tables, or left something that is no database
+            raise SystemRunError(f"The database the code left behind cannot be read: {exc}") from exc
     except SystemRunError as exc:
         return {
             **base,
@@ -90,7 +94,6 @@ def run_replay(
             "migration_bugs": [], "db_row_diffs": [], "regulatory_conflicts": [], "expected_changes": [],
             "awaiting_rules": {}, "error": str(exc),
         }
-    actual_snapshot = project.state.snapshot(candidate_state)
 
     report = classify(
         cases=clean,

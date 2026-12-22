@@ -8,7 +8,7 @@ import { OpenBrowserTab } from '../src/hooks';
 import { openLink } from '../src/openLink';
 import { CheckPanel } from '../src/equivgate/CheckPanel';
 import type { Apps, Check, Counts } from '../src/equivgate/check';
-import { gist, when } from '../src/equivgate/words';
+import { duration, gist, when } from '../src/equivgate/words';
 import type { Thread } from '../src/types';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -206,6 +206,13 @@ it('shows what differs in the engine, the server and the page', async () => {
   expect(server).toContain('GET /xserver: statusOld404New500');
 });
 
+it('shows values of another type that read the same, and never a difference without them', async () => {
+  const row = { table: 'notes', primary_key: 'n1', expected: { pins: 1, title: 'a' }, actual: { pins: '1', title: 'a' } };
+  stored = { '/work/app': [made('check-1', { verdict: 'BUGS' }, { verdict: 'BUGS', differences: [row] })] };
+  await draw(thread('t', 'equivgate-bugs'));
+  expect(host.querySelector('.equivgate-cards > li')?.textContent).toBe('notes, row n1pinsOld1New"1"');
+});
+
 it('never calls an unfinished, unknown or failed check a pass', async () => {
   for (const change of [
     { status: 'NOT_CHECKED', verdict: 'PASS', result: null, error: 'no Chrome here' },
@@ -292,10 +299,15 @@ it('can start the first check of a folder', async () => {
 });
 
 it('says what was not compared', async () => {
-  stored = { '/work/app': [made('check-1')] };
+  stored = { '/work/app': [made('check-2'), made('check-1', { created_at: '2026-12-20T10:00:00+00:00' })] };
   apps = { apps: { available: true, running: null } };
+  const lastRow = () => [...host.querySelectorAll('tbody tr')].at(-1)?.textContent;
   await draw(thread('t', 'equivgate-pass'));
-  expect([...host.querySelectorAll('tbody tr')].at(-1)?.textContent).toBe('Web server and pageNot compared');
+  expect(lastRow()).toBe('Web server and pageNot compared');
+  await settle(async () => host.querySelectorAll<HTMLElement>('.equivgate-history button')[1].click());
+  expect(text()).toContain('This is an earlier check');
+  expect(lastRow()).toBe('Web server and pageNot compared');
+  expect(text()).not.toContain('Try both apps'); // they run the code as it is now
 });
 
 it('shows five checks of a long list until the user asks for all', async () => {
@@ -325,6 +337,7 @@ it('says a problem in one line and a time in words', () => {
   expect(gist(trace)).toBe('ImportError: no x');
   expect(gist(`The modernized app did not start:\n${trace}`)).toBe('The modernized app did not start: ImportError: no x');
   expect(gist('…  File "a.py", line 3\n    x()\n  File "b.py", line 1\nKeyError: 1')).toBe('KeyError: 1');
+  expect([0.2, 59.4, 59.7, 119.7, 125].map(duration)).toEqual(['1 s', '59 s', '1 min 0 s', '2 min 0 s', '2 min 5 s']);
   vi.setSystemTime(new Date(2026, 11, 22, 0, 5));
   expect(when(new Date(2026, 11, 22, 0, 1).toISOString())).toMatch(/^today at /);
   expect(when(new Date(2026, 11, 21, 23, 59).toISOString())).toMatch(/^yesterday at /);

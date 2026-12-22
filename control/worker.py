@@ -176,7 +176,11 @@ class Worker:
     def _heartbeat(self, ctx: JobContext, stop: threading.Event) -> None:
         interval = max(self.lease_seconds / 3.0, 0.05)
         while not stop.wait(interval):
-            status = self.queue.heartbeat(ctx.job["id"], self.worker_id, self.lease_seconds)
+            try:
+                status = self.queue.heartbeat(ctx.job["id"], self.worker_id, self.lease_seconds)
+            except Exception:  # a busy database: ending here would hand the job to a second worker
+                log.exception("job %s: the lease was not renewed, trying again", ctx.job["id"])
+                continue
             ctx.lease_lost = not status["owned"]
             ctx.cancel_requested = status["cancel_requested"]
             if ctx.lease_lost:

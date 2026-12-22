@@ -36,18 +36,25 @@ CONTAINER_WORKDIR = "/work"
 DEFAULT_IMAGE = "python:3.12-slim"
 MEMORY_LIMIT_MB = 512
 MAX_OUTPUT_FILE_BYTES = 64 * 1024 * 1024
+MAX_OPEN_FILES = 256  # what a program gets on macOS outside the sandbox
+# Text files a candidate may carry next to its modules: a web page's files, or data its code reads.
+ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".map", ".webmanifest"})
 ROOT_DIR = Path(__file__).resolve().parent.parent  # the project checkout: never readable by the candidate
 
 _SUBPROCESS_HARNESS = """
 import importlib
 import json
+import os
 import sys
 import traceback
 
 code_root = sys.argv[1]
 db_path = sys.argv[2]
+answers = os.fdopen(os.dup(1), "w", encoding="utf-8")  # what the candidate prints must not mix with its results
+os.dup2(2, 1)
 
 try:
+    os.chdir(code_root)
     payload = json.load(sys.stdin)
     entrypoint = payload["entrypoint"]
     sys.path.insert(0, code_root)  # the candidate's modules import each other from here
@@ -56,8 +63,10 @@ try:
         raise AttributeError(f"Missing required symbol: {entrypoint}(case, state_path)")
     fn = getattr(mod, entrypoint)
     results = [fn(case, db_path) for case in payload["cases"]]
-    print(json.dumps(results))
-except Exception:
+    answers.write(json.dumps(results))
+    answers.close()
+except BaseException:  # also a candidate that calls sys.exit()
+    sys.stdout.flush()
     traceback.print_exc()
     sys.exit(1)
 """
@@ -80,7 +89,8 @@ def _sbpl_quote(path: str) -> str:
 
 
 def _macos_profile(workdir: str, port: int | None = None) -> str:
-    """Seatbelt profile: no network (with ``port``, only that one, on this machine), no forks, no writes outside workdir, no reading file contents in
+    """Seatbelt profile: no network (with ``port``, only that one, on this machine), no forks, no other program than the
+    interpreter (a candidate could otherwise carry the legacy code along and run it), no writes outside workdir, no reading file contents in
     the home directory, project or temp dirs except the interpreter and workdir (metadata stays visible)."""
     interpreter_paths = {
         os.path.realpath(p)
@@ -98,6 +108,8 @@ def _macos_profile(workdir: str, port: int | None = None) -> str:
 (allow default)
 (deny network*){loopback}
 (deny process-fork)
+(deny process-exec*)
+(allow process-exec* {allowed_reads})
 (deny file-write*)
 (deny file-read-data (subpath {_sbpl_quote(home)}) (subpath {_sbpl_quote(root)}) (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/Volumes"))
 (allow file-read-data {allowed_reads})
@@ -113,7 +125,7 @@ def _limit_resources(cpu_seconds: int) -> None:
     limits = [
         (resource.RLIMIT_CPU, cpu_seconds),
         (resource.RLIMIT_FSIZE, MAX_OUTPUT_FILE_BYTES),
-        (resource.RLIMIT_NOFILE, 64),
+        (resource.RLIMIT_NOFILE, MAX_OPEN_FILES),
         (resource.RLIMIT_CORE, 0),
     ]
     if sys.platform.startswith("linux"):
@@ -251,6 +263,27 @@ def _run_docker(workdir: str, stdin_text: str, timeout_seconds: int) -> subproce
 # ---------------------------------------------------------------------------
 
 
+def _is_candidate_file(path: str) -> bool:
+    """A module, a text file or a folder. No link is followed, and nothing else is copied along."""
+    if os.path.islink(path):
+        return False
+    return os.path.isdir(path) or os.path.isfile(path) and Path(path).suffix in {".py", *ASSET_SUFFIXES}
+
+
+def _bring_back_state(workdir: str, into: Path) -> str | None:
+    """Copy the state file the candidate left, or say why it cannot be. A link or a pipe could lead to any file here."""
+    left = Path(workdir) / STATE_FILE
+    if left.is_symlink() or not left.is_file():
+        return "The code removed the database file, or put something else in its place"
+    shutil.copyfile(left, into)
+    for suffix in ("-journal", "-wal"):  # what SQLite still had to move in, or to undo, when the code ended
+        extra, target = Path(f"{left}{suffix}"), Path(f"{into}{suffix}")
+        target.unlink(missing_ok=True)
+        if extra.is_file() and not extra.is_symlink():
+            shutil.copyfile(extra, target)
+    return None
+
+
 def backend_problem(chosen: str) -> str | None:
     if chosen not in {"docker", "local"}:
         return f"Unknown sandbox backend '{chosen}'"
@@ -298,11 +331,8 @@ def run_candidate_sandbox(
     try:
         code_dir = os.path.join(workdir, CANDIDATE_DIR)
         if code.is_dir():
-            # Only the candidate's .py modules: no symlinks followed, nothing else copied along.
             shutil.copytree(code, code_dir, symlinks=True,
-                            ignore=lambda d, names: [n for n in names
-                                                     if not (os.path.isdir(os.path.join(d, n)) or n.endswith(".py"))
-                                                     or os.path.islink(os.path.join(d, n))])
+                            ignore=lambda d, names: [n for n in names if not _is_candidate_file(os.path.join(d, n))])
         else:
             os.makedirs(code_dir)
             shutil.copy2(code, os.path.join(code_dir, f"{SINGLE_FILE_MODULE}.py"))
@@ -334,7 +364,9 @@ def run_candidate_sandbox(
             return {"ok": False, "error": f"Expected a list of results, got {type(results).__name__}"}
 
         # Bring the candidate's side effects back for snapshotting by the replay harness.
-        shutil.copy2(os.path.join(workdir, STATE_FILE), db_target)
+        problem = _bring_back_state(workdir, db_target)
+        if problem:
+            return {"ok": False, "error": problem}
         return {"ok": True, "results": results, "backend": chosen}
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from control import web_check
-from control.candidates import CandidateRejected, check_bundle, is_asset, module_name, normalize_path
+from control.candidates import MAX_CANDIDATE_BYTES, CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from engine.coverage import coverage_summary
 from engine.plugins import PythonFunctionSystem, SystemRunError
 from engine.project import ROOT_DIR, CandidateContract, Project, load_project
@@ -133,16 +133,20 @@ def _default_branch(root: Path) -> str | None:
     return None
 
 
+def repository_top(folder: Path) -> Path | None:
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    return Path(top.rstrip("\n")).resolve() if top else None
+
+
 def repository_settings(folder: Path) -> tuple[Path, dict[str, Any]] | None:
     """The top folder of the repository ``folder`` is in, and its settings; None when it has none.
 
     They are read from the commit of the default branch, never from the working files, so an agent that edits the
     settings file along with its code does not change how that code is judged.
     """
-    top = _git(folder, "rev-parse", "--show-toplevel")
-    if top is None:
+    root = repository_top(folder)
+    if root is None:
         return None
-    root = Path(top.rstrip("\n")).resolve()
     ref = _default_branch(root)
     text = _git(root, "cat-file", "blob", f"{ref}:{SETTINGS}") if ref else None
     return None if text is None else (root, parse_settings(text))
@@ -207,7 +211,7 @@ def read_folder(folder: Path, project: Project, leave_out: Sequence[Path] = ()) 
         left_out["legacy_folder"] += [(here / d).relative_to(folder).as_posix() for d in dirs if here / d in leave_out]
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")
                          and not (here / d).is_symlink() and here / d not in leave_out)
-        plain = [here / n for n in names if n.endswith(".py") and not (here / n).is_symlink()]
+        plain = [here / n for n in names if n.endswith(".py") and (here / n).is_file() and not (here / n).is_symlink()]
         if legacy_entry and any(_sha(p.read_bytes()) == legacy_entry for p in plain):
             legacy_dirs.append(here)
         in_legacy = any(here == d or d in here.parents for d in legacy_dirs)
@@ -219,7 +223,11 @@ def read_folder(folder: Path, project: Project, leave_out: Sequence[Path] = ()) 
             if path.is_symlink():  # it could point at anything on this machine
                 left_out["links"].append(rel)
                 continue
-            data = path.read_bytes()
+            if not path.is_file():  # reading a pipe would wait for ever
+                left_out["not_importable"].append(rel)
+                continue
+            large = path.stat().st_size > MAX_CANDIDATE_BYTES  # not read: it could be any size
+            data = b"" if large else path.read_bytes()
             if in_legacy and _sha(data) in legacy:
                 left_out["legacy_program"].append(rel)
                 continue
@@ -227,7 +235,10 @@ def read_folder(folder: Path, project: Project, leave_out: Sequence[Path] = ()) 
                 left_out["tests"].append(rel)
                 continue
             try:
-                files[normalize_path(rel)] = data.decode("utf-8")
+                name_in_bundle = normalize_path(rel)
+                if large:
+                    raise FolderError(f"{rel} is larger than {MAX_CANDIDATE_BYTES // 1024} KB, so the code cannot be checked")
+                files[name_in_bundle] = data.decode("utf-8-sig" if name.endswith(".py") else "utf-8")
             except (CandidateRejected, UnicodeDecodeError):
                 left_out["not_importable"].append(rel)
     return files, {k: v for k, v in left_out.items() if v}

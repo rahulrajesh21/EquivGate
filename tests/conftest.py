@@ -17,6 +17,7 @@ os.environ.setdefault("EQUIVGATE_WORKSPACE_DIR", str(_SCRATCH / "workspace"))
 os.environ.setdefault("EQUIVGATE_CLONES_DIR", str(_SCRATCH / "clones"))
 
 os.environ.setdefault("EQUIVGATE_ENV", "dev")
+os.environ.setdefault("EQUIVGATE_ALLOWED_HOSTS", "testserver")  # what fastapi's TestClient calls the server
 os.environ.setdefault("JWT_VERIFICATION_KEY", secrets.token_urlsafe(48))
 os.environ.setdefault("EQUIVGATE_PROJECT", "plugins/insurance_claims/project.yaml")
 # No model calls in tests: swarm tests that need a reviewer pass a scripted one.

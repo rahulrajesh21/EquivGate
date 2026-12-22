@@ -283,3 +283,25 @@ def test_status_endpoints_read_from_the_database(client: TestClient) -> None:
     assert status["meta"]["state"] == "CREATED" and status["meta"]["status"] == "RUNNING"
     assert status["jobs"][0]["kind"] == "LOOP1" and status["jobs"][0]["status"] == "queued"
     assert client.get("/api/runs/nope/status", headers=ENGINEER).json()["meta"]["status"] == "UNKNOWN"
+
+
+def test_one_failed_heartbeat_does_not_give_the_job_away(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(client, "p2-busy")
+    worker = Worker({}, lease_seconds=0.15)
+    ctx = JobContext(worker, worker.queue.claim(worker.worker_id, lease_seconds=0.15))
+    real, calls = worker.queue.heartbeat, []
+
+    def heartbeat(*args: object) -> dict[str, bool]:
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real(*args)
+
+    monkeypatch.setattr(worker.queue, "heartbeat", heartbeat)
+    stop = threading.Event()
+    beat = threading.Thread(target=worker._heartbeat, args=(ctx, stop), daemon=True)
+    beat.start()
+    _wait_for(lambda: len(calls) >= 3)
+    stop.set()
+    beat.join(5)
+    assert not ctx.lease_lost and worker.queue.get(ctx.job["id"])["status"] == q.RUNNING
