@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -555,6 +556,9 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         used = rec.recordings(project)
     except rec.RecordingError as exc:
         raise NotReady(str(exc)) from exc
+    if web and project.web_only and not web.requests and not web.steps and not any(one.kind == rec.REQUESTS and one.actions() for one in used):
+        raise NotReady(f"There is nothing to compare for {project.id} yet: record people who use the old app, or simulated ones: "
+                       "python scripts/record_use.py simulate")
     replays: list[dict[str, Any]] = []
     seed = seed if seed is not None else secrets.randbits(64)
     boundaries = project.required_boundary_cases()
@@ -623,13 +627,15 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     }
     if web and all(r["status"] != "SANDBOX_ERROR" for r in reports.values()):
         try:
-            result["web"] = web_check.check_web(project, web, bundle, str(server), seed, seen)
+            result["web"] = web_check.check_web(project, web, bundle, str(server), seed, seen, used)
             if result["web"]["error"] and project.web_only:
                 with tempfile.TemporaryDirectory(prefix="equivgate_probe_") as probe:
                     _require_sandbox(project, Path(probe))
             if not result["web"]["error"]:
-                replays += [_recorded(r, web_check.compare_recorded(project, web, bundle, str(server), r, seen), show_recorded)
-                            for r in used if r.kind == rec.REQUESTS]
+                asked = [r for r in used if r.kind == rec.REQUESTS]
+                with ThreadPoolExecutor(max_workers=2) as pool:  # each has three servers of its own
+                    found_in = list(pool.map(lambda r: web_check.compare_recorded(project, web, bundle, str(server), r, seen), asked))
+                replays += [_recorded(r, found, show_recorded) for r, found in zip(asked, found_in)]
         except web_check.CannotCompare as exc:
             raise NotReady(str(exc)) from exc
     if any(r["status"] == "SANDBOX_ERROR" for r in reports.values()):

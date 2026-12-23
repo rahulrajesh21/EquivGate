@@ -348,10 +348,12 @@ Record what people really do with the old app. From then on, every check of that
 **Nobody to record.** Simulated people can use the old web app instead. They sign in, read the pages the old app gives them, follow links, fill in forms, mistype a password, click twice. Nobody writes the actions down by hand, and no AI is used; the same `--seed` gives the same people:
 
 ```bash
-.venv/bin/python scripts/record_use.py simulate --project plugins/timeoff/project.yaml --actions 600
+.venv/bin/python scripts/record_use.py simulate --project plugins/timeoff/project.yaml
 ```
 
-`web.use` in the project file says who they are, on which days they work, what they type, and what they never do. Each day starts with the data that the day before left. A page that a script builds has no links or forms in its HTML, so what its scripts ask for is named in `asks`. Reports say "simulated use": it shows how the app can be used, not how your people use it. The code is in `control/simulated_use.py`.
+`web.use` in the project file says who they are, on which days they work, what they type, and what they never do. Some only visit, some open a link in a message the app sent, and what nobody has tried yet, such as another date format in the settings, is tried first. Each day starts with the data that the day before left. A longer log finds more; two logs with other seeds do not find the same.
+
+With such a log a web project needs no tests written by hand: leave out `requests`, `request_generator` and `page`. The check then replays the log, and opens up to 40 of its pages in the browser to compare how they look. A page that a script builds has no links or forms in its HTML, so what its scripts ask for is named in `asks`. Reports say "simulated use": it shows how the app can be used, not how your people use it. The code is in `control/simulated_use.py`.
 
 `list`, `show NAME [NUMBER]` and `remove NAME` manage the recordings.
 

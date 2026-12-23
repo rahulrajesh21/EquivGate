@@ -76,9 +76,7 @@ web:
     refused: "30\\d /login/?"   # the status and the address a wrong password is sent on to
     set_passwords: plugins.timeoff.fixtures.people:set_passwords
   use:   # who the simulated people are, for an activity log nobody writes by hand (scripts/record_use.py simulate)
-    people: [asha@example.com, ben@example.com, clara@example.com, dev@example.com, elena@example.com, femi@example.com, grace@example.com,
-             asha@example.com, asha@example.com, ben@example.com, elena@example.com]   # an administrator and the heads do more
-    password: timeoff-demo
+    people: [asha@example.com, ben@example.com, clara@example.com, dev@example.com, elena@example.com, femi@example.com, grace@example.com]
     days: [2026-12-15T09:00:00Z, 2026-12-22T09:00:00Z, 2026-12-31T16:00:00Z, 2027-01-04T08:30:00Z]   # over the turn of the year
     words: [Family visit, Dentist, "Skiing with the kids ⛷", Moving house, "Dr. O'Brien, 3 p.m.", "Çağla's wedding", "R&D", Bakery, Front desk,
             Unpaid, "", "Back on Monday", "Please check the rota first", "Sorry, short notice!"]
@@ -90,10 +88,15 @@ web:
       - { find: 'departments-remove-btn[^>]*value="?(\d+)', ask: "/settings/departments/delete/{}/", method: POST }
       - { find: 'leavetype-remove-btn[^>]*value="?(\d+)', ask: "/settings/leavetypes/delete/{}/", method: POST }
       - { find: 'bankholiday-remove-btn[^>]*value="?(\d+)', ask: "/settings/bankholidays/delete/{}/", method: POST }
+      - { find: 'value="([0-9a-f-]{36})"[^>]*id="token-value"', ask: /integration/v1/, headers: { Authorization: "Bearer {}" } }   # by other programs
+      - { find: 'value="([0-9a-f-]{36})"[^>]*id="token-value"', ask: /integration/v1/audit/, headers: { Authorization: "Bearer {}" } }
+      - { find: 'value="([0-9a-f-]{36})"[^>]*id="token-value"', ask: /integration/v1/report/allowance, headers: { Authorization: "Bearer {}" } }
+      - { find: 'value="([0-9a-f-]{36})"[^>]*id="token-value"', ask: /integration/v1/report/absence, headers: { Authorization: "Bearer {}" } }
       - { find: 'action="(/settings/bankholidays/import/[^"]*)"', ask: "{}", method: POST }
-    never: ["POST /settings//?company/delete", "POST /settings/company/authentication", "/register", "/audit/email"]
-    # That is: the end of the company, the end of signing in, and a list that has messages of the same moment in any order.
-    rarely: ["POST /users/delete", "POST /settings/\\w+/delete", "POST /users/import/"]
+    never: ["/audit/email"]   # it lists messages of the same moment in any order
+    rarely: ["POST /users/delete", "POST /settings/.*/delete", "POST /users/import/", "POST /register"]
+    keep: [ldap_auth_enabled]   # with it nobody could sign in: there is no such server
+    mail: { table: EmailAudit, to: email, text: body, site: app.timeoff.management }   # people open the links in it
     files:
       users_import:
         - { name: new-staff.csv, type: text/csv, text: "email,lastname,name,department\nmarta@example.com,Nowak,Marta,Kitchen\nilse@example.com,Çelik,Ilse,Sales\n" }

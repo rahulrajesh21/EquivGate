@@ -3,7 +3,7 @@
     python scripts/record_use.py web     --project P --database DB --server http://localhost:4200 [--port 4300]
     python scripts/record_use.py program --project P --database DB --name NAME -- COMMAND ...
     python scripts/record_use.py add     --project P --database DB actions.jsonl
-    python scripts/record_use.py simulate --project P [--actions 400] [--seed 1] [--name simulated]
+    python scripts/record_use.py simulate --project P [--actions 1000] [--seed 1] [--name simulated]
     python scripts/record_use.py list    --project P
     python scripts/record_use.py show    --project P NAME [NUMBER]
     python scripts/record_use.py remove  --project P NAME
@@ -69,6 +69,8 @@ def _simulate(project: Project, args: argparse.Namespace) -> int:
     print(f"Recorded {done.actions} actions of simulated people, who used {len(done.used)} different things in the old app (seed {args.seed}).")
     if done.lost:
         print(f"{done.lost} requests were not recorded: no answer, too large or compressed.")
+    if done.shut_out:
+        print(f"{done.shut_out} times nobody could sign in any more, and it went on from the data before that. See web.use.never and keep.")
     for place in done.crashes:
         print(f"The old app crashed and was started again: {place}")
     return 0
@@ -106,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     parsers["web"].add_argument("--port", type=int, default=0, help="for the address to use while recording (default: a free one)")
     parsers["add"].add_argument("actions", type=Path)
     parsers["show"].add_argument("number", type=int, nargs="?")
-    parsers["simulate"].add_argument("--actions", type=int, default=400, help="how many to record, over all the days (default: 400)")
+    parsers["simulate"].add_argument("--actions", type=int, default=1000, help="how many to record, over all the days (default: 1000)")
     parsers["simulate"].add_argument("--seed", type=int, default=1, help="another number gives other people and actions")
     parsers["simulate"].add_argument("--name", default="simulated", help="the recordings are NAME-1, NAME-2, ...")
     parsers["simulate"].add_argument("--database", type=Path, help="what the first day starts with (default: the project's sample data)")

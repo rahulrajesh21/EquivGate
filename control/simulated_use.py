@@ -1,11 +1,12 @@
 """An activity log of the old app made by simulated people, for when nobody can use it while it is recorded.
 
 They use the old web app as a browser without scripts would: they sign in, read the page they got, follow one of its links or
-fill in one of its forms, and go on from the answer. So the app itself says what can be done, and nobody writes the
+fill in one of its forms, and go on from the answer. Some only visit, some follow a link in a message the app sent them, some
+mistype an address or a password. Who finds something new comes back more often. So the app itself says what can be done, and nobody writes the
 actions by hand. What was used least so far is the most likely next. Everything goes through ``control.recordings.Recorder``,
 and a check replays it like real use, marked as simulated. There is no AI in it: the same seed gives the same people.
 
-The project file says who they are, in ``web.use``. A page that a script builds has no links or forms to read, so what
+Their passwords are made up, so they are recorded as they are. The project file says who they are, in ``web.use``. A page that a script builds has no links or forms to read, so what
 scripts ask for has to be named there too (``asks``).
 """
 
@@ -15,8 +16,10 @@ import http.client
 import random
 import re
 import shutil
+import sqlite3
 import tempfile
 from collections import Counter
+from contextlib import closing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -27,10 +30,14 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from control.recordings import MAX_ACTIONS, PASSWORD_FIELD, Recorder, Recording, RecordingError, keep_cookie, recordings, remove
 from control.web_check import OldServer, WebSpec
+from engine.plugins import import_object
 from engine.project import Project
 
+PASSWORD = "Made-up-password-0"  # everybody's, at the start
 AT_ONCE = 3  # people who use the app at the same time
 MAX_STOPS = 5  # times the old app may crash in one day before it is given up
+NOTHING_TO_DO = ("The simulated people found nothing to do: there are no links or forms in the old app's HTML, or nobody could sign in. Name "
+                 "what its scripts ask for in web.use.asks, or record people who use it")
 SIGN_OUT = re.compile(r"(log|sign)-?(out|off)", re.I)
 FIRST_NAMES = ["Zoë", "Liam", "Åsa", "Noah", "Priya", "Łukasz", "Mary Ann", "José", "Emma", "Özge", "Tom", "Chloé"]
 LAST_NAMES = ["O'Brien", "Müller", "Singh", "Kowalska", "van den Berg", "García-López", "Smith", "Østergaard", "Lee", "Çelik"]
@@ -134,6 +141,7 @@ class Page(HTMLParser):
 class Person:
     account: str
     passwords: list[str]  # the newest last: whether the app took a change is seen at the next sign-in
+    finds: float = 3  # how much new the last session found
 
 
 @dataclass(frozen=True)
@@ -144,9 +152,11 @@ class Use:
     days: list[datetime]
     words: list[str]
     files: dict[str, list[dict[str, str]]]  # a file field's name: files to choose from, each with name, type and text
-    asks: list[dict[str, str]]  # {find: a pattern in the page, ask: an address with {} for what it found, method}
+    asks: list[dict[str, Any]]  # {find: a pattern in the page, ask: an address with {} for what it found, method, headers}
     never: list[re.Pattern[str]]  # patterns of "METHOD address"
-    rarely: list[re.Pattern[str]]
+    rarely: list[re.Pattern[str]]  # once, and then hardly ever
+    keep: list[str] = field(default_factory=list)  # fields nobody changes
+    mail: dict[str, str] | None = None  # the table with the messages the app sent: {table, to, text, site}
 
     @classmethod
     def of(cls, project: Project, spec: WebSpec) -> "Use":
@@ -155,10 +165,11 @@ class Use:
             days = [d if isinstance(d, datetime) else datetime.fromisoformat(str(d)) for d in cfg.get("days") or []]
             days = [d if d.tzinfo else d.replace(tzinfo=UTC) for d in days]
             asks = [{"method": "GET", **one, "find": re.compile(one["find"]).pattern, "ask": one["ask"]} for one in cfg.get("asks") or []]
-            return cls([Person(str(account), [str(cfg["password"])]) for account in cfg.get("people") or []],
+            return cls([Person(str(account), [PASSWORD]) for account in cfg.get("people") or []],
                        days if spec.now is not None and days else [datetime.now(UTC) if spec.now is None else datetime.fromtimestamp(spec.now, UTC)],
                        list(cfg.get("words") or WORDS), dict(cfg.get("files") or {}), asks,
-                       [re.compile(p) for p in cfg.get("never") or []], [re.compile(p) for p in cfg.get("rarely") or []])
+                       [re.compile(p) for p in cfg.get("never") or []], [re.compile(p) for p in cfg.get("rarely") or []],
+                       list(cfg.get("keep") or []), {key: str(cfg["mail"][key]) for key in ("table", "to", "text", "site")} if cfg.get("mail") else None)
         except (KeyError, TypeError, ValueError, re.error) as exc:
             raise RecordingError(f"{project.id}: web.use in the project file is not right ({type(exc).__name__}: {exc})") from exc
 
@@ -168,6 +179,12 @@ class _Filler:
 
     def __init__(self, rng: random.Random, use: Use, today: date) -> None:
         self._rng, self._use, self._today = rng, use, today
+        self.chosen: Counter[tuple[str, str]] = Counter()  # how often each option of a field was chosen
+
+    def untried(self, form: Form) -> float:
+        """How much of what can be chosen in a form nobody has chosen yet: 0 to 1."""
+        options = [(one.name, value) for one in form.fields if _is_choice(one) for value, _ in one.options]
+        return sum(1 for one in options if not self.chosen[one]) / len(options) if options else 0
 
     def fill(self, form: Form) -> tuple[list[tuple[str, str]], dict[str, dict[str, str]]] | None:
         """The fields and files to send, or None when it takes a file that the project does not have."""
@@ -175,15 +192,18 @@ class _Filler:
         filled = sum(1 for f in form.fields if f.kind != "hidden" and (f.value or f.options))
         change = min(0.5, 3 / max(filled, 1))  # of a long form with old values, only a few are changed
         about_a_person = any(f.kind == "email" or "mail" in f.name.lower() for f in form.fields)
+        fresh = not any(f.value for f in form.fields if f.kind not in {"hidden", "select", "checkbox", "radio"})  # something new, not a change
         password = f"{rng.choice(['Harbour', 'Maple', 'Tuesday'])}-{rng.randrange(1000, 9999)}"
-        new_password = any(f.kind == "password" and f.required for f in form.fields) or rng.random() < 0.1
+        new_password = any(f.kind == "password" and f.required for f in form.fields) or rng.random() < (0.8 if fresh else 0.1)
         out: list[tuple[str, str]] = []
         files: dict[str, dict[str, str]] = {}
         before: date | None = None
         radios: dict[str, list[Field]] = {}
         for one in form.fields:
             kind, value = one.kind, one.value
-            if kind == "file":
+            if one.name in self._use.keep and kind != "file":
+                out += [(one.name, value)] if kind not in {"checkbox", "radio"} or one.chosen else []
+            elif kind == "file":
                 if not self._use.files.get(one.name):
                     return None
                 files[one.name] = rng.choice(self._use.files[one.name])
@@ -210,7 +230,7 @@ class _Filler:
                 out.append((one.name, day.strftime(pattern) if day else value))
             else:
                 keep = value and rng.random() > change or not value and not one.required and rng.random() < 0.3
-                out.append((one.name, value if keep else self._text(one, about_a_person)))
+                out.append((one.name, value if keep else self._text(one, about_a_person, len(form.fields) < 3)))
         for name, choices in radios.items():
             now = next((c for c in choices if c.chosen), None)
             picked = now if now and rng.random() > change else rng.choice(choices)
@@ -223,15 +243,25 @@ class _Filler:
         chosen = [value for value, is_chosen in one.options if is_chosen]
         if one.many:
             return self._rng.sample([v for v, _ in one.options], self._rng.randint(0, min(3, len(one.options)))) if self._rng.random() < change else chosen
-        return [self._rng.choice(one.options)[0]] if self._rng.random() < change else (chosen or [one.options[0][0]])[-1:]
+        picked = (chosen or [one.options[0][0]])[-1]
+        if _is_choice(one):
+            if self._rng.random() < max(change, 0.5):
+                values = [value for value, _ in one.options]
+                picked = self._rng.choices(values, [1 / (1 + self.chosen[one.name, value]) ** 2 for value in values])[0]
+            self.chosen[one.name, picked] += 1
+        elif self._rng.random() < change:
+            picked = self._rng.choice(one.options)[0]
+        return [picked]
 
     def _day(self, before: date | None) -> date:
         if before:  # the end of something: mostly after its start
             return before + timedelta(days=self._rng.choice([0, 0, 0, 1, 1, 2, 3, 4, 7, 14, -1]))
         return self._today + timedelta(days=self._rng.choice([0, 0, 1, 1, 2, 3, -1, -7, self._rng.randint(-60, 0), self._rng.randint(4, 120)]))
 
-    def _text(self, one: Field, about_a_person: bool) -> str:
+    def _text(self, one: Field, about_a_person: bool, short: bool) -> str:
         name, rng = one.name.lower(), self._rng
+        if (one.kind == "email" or "mail" in name) and short and self._use.people and rng.random() < 0.7:  # who are you?
+            return rng.choice(self._use.people).account
         if one.kind == "email" or "mail" in name:
             return f"{rng.choice(['zoe', 'liam', 'asa', 'priya', 'tom', 'emma'])}.{rng.randrange(100)}@example.com"
         if one.kind == "number" or re.fullmatch(r"-?\d+(\.\d+)?", one.value):
@@ -242,6 +272,11 @@ class _Filler:
         if about_a_person and "name" in name:
             return rng.choice(FIRST_NAMES)
         return rng.choice(self._use.words)
+
+
+def _is_choice(one: Field) -> bool:
+    """A list of a few ways something can be, not a long one of countries."""
+    return one.kind == "select" and not one.many and 1 < len(one.options) <= 12
 
 
 _DATE_PARTS = {"yyyy": "%Y", "yy": "%y", "MM": "%B", "M": "%b", "mm": "%m", "m": "%-m", "DD": "%A", "D": "%a", "dd": "%d", "d": "%-d"}
@@ -264,17 +299,21 @@ class _Session:
 
     def __init__(self, url: str, person: Person | None, steps: int) -> None:
         self.person, self.left = person, steps
+        self.account = person.account if person else ""
+        self.found = 0  # things nobody had used before
         self._host = urlsplit(url).netloc
         self._cookies: dict[str, str] = {}
         self.page = Page("/", "")
 
-    def go(self, method: str, path: str, body: bytes = b"", kind: str = "", background: bool = False) -> int:
+    def go(self, method: str, path: str, body: bytes = b"", kind: str = "", background: bool = False,
+           more: Mapping[str, str] | None = None) -> int:
         """Ask for an address and follow where it sends on to. Returns the first status; 502: the old app has stopped."""
         first = 0
         for _ in range(6):
             conn = http.client.HTTPConnection(self._host, timeout=70)
             try:
                 headers = {"Accept": "*/*", "X-Requested-With": "XMLHttpRequest"} if background else {"Accept": "text/html"}
+                headers.update(more or {})
                 if kind:
                     headers["Content-Type"] = kind
                 if self._cookies:
@@ -301,7 +340,7 @@ def _inside(link: str, page: str) -> str | None:
     if not link or link.startswith("#"):
         return None
     to = urlsplit(urljoin(f"http://old.app{page}", link))
-    if to.scheme != "http" or to.hostname not in {"old.app", "localhost", "127.0.0.1"}:
+    if to.scheme not in {"http", "webcal"} or to.hostname not in {"old.app", "localhost", "127.0.0.1"}:
         return None
     return quote((to.path or "/") + (f"?{to.query}" if to.query else ""), safe="/?&=%+:;,@!$'()*~[]")  # as a browser sends it
 
@@ -316,18 +355,25 @@ def _place(method: str, path: str) -> str:
 class _Office:
     """The people of one day at one address."""
 
-    def __init__(self, url: str, use: Use, sign_in: str | None, rng: random.Random, today: date, used: Counter[str]) -> None:
+    def __init__(self, url: str, use: Use, sign_in: str | None, rng: random.Random, today: date, used: Counter[str],
+                 chosen: Counter[tuple[str, str]]) -> None:
         self._url, self._use, self._sign_in, self._rng, self._used = url, use, sign_in, rng, used
         self._filler = _Filler(rng, use, today)
+        self._filler.chosen = chosen
+        self._post: list[tuple[str, str]] = []  # links in messages nobody opened yet, and to whom they were sent
+        self._read = 0  # messages
         self._refused, self._entered = 0, False  # sign-ins refused in a row, and whether anybody ever got in
 
     def _begin(self, here: set[str]) -> _Session:
         rng = self._rng
         others = [p for p in self._use.people if p.account not in here] if self._sign_in else []
-        person = rng.choice(others or self._use.people) if self._use.people and self._sign_in else None
-        session = _Session(self._url, person, rng.randint(6, 18))
+        somebody = others or self._use.people if self._sign_in else []
+        visits = bool(self._post) or rng.random() < 0.1
+        person = rng.choices(somebody, [p.finds for p in somebody])[0] if somebody and not visits else None
+        session = _Session(self._url, person, rng.randint(6, 18) if person else rng.randint(2, 5))
         if person is None:
-            session.go("GET", "/")
+            to, session.account = self._post.pop() if self._post else (self._sign_in or "/", "")
+            self._ask(session, "GET", to)
             return session
         session.go("GET", self._sign_in or "/")
         for password in ([f"{person.passwords[-1]}x"] if rng.random() < 0.1 else []) + person.passwords[::-1]:  # some mistype it first
@@ -348,9 +394,11 @@ class _Office:
         return session.person is not None and any(
             (_inside(f.action or session.page.address, session.page.address) or "").rstrip("/") == str(self._sign_in).rstrip("/") for f in session.page.forms)
 
-    def _ask(self, session: _Session, method: str, path: str, body: bytes = b"", kind: str = "", background: bool = False) -> int:
+    def _ask(self, session: _Session, method: str, path: str, body: bytes = b"", kind: str = "", background: bool = False,
+             more: Mapping[str, str] | None = None) -> int:
+        session.found += not self._used[_place(method, path)]
         self._used[_place(method, path)] += 1
-        status = session.go(method, path, body, kind, background)
+        status = session.go(method, path, body, kind, background, more)
         if status == 502:
             raise ConnectionError(_place(method, path))
         return status
@@ -359,11 +407,12 @@ class _Office:
         """What can be done on a page, and how likely it is: what was used less is more likely."""
         found: list[tuple[float, Callable[[_Session], Any]]] = []
 
-        def add(method: str, path: str | None, times: float, do: Callable[[_Session, str], Any], what: str = "") -> None:
+        def add(method: str, path: str | None, times: float, do: Callable[[_Session, str], Any], untried: float = 0) -> None:
             if path is None or SIGN_OUT.search(path) or any(p.search(f"{method} {path}") for p in self._use.never):
                 return
-            seldom = 0.03 if any(p.search(f"{method} {path}") for p in self._use.rarely) else 1.0
-            found.append((times * seldom / (1 + self._used[_place(method, path)]) ** 1.5, lambda session: do(session, path)))
+            used = self._used[_place(method, path)]
+            seldom = 0.03 if used and any(p.search(f"{method} {path}") for p in self._use.rarely) else 1.0
+            found.append((times * seldom / (1 + used * (1 - untried)) ** 2, lambda session: do(session, path)))
 
         links = [to for to in dict.fromkeys(_inside(link, page.address) for link in page.links) if to]
         alike = Counter(_place("GET", to) for to in links)
@@ -374,13 +423,15 @@ class _Office:
             for button in form.buttons:
                 to = _inside(form.action or page.address, page.address)
                 times = 3 / places[_place(form.method, to or "")] / len(form.buttons)
-                add(form.method, to, times, lambda session, path, form=form, button=button: self._send(session, form, button, path))
+                add(form.method, to, times, lambda session, path, form=form, button=button: self._send(session, form, button, path),
+                    self._filler.untried(form))
         for one in self._use.asks:
             hits = list(dict.fromkeys(m[1] if m.groups() else "" for m in re.finditer(one["find"], page.html)))
             for hit in hits:
                 asked = one["method"].upper()
                 add(asked, _inside(one["ask"].replace("{}", hit.replace("&amp;", "&")), page.address), 1 / len(hits),
-                    lambda session, path, asked=asked: self._ask(session, asked, path, background=asked == "GET"))
+                    lambda session, path, asked=asked, more={k: v.replace("{}", hit) for k, v in (one.get("headers") or {}).items()}:
+                    self._ask(session, asked, path, background=asked == "GET", more=more))
         return found
 
     def _send(self, session: _Session, form: Form, button: tuple[str, str], path: str) -> None:
@@ -402,13 +453,25 @@ class _Office:
         twice = self._rng.random() < 0.04  # a double click
         for _ in range(2 if twice else 1):
             self._ask(session, form.method, path, body, kind)
-        self._learn(form, fields)
+        self._learn(session, form, fields)
 
-    def _learn(self, form: Form, fields: list[tuple[str, str]]) -> None:
+    def open_messages(self, database: Path) -> None:
+        """The links to the app in what it sent since the last time. Of the old messages at the start, none is opened."""
+        if not (mail := self._use.mail):
+            return
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+            sent = db.execute(f'SELECT "{mail["to"]}", "{mail["text"]}" FROM "{mail["table"]}" ORDER BY rowid').fetchall()
+        for to, text in sent[self._read:] if self._read else []:
+            found = re.search(rf'https?://{re.escape(mail["site"])}(/[^\s"\'<>]*\?[^\s"\'<>]+)', str(text))
+            if found:
+                self._post.append((found[1].replace("&amp;", "&").replace("&#x3D;", "="), str(to)))
+        self._read = max(len(sent), 1)
+
+    def _learn(self, session: _Session, form: Form, fields: list[tuple[str, str]]) -> None:
         """Somebody was given an account or another password, and will use it."""
         passwords = {f.name for f in form.fields if f.kind == "password"}
         password = next((value for name, value in fields if name in passwords and value), "")
-        account = next((value for name, value in fields if "mail" in name.lower() and value), "")
+        account = next((value for name, value in fields if "mail" in name.lower() and value), "" if session.person else session.account)
         if password and account:
             known = next((p for p in self._use.people if p.account == account), None)
             if known is None:
@@ -416,29 +479,37 @@ class _Office:
             elif password not in known.passwords:
                 known.passwords.append(password)
 
-    def work(self, recorder: Recorder, actions: int) -> None:
+    def work(self, recorder: Recorder, actions: int, database: Path) -> bool:
+        """False: from some moment on nobody could sign in any more."""
         rng, sessions, idle = self._rng, [], 0
         while recorder.kept < actions and not recorder.full:
-            if idle > 50 or self._refused > (10 if self._entered else 3):
-                raise RecordingError("The simulated people found nothing to do: there are no links or forms in the old app's HTML, or "
-                                     "nobody could sign in. Name what its scripts ask for in web.use.asks, or record people who use it")
+            if self._entered and self._refused > 10:
+                return False
+            if idle > 50 or (self._refused > 3 and not self._entered):
+                raise RecordingError(NOTHING_TO_DO)
             before = recorder.kept
+            self.open_messages(database)
             if len(sessions) < AT_ONCE and (not sessions or rng.random() < 0.15):
                 sessions.append(self._begin({s.person.account for s in sessions if s.person}))
             session = rng.choice(sessions)
             choices = self._choices(session.page)
             if session.left <= 0 or self._signed_out(session):
                 sessions.remove(session)
+                if session.person:
+                    session.person.finds = 0.3 + session.found
                 out = next((to for link in session.page.links if SIGN_OUT.search(link) and (to := _inside(link, session.page.address))), None)
                 if out and rng.random() < 0.6:
                     self._ask(session, "GET", out)
-            elif not choices:
+            elif not choices or rng.random() < 0.02:  # nothing to click, or an address typed by hand and not always right
                 session.left -= 1
-                self._ask(session, "GET", "/")
+                self._ask(session, "GET", re.sub(r"(?<=/)[^/]*[0-9][^/]*", "x", session.page.address.partition("?")[0]) if choices else "/")
             else:
                 session.left -= 1
                 rng.choices([do for _, do in choices], [weight for weight, _ in choices])[0](session)
             idle = idle + 1 if recorder.kept - before < 1 or not choices else 0
+        if self._refused and not self._entered:
+            raise RecordingError(NOTHING_TO_DO)
+        return True
 
 
 @dataclass(frozen=True)
@@ -448,6 +519,7 @@ class Simulated:
     used: Counter[str]  # how often each thing was used
     crashes: list[str]  # what stopped the old app
     lost: int
+    shut_out: int  # times that nobody could sign in any more
 
 
 def simulate(project: Project, actions: int, seed: int, name: str = "simulated", database: Path | None = None,
@@ -474,10 +546,13 @@ def _record_days(project: Project, spec: WebSpec, use: Use, sign_in: str | None,
                  database: Path, say: Callable[[str], None], made: list[Recording]) -> Simulated:
     crashes: list[str] = []
     used: Counter[str] = Counter()
-    total = lost = 0
+    chosen: Counter[tuple[str, str]] = Counter()
+    total = lost = shut_out = 0
     with tempfile.TemporaryDirectory(prefix="equivgate-simulated-") as tmp:
         now_in = Path(tmp) / "now.db"
         shutil.copyfile(database, now_in)
+        if cfg := project.config["web"].get("sign_in"):
+            import_object(cfg["set_passwords"])(now_in, PASSWORD)
         for number, day in enumerate(use.days):
             left, stops = min(MAX_ACTIONS, (actions - total) // (len(use.days) - number)), 0
             while left > 0 and stops <= MAX_STOPS:
@@ -485,8 +560,9 @@ def _record_days(project: Project, spec: WebSpec, use: Use, sign_in: str | None,
                 try:
                     with Recorder(project, old.url, old.db_path, name=f"{name}-{len(made) + 1}", at=day, simulated=True) as recorder:
                         made.append(recorder.recording)
+                        goes_on = True
                         try:
-                            _Office(recorder.url, use, sign_in, rng, day.date(), used).work(recorder, left)
+                            goes_on = _Office(recorder.url, use, sign_in, rng, day.date(), used, chosen).work(recorder, left, old.db_path)
                         except ConnectionError as exc:
                             stops += 1
                             crashes.append(str(exc))
@@ -494,7 +570,11 @@ def _record_days(project: Project, spec: WebSpec, use: Use, sign_in: str | None,
                     left -= recorder.kept
                     total += recorder.kept
                     say(f"{recorder.recording.name}: {day:%d %b %Y}, {recorder.kept} actions")
-                    shutil.copyfile(old.db_path, now_in)
+                    if goes_on:
+                        shutil.copyfile(old.db_path, now_in)
+                    else:  # go on from before that
+                        stops += 1
+                        shut_out += 1
                 finally:
                     old.stop()
-    return Simulated(made, total, used, crashes, lost)
+    return Simulated(made, total, used, crashes, lost, shut_out)
