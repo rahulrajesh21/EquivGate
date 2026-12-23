@@ -4,8 +4,10 @@ import type { ExtensionPanelProps } from '../extensions';
 import { RenderFailure } from '../RenderFailure';
 import { BADGES, badgeOf, type Badge } from './extension';
 import type { Check, CheckSummary, Ruling } from './check';
-import { CheckReport } from './CheckReport';
-import { Few, Mark, Problem } from './parts';
+import { judged, Overview, Tests, type ReportTab } from './CheckReport';
+import { Coverage } from './Coverage';
+import { Mark, Problem } from './parts';
+import { Tabs } from './Tabs';
 import { useApps } from './TryApps';
 import { ask, capital, duration, secondsOf, when, wordsOf } from './words';
 import './checkPanel.css';
@@ -114,6 +116,7 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
   const [check, setCheck] = useState<Check>();
   /** An earlier check the user opened; otherwise the newest is shown. */
   const [chosen, setChosen] = useState<string>();
+  const [tab, setTab] = useState<ReportTab>('overview');
   const [unreachable, setUnreachable] = useState<string>();
   const [refused, setRefused] = useState<string>();
   const [deciding, setDeciding] = useState(false);
@@ -173,9 +176,23 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
   const doubtful = check && !older && doubt(check, flag, working);
   const look = check && badgeFor(check);
 
-  /** Undefined for the newest. The result is at the top, and the list it was chosen from at the bottom. */
+  const ran = check && judged(check);
+  const tabs: { id: ReportTab; label: string }[] = [
+    { id: 'overview', label: 'Overview' },
+    ...(ran ? ([{ id: 'coverage', label: 'Coverage' }, { id: 'tests', label: 'Tests' }] as const) : []),
+    ...(checks && checks.length > 1 ? ([{ id: 'history', label: 'History' }] as const) : []),
+  ];
+  // A tab the check on the screen does not have is kept in mind: the next one may have it again.
+  const active = tabs.some((one) => one.id === tab) ? tab : 'overview';
+
+  const show = (next: ReportTab) => {
+    setTab(next);
+    if (panel.current) panel.current.scrollTop = 0;
+  };
+  /** Undefined for the newest. */
   const open = (id?: string) => {
     setChosen(id);
+    setTab('overview');
     if (panel.current) panel.current.scrollTop = 0;
   };
   const checkAgain = async () => {
@@ -256,14 +273,21 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
       {refused && <Problem text={refused} />}
       {doubtful && <p className="equivgate-doubt">{doubtful}</p>}
       {check && (
-        <CheckReport
-          check={check}
-          hasApp={!!apps?.available}
-          apps={older ? undefined : apps}
-          setApps={setApps}
-          deciding={deciding}
-          decide={older || running || working || unreachable ? undefined : (rule, said) => void decide(rule, said)}
-        />
+        <Tabs tabs={tabs} active={active} change={show}>
+          {active === 'overview' && (
+            <Overview
+              check={check}
+              apps={older ? undefined : apps}
+              setApps={setApps}
+              open={show}
+              deciding={deciding}
+              decide={older || running || working || unreachable ? undefined : (rule, said) => void decide(rule, said)}
+            />
+          )}
+          {active === 'coverage' && ran && <Coverage key={check.check_id} result={ran} />}
+          {active === 'tests' && ran && <Tests key={check.check_id} check={check} result={ran} hasApp={!!apps?.available} />}
+          {active === 'history' && <History checks={checks ?? []} current={check.check_id} open={open} />}
+        </Tabs>
       )}
       {!check && !unreachable && (
         <div className="equivgate-empty">
@@ -280,31 +304,30 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
           )}
         </div>
       )}
-      {checks && checks.length > 1 && (
-        <section>
-          <h3>{checks.length < KEPT ? 'Checks of this folder' : `The last ${KEPT} checks of this folder`}</h3>
-          <Few
-            limit={5}
-            className="equivgate-history"
-            items={checks.map((one) => {
-              const its = badgeFor(one);
-              return (
-                <li key={one.check_id}>
-                  <button
-                    type="button"
-                    aria-current={one.check_id === check?.check_id}
-                    onClick={() => open(one.check_id === newest?.check_id ? undefined : one.check_id)}
-                  >
-                    <Mark of={its} />
-                    <span>{its.label}</span>
-                    <time dateTime={one.created_at}>{capital(when(one.created_at))}</time>
-                  </button>
-                </li>
-              );
-            })}
-          />
-        </section>
-      )}
     </div>
+  );
+}
+
+function History({ checks, current, open }: { checks: CheckSummary[]; current: string; open: (id?: string) => void }) {
+  return (
+    <section>
+      <h3>{checks.length < KEPT ? 'Checks of this folder' : `The last ${KEPT} checks of this folder`}</h3>
+      <ul className="equivgate-history">
+        {checks.map((one, at) => {
+          const its = badgeFor(one);
+          const took = secondsOf(one);
+          return (
+            <li key={one.check_id}>
+              <button type="button" aria-current={one.check_id === current} onClick={() => open(at ? one.check_id : undefined)}>
+                <Mark of={its} />
+                <span>{its.label}</span>
+                {took !== undefined && <small>{duration(took)}</small>}
+                <time dateTime={one.created_at}>{capital(when(one.created_at))}</time>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

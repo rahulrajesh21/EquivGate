@@ -42,6 +42,8 @@ export interface Web {
   server: string;
   requests: { training: Part; hidden: Part } | null;
   page: { training: Part; hidden: Part } | null;
+  /** The project's own requests by address, without what was asked for in it. Not in results of an older EquivGate. */
+  addresses?: { address: string; cases: number; same: number }[];
   differences: { part: string; where: string; sent: unknown; what: string; old: unknown; new: unknown; ran?: Ran }[];
   error: string | null;
 }
@@ -86,6 +88,31 @@ export interface Replay {
   error: string | null;
 }
 
+export interface CodeFunction {
+  name: string;
+  line: number;
+  lines: number;
+  /** How many of its lines ran; 0: it did not run. */
+  ran: number;
+  by: ('given' | 'hidden' | 'recorded')[];
+}
+
+/** Which code of one app ran during the check (control/tested.py). */
+export interface Side {
+  /** Null for a language whose functions EquivGate does not know. */
+  functions: { total: number; ran: number } | null;
+  lines: { total: number; ran: number };
+  files: { file: string; functions: CodeFunction[] }[];
+  not_loaded: { file: string; functions: number }[];
+}
+
+export interface Coverage {
+  old: Side | null;
+  new: Side | null;
+  /** False: a part of the check could not say what ran. */
+  complete: boolean;
+}
+
 export interface Result {
   code_sha256: string;
   entry: string;
@@ -100,6 +127,7 @@ export interface Result {
   approved_rules?: string[];
   web?: Web | null;
   recorded?: Replay[];
+  coverage?: Coverage | null; // undefined in results of an older EquivGate
   error: string | null;
   verdict: NonNullable<CheckSummary['verdict']>;
 }

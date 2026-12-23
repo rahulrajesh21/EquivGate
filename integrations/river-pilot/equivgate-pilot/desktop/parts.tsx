@@ -30,6 +30,38 @@ export function Problem({ text, mild, children }: { text: string; mild?: boolean
   );
 }
 
+/** How much of a whole. The words next to it say the numbers. */
+export function Meter({ part, of, label }: { part: number; of: number; label: string }) {
+  return (
+    <span className="equivgate-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={of} aria-valuenow={part}>
+      <span style={{ width: `${of ? (100 * part) / of : 0}%` }} />
+    </span>
+  );
+}
+
+/** One of a few, as River Pilot shows such a choice. */
+export function Choice<T extends string>({
+  label,
+  value,
+  change,
+  options,
+}: {
+  label: string;
+  value: T;
+  change: (to: T) => void;
+  options: Record<T, string>;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {(Object.keys(options) as T[]).map((one) => (
+        <button key={one} type="button" aria-pressed={one === value} className={one === value ? 'active' : ''} onClick={() => change(one)}>
+          {options[one]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A list that starts short. */
 export function Few({ items, limit, className }: { items: ReactNode[]; limit: number; className: string }) {
   const [all, setAll] = useState(false);

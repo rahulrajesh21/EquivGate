@@ -137,6 +137,187 @@
   }
 }
 
+/* The tabs. */
+.equivgate-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.equivgate-panel > .equivgate-tabs {
+  margin-bottom: 20px;
+}
+.equivgate-tabs button {
+  margin-bottom: -1px;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+.equivgate-tabs button:hover {
+  color: var(--text);
+}
+.equivgate-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+.equivgate-tabs button[aria-selected='true'] {
+  border-bottom-color: var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+.equivgate-tab > * {
+  margin: 0 0 24px;
+}
+
+/* Numbers. */
+.equivgate-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.equivgate-numbers button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px 14px;
+  border-radius: 10px;
+  text-align: left;
+  white-space: normal;
+}
+.equivgate-numbers strong,
+.equivgate-sum > strong {
+  font-size: 24px;
+  line-height: 1.35;
+}
+.equivgate-numbers small {
+  margin-top: auto;
+}
+.equivgate-numbers .equivgate-meter {
+  margin: 4px 0 6px;
+}
+.equivgate-meter {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--unread) 22%, transparent);
+}
+.equivgate-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--unread);
+}
+
+/* Which functions ran. */
+.equivgate-sum {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 14px;
+  margin: 14px 0 10px;
+}
+.equivgate-sum > strong {
+  font-size: 32px;
+  line-height: 1.2;
+}
+.equivgate-panel .equivgate-sum p {
+  margin: 0;
+}
+.equivgate-sum .equivgate-meter {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 3px;
+}
+.equivgate-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.equivgate-filter input {
+  flex: 1 1 160px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.equivgate-file {
+  border-bottom: 1px solid var(--border);
+}
+.equivgate-panel .equivgate-file > summary {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) 64px 72px;
+  align-items: center;
+  gap: 10px;
+  width: auto;
+  padding: 7px 4px;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+.equivgate-file > summary::-webkit-details-marker {
+  display: none;
+}
+.equivgate-file > summary::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.equivgate-file[open] > summary::before {
+  transform: rotate(45deg);
+}
+.equivgate-file > summary:hover {
+  background: var(--hover);
+}
+.equivgate-file > summary code {
+  color: var(--text);
+}
+.equivgate-file > summary > span:last-child {
+  text-align: right;
+}
+.equivgate-panel .equivgate-file > ul {
+  padding: 2px 4px 10px 24px;
+}
+.equivgate-function,
+.equivgate-addresses > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding: 3px 0;
+}
+.equivgate-not > small {
+  color: var(--text);
+}
+.equivgate-not > small::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.equivgate-addresses small,
+.equivgate-cards p > small {
+  margin-left: 8px;
+}
+.equivgate-addresses > li {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+}
+.equivgate-panel .equivgate-unused {
+  margin: 4px 0;
+}
+.equivgate-panel .equivgate-paths + .equivgate-more {
+  margin: 2px 0 0 -7px;
+  font-family: var(--sans, system-ui);
+}
+
 /* Messages. */
 .equivgate-problem,
 .equivgate-doubt {
@@ -338,8 +519,12 @@
 .equivgate-history svg {
   flex: none;
 }
+.equivgate-history button > span {
+  flex: 1;
+}
 .equivgate-history time {
-  margin-left: auto;
+  min-width: 150px;
+  text-align: right;
   color: var(--muted);
   font-size: 12px;
 }
@@ -353,6 +538,12 @@
   }
   .equivgate-panel header > button {
     margin-left: 32px;
+  }
+  .equivgate-panel .equivgate-file > summary {
+    grid-template-columns: 10px minmax(0, 1fr) 72px;
+  }
+  .equivgate-file > summary .equivgate-meter {
+    display: none;
   }
   .equivgate-apps,
   .equivgate-read dl > div {

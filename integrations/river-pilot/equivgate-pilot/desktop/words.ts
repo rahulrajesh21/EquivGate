@@ -24,6 +24,15 @@ export function when(at: string): string {
   return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+export const many = (count: number, one: string) => `${count.toLocaleString()} ${one}${count === 1 ? '' : 's'}`;
+
+/** Never 100% or 0% unless it is all or nothing. */
+export function percent({ ran, total }: { ran: number; total: number }): string {
+  if (!total) return '–';
+  const exact = (100 * ran) / total;
+  return `${ran === 0 || ran === total ? exact : Math.min(99, Math.max(1, Math.round(exact)))}%`;
+}
+
 export const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 
 /** How long a finished check took, from its start to its result. */
