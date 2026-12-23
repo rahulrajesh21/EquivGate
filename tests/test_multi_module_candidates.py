@@ -254,7 +254,10 @@ def test_drafts_stage_modules_and_keep_the_rest(tmp_path) -> None:
 
 # --- Every plug-in's legacy system is several files --------------------------------------------------
 
-PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").glob("*/project.yaml"))
+from engine.project import load_project  # noqa: E402
+
+# Programs in any other language are only checked as finished folders: tests/test_any_language.py.
+PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").glob("*/project.yaml") if not load_project(p).folder_only)
 
 
 @pytest.mark.parametrize("project_file", PROJECTS)

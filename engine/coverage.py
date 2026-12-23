@@ -149,7 +149,7 @@ def coverage_report(
         "legacy_lines": {
             "covered": len(covered),
             "total": len(total_lines),
-            "percent": round(100.0 * len(covered) / len(total_lines), 1) if total_lines else 100.0,
+            "percent": round(100.0 * len(covered) / len(total_lines), 1) if total_lines else None,  # not measured
             "uncovered": sorted(total_lines - covered, key=line_sort_key),
         },
         "outcome_field": outcome_field,

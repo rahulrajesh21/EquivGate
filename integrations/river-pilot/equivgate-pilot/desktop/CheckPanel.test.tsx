@@ -206,6 +206,22 @@ it('shows what differs in the engine, the server and the page', async () => {
   expect(server).toContain('GET /xserver: statusOld404New500');
 });
 
+it('shows the replay of real use by counts and places, without values', async () => {
+  const replay = { name: 'monday', actions: 8, held_for_rules: 0, error: null };
+  const good = { ...replay, same: 8, different: 0, database_row_differences: 0, first: [] };
+  stored = { '/work/app': [made('check-1', {}, { recorded: [good] })] };
+  await draw(thread('t', 'equivgate-pass'));
+  expect(text()).toContain('monday8 of 8 the same');
+  const bad = { ...replay, same: 6, different: 2, database_row_differences: 1, first: [{ action: 3, part: 'result', what: 'total' }] };
+  stored = { '/work/app': [made('check-2', { verdict: 'BUGS' }, { verdict: 'BUGS', recorded: [bad] })] };
+  await draw(thread('u', 'equivgate-bugs'));
+  expect(text()).toContain('6 of 8 the same2 differ');
+  expect(text()).toContain('Database rows: 1 differs');
+  expect(text()).toContain('Action 3: result, total');
+  expect(text()).toContain('agents do not get them');
+  expect(text()).not.toContain('Only hidden cases showed the difference');
+});
+
 it('shows values of another type that read the same, and never a difference without them', async () => {
   const row = { table: 'notes', primary_key: 'n1', expected: { pins: 1, title: 'a' }, actual: { pins: '1', title: 'a' } };
   stored = { '/work/app': [made('check-1', { verdict: 'BUGS' }, { verdict: 'BUGS', differences: [row] })] };

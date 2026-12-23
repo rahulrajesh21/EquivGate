@@ -1,0 +1,66 @@
+# EquivGate project: a small stock ledger, legacy C++ command-line program -> JavaScript. The example of a project whose
+# old and new versions are programs in any language (engine/program.py).
+id: stock-ledger
+title: Stock ledger, movements of a small warehouse (C++ legacy -> JavaScript)
+case:
+  id_field: case_id
+  noun: movement
+
+systems:
+  legacy:
+    type: program
+    code_dir: plugins/stock_ledger/legacy
+    filename: main.cpp
+    sources: [.cpp, .hpp]
+    build: [c++, -std=c++17, -O1, -o, "{out}/stock", "**/*.cpp", -lsqlite3]
+    run: ["{out}/stock"]
+    db_env: STOCK_DB          # the program's own variable, so the new one reads it too
+    image: gcc:14             # with the docker sandbox
+  candidate:
+    type: program
+    filename: main.js
+    sources: [.js, .mjs, .cjs]
+    run: [node, --jitless, --no-warnings, "{entry}"]   # --jitless: no WebAssembly, which could hold the old program
+    db_env: STOCK_DB
+    image: node:24-slim
+
+state:
+  type: sqlite_file
+  baseline: data/stock_ledger.db
+  seed: plugins.stock_ledger.fixtures.seed_data:seed_baseline
+  tables:
+    items:
+      key: sku
+      columns: [sku, name, on_hand, average_cost_cents, list_price_cents, reorder_level, moves]
+    moves:
+      key: move_id
+      columns: [move_id, sku, action, status, reason_code, quantity, value_cents, label, note]
+
+inputs:
+  train: plugins/stock_ledger/fixtures/movements_32.json
+  holdout_generator: plugins.stock_ledger.holdout:generate_holdout
+
+comparison:
+  outputs:
+    fields:
+      sku: exact
+      status: exact
+      reason_code: exact
+      on_hand: exact
+      average_cost_cents: exact
+      list_price_cents: exact
+      value_cents: exact
+      change_percent: exact
+      label: exact
+      low_stock: exact
+  tables:
+    default: exact
+
+coverage:
+  outcome_field: reason_code
+  categorical: [action]
+
+rules_dir: plugins/stock_ledger/rules   # none: the new code must do exactly what the old code does
+
+approvals:
+  approver_label: Warehouse manager

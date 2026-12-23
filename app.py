@@ -221,6 +221,10 @@ def start_run(
     if mode not in {"SHADOW", "PRODUCTION"}:
         raise HTTPException(status_code=422, detail=f"Unsupported mode '{payload.mode}'")
 
+    if load_project().folder_only:
+        raise HTTPException(status_code=422, detail="This project's code is a program in another language, which a run cannot "
+                                                    "build. Check the finished folder instead (scripts/check_folder.py).")
+
     run_id = payload.run_id or f"run-{uuid.uuid4().hex[:8]}"
     if not rs.valid_run_id(run_id):
         raise HTTPException(status_code=422, detail="run_id must be 1-64 characters of letters, digits, '.', '_' or '-'")

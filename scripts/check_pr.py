@@ -7,7 +7,7 @@ Run by integrations/github/equivgate.yml. The settings are ``.github/equivgate.j
     project         the EquivGate project file, inside the EquivGate checkout (required)
     legacy          the folder with the old code; left out whole, so new code that calls it fails
     folder          the folder the new code imports from (default: the repository itself)
-    entry           file.py:function to call (default: found by name)
+    entry           file.py:function to call, or the file a program starts with (default: found by name)
     server          the file that starts the new web server, for a project with a web app (default: found by name)
     approved_rules  rules a person has approved; the new code must follow them instead of the legacy code
 

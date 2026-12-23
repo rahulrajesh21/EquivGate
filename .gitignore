@@ -1,5 +1,6 @@
 data/*.db
 data/clones/
+data/recordings/
 .venv/
 .env
 __pycache__/

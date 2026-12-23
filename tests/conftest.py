@@ -14,6 +14,7 @@ _SCRATCH = Path(tempfile.mkdtemp(prefix="equivgate-tests-"))
 os.environ.setdefault("EQUIVGATE_DATABASE_URL", f"sqlite:///{_SCRATCH / 'equivgate.db'}")
 os.environ.setdefault("EQUIVGATE_ARTIFACT_DIR", str(_SCRATCH / "artifacts"))
 os.environ.setdefault("EQUIVGATE_WORKSPACE_DIR", str(_SCRATCH / "workspace"))
+os.environ["EQUIVGATE_RECORDINGS_DIR"] = str(_SCRATCH / "recordings")  # never the developer's: they hold real data
 os.environ.setdefault("EQUIVGATE_CLONES_DIR", str(_SCRATCH / "clones"))
 
 os.environ.setdefault("EQUIVGATE_ENV", "dev")

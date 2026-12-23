@@ -10,6 +10,7 @@ Done when:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -227,8 +228,23 @@ def test_the_entry_of_a_rewritten_javascript_program_is_found() -> None:
         "app/engine.py", "execute_notion_action")
     other = {"app/entrypoint.py": run.format("execute") + "\ndef helper(x):\n    return x\n", "app/x.py": run.format("other")}
     assert fc.find_entry(other, project) == ("app/entrypoint.py", "execute")
-    with pytest.raises(fc.FolderError, match="execute_notion_action"):
+    with pytest.raises(fc.FolderError, match="execute_notion_action") as missing:
         fc.find_entry({"app/x.py": run.format("other")}, project)
+    names = str(missing.value).removeprefix("No function named ").split(" at the top level")[0].split(" or ")
+    assert len(names) == len(set(names)) and all(names)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+@pytest.mark.parametrize("closed", ["app/money.py", "app"])
+def test_what_cannot_be_read_is_named_and_never_left_out_quietly(port: Path, closed: str) -> None:
+    path, mode = port / closed, (port / closed).stat().st_mode
+    path.chmod(0)
+    try:
+        with pytest.raises(fc.FolderError, match=f"no permission to read {closed}, so") as error:
+            fc.check_folder(port, "run.py:decide", seed=SEED)
+        assert not isinstance(error.value, fc.NotReady) and "Errno" not in str(error.value)
+    finally:
+        path.chmod(mode)
 
 
 def test_a_broken_sandbox_is_not_blamed_on_the_code(port: Path, monkeypatch: pytest.MonkeyPatch) -> None:

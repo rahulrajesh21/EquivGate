@@ -29,15 +29,18 @@ import re
 import secrets
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from control import recordings as rec
 from control import web_check
 from control.candidates import MAX_CANDIDATE_BYTES, CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from engine.coverage import coverage_summary
 from engine.plugins import PythonFunctionSystem, SystemRunError
+from engine.program import ProgramNotReady, ProgramSpec
 from engine.project import ROOT_DIR, CandidateContract, Project, load_project
 from engine.replay import run_replay
 from engine.sandbox_runner import run_candidate_sandbox
@@ -73,6 +76,7 @@ def call(case, state_path):
 
 _SETTINGS_KEYS = {"project": str, "legacy": str, "folder": str, "entry": str, "server": str,
                   "approved_rules": list}
+_REMOVE_RECORDING = "To leave it out: python scripts/record_use.py remove"
 _SAY_SERVER = f'--server path/to/server.py, or "server" in {SETTINGS} on the default branch'
 _SAY_ENTRY = f'--entry file.py:function, or "entry" in {SETTINGS} on the default branch'
 
@@ -178,15 +182,26 @@ def adds_code(top: Path, root: Path, files: dict[str, str]) -> bool:
     return False
 
 
-def _is_test(rel: str) -> bool:
+def _is_test(rel: str, program: ProgramSpec | None = None) -> bool:
     parts = rel.split("/")
+    if program:  # stock.test.js, stock_test.go, test_stock.cpp: their own main would be built into the program
+        stem = parts[-1].rsplit(".", 1)[0]
+        return stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")) \
+            or any(p in {"tests", "test", "__tests__"} for p in parts[:-1])
     return parts[-1] == "conftest.py" or parts[-1].startswith("test_") or parts[-1].endswith("_test.py") \
         or any(p in {"tests", "test"} for p in parts[:-1])
 
 
 def _legacy_hashes(project: Project) -> tuple[set[str], str | None]:
-    """Hashes of a Python legacy program's files, and its entry file's. Other languages cannot run in the sandbox."""
-    legacy = project.legacy
+    """Hashes of the legacy program's files that the sandbox could run, and its entry file's."""
+    legacy, program = project.legacy, project.candidate.program
+    if program:
+        files = [(rel, path) for rel, path in legacy.hash_entries() if program.is_source(rel) and path.read_bytes().strip()]
+        first = getattr(legacy, "entry", None) or getattr(legacy, "module", "")
+        if isinstance(legacy, PythonFunctionSystem):
+            first = legacy.module.rsplit(".", 1)[-1] + ".py"
+        return ({_sha(path.read_bytes()) for _, path in files},
+                next((_sha(path.read_bytes()) for rel, path in files if rel == first), None))
     if not isinstance(legacy, PythonFunctionSystem):
         return set(), None
     entry = ROOT_DIR / (legacy.module.replace(".", "/") + ".py")
@@ -199,26 +214,52 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+@contextmanager
+def _readable(folder: Path) -> Iterator[None]:
+    """Says which file or folder EquivGate has no permission to read. Leaving it out would hide code from the check."""
+    try:
+        yield
+    except PermissionError as exc:
+        path = Path(exc.filename or folder)
+        name = path.relative_to(folder).as_posix() if path != folder and path.is_relative_to(folder) else str(path)
+        raise FolderError(f"EquivGate has no permission to read {name}, so the code cannot be checked. "
+                          "Allow reading it, then check again") from exc
+
+
+def _unlisted(error: OSError) -> None:
+    """os.walk skips a folder it cannot list without a word."""
+    if isinstance(error, PermissionError):
+        raise error
+
+
 def read_folder(folder: Path, project: Project, leave_out: Sequence[Path] = ()) -> tuple[dict[str, str], dict[str, list[str]]]:
     """The folder's code as a bundle, and what was left out of it and why. ``leave_out``: folders to skip whole."""
-    legacy, legacy_entry = _legacy_hashes(project)
+    legacy = _legacy_hashes(project)
+    with _readable(folder):
+        return _read_folder(folder, project, leave_out, *legacy)
+
+
+def _read_folder(folder: Path, project: Project, leave_out: Sequence[Path], legacy: set[str],
+                 legacy_entry: str | None) -> tuple[dict[str, str], dict[str, list[str]]]:
+    program = project.candidate.program
+    is_code = program.is_source if program else lambda name: name.endswith(".py")
     files: dict[str, str] = {}
     left_out: dict[str, list[str]] = {"legacy_program": [], "legacy_folder": [], "tests": [], "links": [], "not_importable": []}
     legacy_dirs: list[Path] = []  # folders holding a copy of the legacy program
-    for root, dirs, names in os.walk(folder):
+    for root, dirs, names in os.walk(folder, onerror=_unlisted):
         here = Path(root)
         left_out["links"] += [(here / d).relative_to(folder).as_posix() for d in dirs if (here / d).is_symlink()]
         left_out["legacy_folder"] += [(here / d).relative_to(folder).as_posix() for d in dirs if here / d in leave_out]
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")
                          and not (here / d).is_symlink() and here / d not in leave_out)
-        plain = [here / n for n in names if n.endswith(".py") and (here / n).is_file() and not (here / n).is_symlink()]
+        plain = [here / n for n in names if is_code(n) and (here / n).is_file() and not (here / n).is_symlink()]
         if legacy_entry and any(_sha(p.read_bytes()) == legacy_entry for p in plain):
             legacy_dirs.append(here)
         in_legacy = any(here == d or d in here.parents for d in legacy_dirs)
         for name in sorted(names):
             path = here / name
             rel = path.relative_to(folder).as_posix()
-            if name.startswith(".") or not (name.endswith(".py") or is_asset(rel)):
+            if name.startswith(".") or program and name == "package-lock.json" or not (is_code(name) or is_asset(rel)):
                 continue
             if path.is_symlink():  # it could point at anything on this machine
                 left_out["links"].append(rel)
@@ -231,14 +272,14 @@ def read_folder(folder: Path, project: Project, leave_out: Sequence[Path] = ()) 
             if in_legacy and _sha(data) in legacy:
                 left_out["legacy_program"].append(rel)
                 continue
-            if _is_test(rel):
+            if _is_test(rel, program):
                 left_out["tests"].append(rel)
                 continue
             try:
-                name_in_bundle = normalize_path(rel)
+                name_in_bundle = normalize_path(rel, program)
                 if large:
                     raise FolderError(f"{rel} is larger than {MAX_CANDIDATE_BYTES // 1024} KB, so the code cannot be checked")
-                files[name_in_bundle] = data.decode("utf-8-sig" if name.endswith(".py") else "utf-8")
+                files[name_in_bundle] = data.decode("utf-8-sig" if is_code(name) else "utf-8")
             except (CandidateRejected, UnicodeDecodeError):
                 left_out["not_importable"].append(rel)
     return files, {k: v for k, v in left_out.items() if v}
@@ -285,8 +326,25 @@ def _only_passes_on(code: str, name: str) -> bool:
     return False
 
 
+def _find_program(files: dict[str, str], program: ProgramSpec, usual: str, entry: str | None) -> str:
+    """The file a program starts with: the one given, the usual one, one with its name in a folder, or the only one."""
+    if entry:
+        if entry not in files:
+            raise FolderError(f"The entry file {entry} is not among the folder's code: {sorted(files)[:20]}")
+        return entry
+    code = sorted(path for path in files if program.is_source(path))
+    named = [usual] if usual in files else [path for path in code if path.rsplit("/", 1)[-1] == usual.rsplit("/", 1)[-1]]
+    for found in (named, code):
+        if len(found) == 1 or found and not program.needs_entry:  # a build that takes every file has no first one
+            return found[0]
+    raise FolderError(f"Which file starts the program? {'Several are' if named else 'None is'} named {usual}. "
+                      f'Say it with --entry path/to/file, or "entry" in {SETTINGS} on the default branch')
+
+
 def find_entry(files: dict[str, str], project: Project, entry: str | None = None) -> tuple[str, str]:
     """``entry`` is "path/to/file.py:function". Without it, look for the project's or the legacy function's name."""
+    if project.candidate.program:
+        return _find_program(files, project.candidate.program, project.candidate.filename, entry), ""
     if entry:
         path, sep, function = entry.partition(":")
         if not sep or not function.isidentifier():
@@ -296,7 +354,8 @@ def find_entry(files: dict[str, str], project: Project, entry: str | None = None
         return path, function
     legacy = getattr(project.legacy, "function", None) or getattr(project.legacy, "method", None) or ""
     snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", legacy).lower()  # executeOrder, rewritten in Python: execute_order
-    for name in dict.fromkeys((project.candidate.entrypoint, legacy, snake)):
+    names = [name for name in dict.fromkeys((project.candidate.entrypoint, legacy, snake)) if name]
+    for name in names:
         found = [path for path, code in files.items() if path.endswith(".py") and name in _functions(code)]
         if len(found) > 1:  # a server's own wrapper around the function is not a second version of it
             found = [path for path in found if not _only_passes_on(files[path], name)] or found
@@ -313,7 +372,7 @@ def find_entry(files: dict[str, str], project: Project, entry: str | None = None
                    for f in _functions(code, arguments=2) if not f.startswith("_")]
         if len(guesses) == 1:
             return guesses[0]
-    raise FolderError(f"No function named {project.candidate.entrypoint} or {snake} at the top level of any file; "
+    raise FolderError(f"No function named {' or '.join(names)} at the top level of any file; "
                       f"say what to call: {_SAY_ENTRY}")
 
 
@@ -344,7 +403,8 @@ def load_code(root: Path, project: Project, leave_out: Sequence[Path] = (),
     if not files:
         raise FolderError(f"No code to check in {root}" + (f" (left out: {left_out})" if left_out else ""))
     path, function = find_entry(files, project, entry)
-    contract = replace(project.candidate, filename=path, entrypoint=function, signature=f"{function}(case, state_path)")
+    contract = replace(project.candidate, filename=path, entrypoint=function,
+                       **({} if project.candidate.program else {"signature": f"{function}(case, state_path)"}))
     try:
         return check_bundle(files, contract), left_out, contract
     except CandidateRejected as exc:
@@ -355,14 +415,61 @@ def code_sha256(bundle: dict[str, str]) -> str:
     return hashlib.sha256("".join(f"{p}\0{t}\0" for p, t in bundle.items()).encode()).hexdigest()
 
 
+def _field(what: str) -> str:
+    """Where a difference is, without what could be somebody's data: a key can be a name or an id."""
+    parts = [part for part in what.split(" › ") if re.fullmatch(r"[A-Za-z_][A-Za-z_ ]{0,40}", part)]
+    return " › ".join(dict.fromkeys((parts[0], parts[-1]))) if parts else ""
+
+
+def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Path, approved: Sequence[str]) -> dict[str, Any]:
+    cases, numbers, answers = rec.cases_of(project, recorded)
+    if not cases:
+        return {"actions": 0, "same": 0, "different": 0, "as_recorded": None, "differences": [], "error": None}
+    report = run_replay(project, run_id="folder", iteration=0, cases=cases, candidate_code=code, baseline=recorded.start,
+                        clones_dir=tmp / "recorded" / recorded.name, split="recorded", approved_rules=approved)
+    if report["status"] == "SANDBOX_ERROR":
+        return {"error": report["error"]}
+    number_of = {str(case[project.case_id_field]): number for case, number in zip(cases, numbers)}
+    known = [(answer, now) for answer, now in zip(answers, report["legacy_results"]) if isinstance(answer, dict)]
+    return {
+        "actions": report["total"], "same": report["matched"], "different": report["migration_bug_count"],
+        "database_row_differences": report["db_row_mismatch_count"], "held_for_rules": report["regulatory_conflict_count"],
+        "awaiting_rules": sorted(report["awaiting_rules"]), "not_replayed": len(recorded.actions()) - len(cases),
+        "as_recorded": sum(not project.comparison.differing_fields(was, now) for was, now in known) if len(known) == len(cases) else None,
+        "differences": [{"action": number_of[str(bug["case_id"])], "part": "result", "what": field,
+                         "old": (bug["expected"] or {}).get(field), "new": (bug["actual"] or {}).get(field)}
+                        for bug in report["migration_bugs"][:MAX_DETAILS] for field in (bug["fields"] or ["no result"])]
+                       + [{"action": None, "part": "database", "what": " › ".join((row["table"], *sorted(
+                              k for k in {**(row["expected"] or {}), **(row["actual"] or {})}
+                              if (row["expected"] or {}).get(k) != (row["actual"] or {}).get(k))[:1])),
+                           "old": row["expected"], "new": row["actual"]} for row in report["db_row_diffs"][:MAX_DETAILS]],
+        "error": None}
+
+
+def _recorded(recorded: rec.Recording, found: dict[str, Any], values: bool) -> dict[str, Any]:
+    """What a check says about a replay. Real people's data is in the values, so they are only for the person who asks
+    for them on this computer; the report, the card and the agents get counts and names of fields."""
+    out = {"name": recorded.name, "kind": recorded.kind, "recorded_at": recorded.recorded_at, "actions": 0, "same": 0, "different": 0,
+           "database_row_differences": 0, "held_for_rules": 0, "awaiting_rules": [], "not_replayed": 0, "as_recorded": None, "first": [], **found}
+    differences = out.pop("differences", [])
+    out["first"] = [{"action": d["action"], "part": d["part"], "what": d["what"] if d["part"] == "result" else _field(d["what"])}
+                    for d in differences]
+    if values:
+        out["values"] = differences
+    elif out["error"]:
+        out["error"] = "The new code stopped during the replay. What it said is not shown, because it can hold real data."
+    return out
+
+
 def check_folder(folder: str | Path, entry: str | None = None, project: Project | None = None,
                  seed: int | None = None, leave_out: Sequence[Path] = (),
                  approved_rules: Sequence[str] = (), rejected_rules: Sequence[str] = (),
-                 server: str | None = None) -> dict[str, Any]:
+                 server: str | None = None, show_recorded: bool = False) -> dict[str, Any]:
     """Run the legacy code and the folder's code on the same cases and say whether they behave the same.
 
     Cases under a rule in ``approved_rules`` must follow that rule instead of the legacy code; cases under one in
-    ``rejected_rules`` must do what the legacy code does. ``server`` is the file that starts the new web server."""
+    ``rejected_rules`` must do what the legacy code does. ``server`` is the file that starts the new web server.
+    The project's recordings of real use are replayed too; ``show_recorded`` puts values from them in the result."""
     project = project or load_project()
     web = web_check.WebSpec.of(project)
     root = Path(folder).expanduser().resolve()
@@ -375,8 +482,8 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     if unknown:
         raise FolderError(f"Unknown approved rules {unknown}; the project has {sorted(project.rules)}")
     bundle, left_out, contract = load_code(root, project, leave_out, entry)
-    path, function = contract.filename, contract.entrypoint
-    judged = replace(project, candidate=replace(contract, filename=CALLER, entrypoint="call"),
+    path, function, program = contract.filename, contract.entrypoint, contract.program
+    judged = replace(project, candidate=contract if program else replace(contract, filename=CALLER, entrypoint="call"),
                      rules={rule_id: rule for rule_id, rule in project.rules.items() if rule_id not in rejected_rules})
     if web:
         try:
@@ -386,6 +493,11 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     if CALLER in bundle:
         raise FolderError(f"{CALLER} is a name EquivGate uses; rename that file")
 
+    try:
+        used = rec.recordings(project)
+    except rec.RecordingError as exc:
+        raise NotReady(str(exc)) from exc
+    replays: list[dict[str, Any]] = []
     seed = seed if seed is not None else secrets.randbits(64)
     boundaries = project.required_boundary_cases()
     cases = {
@@ -400,23 +512,35 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
             target = code / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-        (code / CALLER).write_text(_CALLER_CODE % (module_name(path), function), encoding="utf-8")
+        if not program:
+            (code / CALLER).write_text(_CALLER_CODE % (module_name(path), function), encoding="utf-8")
         for name, split in (("training", "train"), ("hidden", "holdout")):
             try:
                 reports[name] = run_replay(judged, run_id="folder", iteration=0, cases=cases[name], candidate_code=code,
                                            clones_dir=Path(tmp) / "clones", split=split, approved_rules=approved_rules,
                                            required_boundary_cases=boundaries if split == "holdout" else None)
+            except ProgramNotReady as exc:
+                raise NotReady(f"The code was not judged: {exc}") from exc
             except SystemRunError as exc:
                 raise NotReady("The legacy code did not run on this machine, so the new code was not judged: "
                                f"{exc}") from exc
-        if any(r["status"] == "SANDBOX_ERROR" for r in reports.values()):
+        ran = all(r["status"] != "SANDBOX_ERROR" for r in reports.values())
+        for recorded in used if ran else []:
+            if recorded.kind == rec.CASES:
+                try:
+                    found = _replay_cases(judged, recorded, code, Path(tmp), approved_rules)
+                except Exception as exc:  # what it says can hold real data
+                    raise NotReady(f"The recording {recorded.name} cannot be replayed: the old code did not run on it "
+                                   f"({type(exc).__name__}). {_REMOVE_RECORDING}") from exc
+                replays.append(_recorded(recorded, found, show_recorded))
+        if not program and not (ran and all(r["error"] is None for r in replays)):
             _require_sandbox(project, Path(tmp))
 
     training, hidden = reports["training"], reports["hidden"]
     inputs = {str(c[project.case_id_field]): {k: v for k, v in c.items() if k != "_case"} for c in cases["training"]}
     result: dict[str, Any] = {
-        "project": project.id, "folder": str(root), "entry": f"{path}:{function}",
-        "entry_module": module_name(path), "files": sorted(bundle), "left_out": left_out,
+        "project": project.id, "folder": str(root), "entry": path if program else f"{path}:{function}",
+        "entry_module": None if program else module_name(path), "files": sorted(bundle), "left_out": left_out,
         "unchanged_legacy_files": sorted(p for p, t in bundle.items() if _sha(t.encode()) in _legacy_hashes(project)[0]),
         "code_sha256": code_sha256(bundle),
         "training": {**_counts(training, project), "legacy_code_run_percent":
@@ -427,13 +551,18 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
                         + training["db_row_diffs"])[:MAX_DETAILS],
         "approved_rules": sorted(set(approved_rules)),
         "rejected_rules": sorted(set(rejected_rules)),
-        "rules_to_approve": sorted({*training["awaiting_rules"], *hidden["awaiting_rules"]}),
+        "rules_to_approve": sorted({*training["awaiting_rules"], *hidden["awaiting_rules"],
+                                    *(rule for r in replays for rule in r["awaiting_rules"])}),
         "web": None,
+        "recorded": replays,
         "error": training.get("error"),
     }
     if web and all(r["status"] != "SANDBOX_ERROR" for r in reports.values()):
         try:
             result["web"] = web_check.check_web(project, web, bundle, str(server), seed)
+            if not result["web"]["error"]:
+                replays += [_recorded(r, web_check.compare_recorded(project, web, bundle, str(server), r), show_recorded)
+                            for r in used if r.kind == rec.REQUESTS]
         except web_check.CannotCompare as exc:
             raise NotReady(str(exc)) from exc
     if any(r["status"] == "SANDBOX_ERROR" for r in reports.values()):
@@ -442,10 +571,13 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     elif result["web"] and result["web"]["error"]:
         result["verdict"] = CANNOT_RUN
         result["error"] = f"The web server {server} did not start:\n{result['web']['error']}"
+    elif stopped := next((r for r in replays if r["error"]), None):
+        result["verdict"] = CANNOT_RUN
+        result["error"] = f"In the replay of real use {stopped['name']}: {stopped['error']}"
     elif any(r["migration_bug_count"] or r["db_row_mismatch_count"] for r in reports.values()) \
-            or web_check.different(result["web"]):
+            or web_check.different(result["web"]) or any(r["different"] or r["database_row_differences"] for r in replays):
         result["verdict"] = BUGS
-    elif any(r["regulatory_conflict_count"] for r in reports.values()):
+    elif any(r["regulatory_conflict_count"] for r in reports.values()) or any(r["held_for_rules"] for r in replays):
         result["verdict"] = NEEDS_APPROVAL
     elif all(r["status"] == "EQUIVALENT" for r in reports.values()):
         result["verdict"] = PASS

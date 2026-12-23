@@ -30,6 +30,7 @@ from engine.plugins import (
     SqliteFileState,
     import_object,
 )
+from engine.program import ProgramSpec, ProgramSystem
 from engine.rules import Rule, load_rules
 
 
@@ -48,9 +49,12 @@ class CandidateContract:
     signature: str
     template: Path | None
     layout: tuple[dict[str, Any], ...] = ()  # optional guidance: which legacy files become which modules
+    program: ProgramSpec | None = None  # the new version is a program in another language; `entrypoint` is then empty
 
     @property
     def entry_module(self) -> str:
+        if self.program:
+            return ""
         parts = self.filename.removesuffix(".py").split("/")
         return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
@@ -61,7 +65,7 @@ class Project:
     config: dict[str, Any]
     rules: dict[str, Rule]
     sha256: str
-    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem | ProgramSystem
     candidate: CandidateContract
     state: SqliteFileState
     inputs: FixtureInputSource
@@ -94,8 +98,16 @@ class Project:
     def approver_label(self) -> str:
         return str((self.config.get("approvals") or {}).get("approver_label", "Approver"))
 
-    def candidate_system(self, code_path: Path) -> SandboxedPythonSystem:
+    @property
+    def folder_only(self) -> bool:
+        """Runs, with their swarm and certificates, know Python candidates and three kinds of legacy system. A program in
+        any other language is checked as a finished folder (control/folder_check.py)."""
+        return self.candidate.program is not None or isinstance(self.legacy, ProgramSystem)
+
+    def candidate_system(self, code_path: Path) -> SandboxedPythonSystem | ProgramSystem:
         """code_path: a directory holding the candidate's modules, or the entry module alone."""
+        if self.candidate.program:
+            return ProgramSystem(self.candidate.program, Path(code_path), self.candidate.filename, self.case_id_field)
         return SandboxedPythonSystem(Path(code_path), self.candidate.entrypoint, entry_module=self.candidate.entry_module)
 
     def case_key_tables(self) -> dict[str, str]:
@@ -152,6 +164,13 @@ def _require(config: dict[str, Any], dotted: str) -> Any:
     return node
 
 
+def _program(config: dict[str, Any], where: str) -> ProgramSpec:
+    try:
+        return ProgramSpec.from_config(config, where)
+    except ValueError as exc:
+        raise ProjectConfigError(str(exc)) from exc
+
+
 def _project_hash(config: dict[str, Any], rules: dict[str, Rule]) -> str:
     material = {"config": config, "rules": {rid: r.sha256 for rid, r in sorted(rules.items())}}
     return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()
@@ -160,26 +179,37 @@ def _project_hash(config: dict[str, Any], rules: dict[str, Rule]) -> str:
 def _build(path: Path) -> Project:
     config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     for key in ("id", "case.id_field", "systems.legacy", "systems.candidate.filename",
-                "systems.candidate.entrypoint", "state.baseline", "state.tables", "inputs.train",
+                "state.baseline", "state.tables", "inputs.train",
                 "inputs.holdout_generator", "comparison.outputs.fields", "rules_dir"):
         _require(config, key)
     legacy_type = config["systems"]["legacy"].get("type", "python_function")
-    if legacy_type not in {"python_function", "java_method", "node_function"}:
+    if legacy_type not in {"python_function", "java_method", "node_function", "program"}:
         raise ProjectConfigError(
             f"Adapter type '{legacy_type}' is not available in this build "
-            f"(expected python_function, java_method, or node_function)"
+            f"(expected python_function, java_method, node_function, or program)"
         )
-    for sys_type, expected in ((config["systems"]["candidate"].get("type", "sandboxed_python"), "sandboxed_python"),
-                               (config["state"].get("type", "sqlite_file"), "sqlite_file")):
-        if sys_type != expected:
-            raise ProjectConfigError(f"Adapter type '{sys_type}' is not available in this build (expected {expected})")
+    for sys_type, expected in ((config["systems"]["candidate"].get("type", "sandboxed_python"), ("sandboxed_python", "program")),
+                               (config["state"].get("type", "sqlite_file"), ("sqlite_file",))):
+        if sys_type not in expected:
+            raise ProjectConfigError(f"Adapter type '{sys_type}' is not available in this build (expected {' or '.join(expected)})")
+    new_program = config["systems"]["candidate"].get("type") == "program"
+    if new_program and config.get("web"):
+        raise ProjectConfigError("The web section needs new code in Python: other servers cannot be compared yet")
+    if not new_program:
+        _require(config, "systems.candidate.entrypoint")
 
     def resolve(p: str | None) -> Path | None:
         return (ROOT_DIR / p) if p else None
 
     legacy_cfg = config["systems"]["legacy"]
-    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
-    if legacy_type == "java_method":
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem | ProgramSystem
+    if legacy_type == "program":
+        for key in ("systems.legacy.code_dir", "systems.legacy.filename"):
+            _require(config, key)
+        legacy = ProgramSystem(_program(legacy_cfg, "systems.legacy"), ROOT_DIR / legacy_cfg["code_dir"],
+                               str(legacy_cfg["filename"]), str(config["case"]["id_field"]),
+                               dict(legacy_cfg.get("params") or {}))
+    elif legacy_type == "java_method":
         for key in ("systems.legacy.main_class", "systems.legacy.method", "systems.legacy.code_dir"):
             _require(config, key)
         code_dir = resolve(legacy_cfg.get("code_dir"))
@@ -213,7 +243,11 @@ def _build(path: Path) -> Project:
     cand = config["systems"]["candidate"]
     filename = str(cand["filename"])
     parts = filename.split("/")
-    if (not filename.endswith(".py") or filename.startswith("/")
+    program = _program(cand, "systems.candidate") if new_program else None
+    if program:
+        if filename.startswith("/") or ".." in parts or not program.is_source(filename):
+            raise ProjectConfigError(f"systems.candidate.filename '{filename}' must be a relative path of a source file")
+    elif (not filename.endswith(".py") or filename.startswith("/")
             or not all(p.isidentifier() for p in [*parts[:-1], parts[-1].removesuffix(".py")])):
         raise ProjectConfigError(
             f"systems.candidate.filename '{filename}' must be a relative .py path of importable names"
@@ -229,8 +263,10 @@ def _build(path: Path) -> Project:
         sha256=_project_hash(config, rules),
         legacy=legacy,
         candidate=CandidateContract(
-            filename=filename, entrypoint=cand["entrypoint"],
-            signature=cand.get("signature", f"{cand['entrypoint']}(case, state_path)"),
+            filename=filename, entrypoint="" if program else cand["entrypoint"],
+            signature=str(cand.get("signature") or ("a program that reads one JSON action per line and prints one JSON result per line"
+                                                    if program else f"{cand['entrypoint']}(case, state_path)")),
+            program=program,
             template=resolve(cand.get("template")),
             layout=tuple(dict(item) for item in layout),
         ),
