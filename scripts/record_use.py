@@ -3,13 +3,15 @@
     python scripts/record_use.py web     --project P --database DB --server http://localhost:4200 [--port 4300]
     python scripts/record_use.py program --project P --database DB --name NAME -- COMMAND ...
     python scripts/record_use.py add     --project P --database DB actions.jsonl
+    python scripts/record_use.py simulate --project P [--actions 400] [--seed 1] [--name simulated]
     python scripts/record_use.py list    --project P
-    python scripts/record_use.py show    --project P NAME NUMBER
+    python scripts/record_use.py show    --project P NAME [NUMBER]
     python scripts/record_use.py remove  --project P NAME
 
 DB is the database the old app uses; it is only read. ``web`` gives a second address to the old app: use the app there
 until you press Ctrl-C. ``program`` runs the old command as always, and can stand in its place. ``add`` takes actions
-the old app already logged, with DB as it was before the first one. Recordings hold real data and stay in
+the old app already logged, with DB as it was before the first one. ``simulate`` needs no people: made-up ones use the old
+app, as ``web.use`` in the project file says. ``show`` lists what was done, or everything about one action. Recordings hold real data and stay in
 data/recordings on this computer.
 """
 
@@ -21,6 +23,7 @@ import signal
 import sys
 import threading
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -59,12 +62,39 @@ def _web(project: Project, args: argparse.Namespace) -> int:
     return 0
 
 
+def _simulate(project: Project, args: argparse.Namespace) -> int:
+    from control.simulated_use import simulate
+
+    done = simulate(project, args.actions, args.seed, args.name, args.database, lambda line: print(line, flush=True))
+    print(f"Recorded {done.actions} actions of simulated people, who used {len(done.used)} different things in the old app (seed {args.seed}).")
+    if done.lost:
+        print(f"{done.lost} requests were not recorded: no answer, too large or compressed.")
+    for place in done.crashes:
+        print(f"The old app crashed and was started again: {place}")
+    return 0
+
+
+def _line(number: int, action: dict) -> str:
+    """One line of a log: who did what, and what the old app answered."""
+    if "method" not in action:
+        return f"{number:5}  {action['line'][:160]}"
+    who = "somebody" if action["as"] is None else f"person {action['as']}"
+    body = action["body"].get("text", "a file") if action["body"] != {"text": ""} else ""
+    if "x-www-form-urlencoded" in (action.get("type") or ""):
+        body = ", ".join(f"{name}={'***' if rec.PASSWORD_FIELD.search(name) else value}" for name, value in parse_qsl(body))
+    elif "multipart" in (action.get("type") or ""):
+        body = "a file"
+    answer = action["answer"]
+    return (f"{number:5}  {who:<10} {action['method']:<5} {unquote(action['path'])}" + (f"  [{body[:120]}]" if body else "")
+            + f"  -> {answer['status']}" + (f" {answer['location']}" if answer.get("location") else ""))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv[argv.index("--") + 1:] if "--" in argv else []
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     todo = parser.add_subparsers(dest="todo", required=True)
-    parsers = {name: todo.add_parser(name) for name in ("web", "program", "add", "list", "show", "remove")}
+    parsers = {name: todo.add_parser(name) for name in ("web", "program", "add", "simulate", "list", "show", "remove")}
     for name, sub in parsers.items():
         sub.add_argument("--project", help="project.yaml (default: EQUIVGATE_PROJECT)")
         if name in {"web", "program", "add"}:
@@ -75,7 +105,11 @@ def main(argv: list[str] | None = None) -> int:
     parsers["web"].add_argument("--server", required=True)
     parsers["web"].add_argument("--port", type=int, default=0, help="for the address to use while recording (default: a free one)")
     parsers["add"].add_argument("actions", type=Path)
-    parsers["show"].add_argument("number", type=int)
+    parsers["show"].add_argument("number", type=int, nargs="?")
+    parsers["simulate"].add_argument("--actions", type=int, default=400, help="how many to record, over all the days (default: 400)")
+    parsers["simulate"].add_argument("--seed", type=int, default=1, help="another number gives other people and actions")
+    parsers["simulate"].add_argument("--name", default="simulated", help="the recordings are NAME-1, NAME-2, ...")
+    parsers["simulate"].add_argument("--database", type=Path, help="what the first day starts with (default: the project's sample data)")
     args = parser.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
     if (args.todo == "program") != bool(command):
         parser.error("the old command goes after --, and only with program")
@@ -83,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         project = load_project(args.project)
         if args.todo == "web":
             return _web(project, args)
+        if args.todo == "simulate":
+            return _simulate(project, args)
         if args.todo == "program":
             status, said = rec.run_program(project, args.database, command, args.name)
             print(said, file=sys.stderr)
@@ -95,12 +131,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Removed {args.name}")
         elif args.todo == "show":
             actions = rec.recording(project, args.name).actions()
+            if args.number is None:
+                print("\n".join(_line(number, action) for number, action in enumerate(actions, 1)))
+                return 0
             if not 1 <= args.number <= len(actions):
                 raise rec.RecordingError(f"{args.name} has {len(actions)} actions")
             print(json.dumps(actions[args.number - 1], indent=2, ensure_ascii=False))
         else:
             found = rec.recordings(project)
-            print("\n".join(f"{r.name}  {len(r.actions())} {r.kind}, {r.recorded_at}" for r in found) or "No recordings")
+            print("\n".join(f"{r.name}  {len(r.actions())} {r.kind}, {r.recorded_at}{', simulated' if r.simulated else ''}" for r in found) or "No recordings")
     except (rec.RecordingError, ProjectConfigError, OSError) as exc:
         print(f"Cannot do this: {exc}", file=sys.stderr)
         return 2

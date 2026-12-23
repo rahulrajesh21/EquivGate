@@ -8,7 +8,7 @@ import { many, percent } from './words';
 
 const SIDES = { new: 'New code', old: 'Old code' } as const;
 type Which = keyof typeof SIDES;
-const BY = { given: 'given', hidden: 'hidden', recorded: 'real use' } as const;
+const BY = { given: 'given', hidden: 'hidden', recorded: 'recorded use' } as const;
 
 const WANTED = {
   all: () => true,

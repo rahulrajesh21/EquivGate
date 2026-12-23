@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +62,7 @@ class Recording:
     folder: Path
     kind: str
     recorded_at: str
+    simulated: bool = False  # by people who do not exist (control.simulated_use)
 
     @property
     def name(self) -> str:
@@ -76,10 +77,15 @@ class Recording:
             return [json.loads(line) for line in lines if line.endswith("\n")]  # not half a line of a recorder that stopped
 
 
+def use_of(replay: Mapping[str, Any]) -> str:
+    """What to call the recorded use in a check's result."""
+    return "simulated use" if replay.get("simulated") else "real use"
+
+
 def _read(folder: Path) -> Recording:
     try:
         about = json.loads((folder / "recording.json").read_text(encoding="utf-8"))
-        return Recording(folder, about["kind"], about["recorded_at"])
+        return Recording(folder, about["kind"], about["recorded_at"], bool(about.get("simulated")))
     except (OSError, ValueError, KeyError) as exc:
         raise RecordingError(f"The recording {folder} is damaged ({type(exc).__name__}); remove the folder") from exc
 
@@ -102,9 +108,10 @@ def remove(project: Project, name: str) -> None:
 
 
 def create(project: Project, database: Path, kind: str, name: str | None = None,
-           prepare: Callable[[Path], None] | None = None) -> Recording:
-    """A new, empty recording that starts with a copy of ``database`` as it is now. ``prepare`` may change the copy."""
-    now = datetime.now(timezone.utc)
+           prepare: Callable[[Path], None] | None = None, at: datetime | None = None, simulated: bool = False) -> Recording:
+    """A new, empty recording that starts with a copy of ``database`` as it is now. ``prepare`` may change the copy.
+    ``at`` is the moment it is in the old app, if that is not the real one."""
+    now = at or datetime.now(timezone.utc)
     name = name or datetime.now().strftime("%Y-%m-%d-%H%M%S")
     if not re.fullmatch(r"\w[\w.-]{0,80}", name):
         raise RecordingError(f"A recording's name has only letters, digits, '.', '_' and '-', not {name!r}")
@@ -122,7 +129,8 @@ def create(project: Project, database: Path, kind: str, name: str | None = None,
         if prepare:
             prepare(unfinished / "start.db")
         (unfinished / "actions.jsonl").touch(0o600)
-        about = {"project": project.id, "kind": kind, "recorded_at": now.isoformat(timespec="seconds")}
+        about = {"project": project.id, "kind": kind, "recorded_at": now.isoformat(timespec="seconds"),
+                 **({"simulated": True} if simulated else {})}
         (unfinished / "recording.json").write_text(json.dumps(about) + "\n", encoding="utf-8")
         unfinished.rename(folder)
     finally:
@@ -349,7 +357,8 @@ class Recorder:
     One request at a time, so that the recording has them in the order in which the old server did them. Users always
     get the old server's answer, also when it cannot be written down."""
 
-    def __init__(self, project: Project, server: str, database: Path, port: int = 0, name: str | None = None) -> None:
+    def __init__(self, project: Project, server: str, database: Path, port: int = 0, name: str | None = None,
+                 at: datetime | None = None, simulated: bool = False) -> None:
         if not project.config.get("web"):
             raise RecordingError(f"{project.id} has no web section, so a recording of its web server could not be replayed")
         to = urlsplit(server if "//" in server else f"http://{server}")
@@ -404,7 +413,7 @@ class Recorder:
             raise RecordingError(f"Port {port} is taken: {exc}") from exc
         self.url = f"http://localhost:{self._http.server_address[1]}"
         try:
-            self.recording = create(project, database, REQUESTS, name, self.passwords.prepare)
+            self.recording = create(project, database, REQUESTS, name, self.passwords.prepare, at, simulated)
         except BaseException:
             self._http.server_close()
             raise

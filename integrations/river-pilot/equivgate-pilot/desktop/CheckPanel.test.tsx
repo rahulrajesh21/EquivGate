@@ -240,6 +240,20 @@ it('shows the replay of real use by counts and places, without values', async ()
   expect(text()).not.toContain('Only hidden cases showed the difference');
 });
 
+it('never calls simulated people real ones', async () => {
+  const replay = { name: 'office', actions: 8, same: 8, different: 0, database_row_differences: 0, held_for_rules: 0, first: [], error: null };
+  const made_up = { ...replay, name: 'simulated-1', simulated: true };
+  stored = { '/work/app': [made('check-1', {}, { recorded: [made_up] })] };
+  await draw(thread('t', 'equivgate-pass'));
+  expect(text()).toContain('Simulated use replayed8All the same');
+  expect(text()).not.toContain('Real use');
+  await tab('Tests');
+  expect(text()).toContain('simulated-1 by simulated people8 of 8 the same');
+  stored = { '/work/app': [made('check-2', {}, { recorded: [replay, made_up] })] };
+  await draw(thread('u', 'equivgate-pass'));
+  expect(text()).toContain('Recorded use replayed16All the same');
+});
+
 it('shows values of another type that read the same, and never a difference without them', async () => {
   const row = { table: 'notes', primary_key: 'n1', expected: { pins: 1, title: 'a' }, actual: { pins: '1', title: 'a' } };
   stored = { '/work/app': [made('check-1', { verdict: 'BUGS' }, { verdict: 'BUGS', differences: [row] })] };
@@ -376,7 +390,7 @@ it('shows which functions ran and which did not', async () => {
   // the file with something that did not run is first
   expect(functions()).toEqual([
     'export_csv line 7Not checked',
-    'get_age line 7All lines · given, real use',
+    'get_age line 7All lines · given, recorded use',
     'save line 76 of 10 lines · hidden',
   ]);
   await press('Not checked 1');
@@ -391,7 +405,7 @@ it('shows which functions ran and which did not', async () => {
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
   await type('GET_');
-  expect(functions()).toEqual(['get_age line 7All lines · given, real use']);
+  expect(functions()).toEqual(['get_age line 7All lines · given, recorded use']);
   expect(host.querySelector<HTMLDetailsElement>('.equivgate-file')?.open).toBe(true);
   await type('nothing like it');
   expect(text()).toContain('No function fits');

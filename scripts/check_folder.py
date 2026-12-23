@@ -21,6 +21,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from control import folder_check as fc  # noqa: E402
+from control import recordings as rec  # noqa: E402
 from control.what_ran import said  # noqa: E402
 from engine.project import ProjectConfigError, load_project  # noqa: E402
 
@@ -76,7 +77,7 @@ def render(result: dict[str, Any]) -> str:
     for used in result.get("recorded") or []:
         if used["error"]:
             continue
-        lines.append(f"Real use, {used['name']}: {used['same']}/{used['actions']} recorded actions the same"
+        lines.append(f"{rec.use_of(used).capitalize()}, {used['name']}: {used['same']}/{used['actions']} recorded actions the same"
                      + (f", {used['database_row_differences']} database row differences" if used["database_row_differences"] else "")
                      + (f"; {used['held_for_rules']} held for a rule" if used["held_for_rules"] else "")
                      + (f"; {used['not_replayed']} not replayed (not JSON, or an id that came before)" if used["not_replayed"] else ""))
@@ -113,7 +114,7 @@ def render(result: dict[str, Any]) -> str:
             lines += [f"    {line}" for line in said(diff.get("ran"))]
     real = [used for used in result.get("recorded") or [] if used["first"]]
     for used in real:
-        lines += ["", f"First differences in the real use {used['name']}:"]
+        lines += ["", f"First differences in the {rec.use_of(used)} {used['name']}:"]
         for i, diff in enumerate(used["first"]):
             where = f"action {diff['action']}" + (f", {diff['asked']}" if diff.get("asked") else "") if diff["action"] else "at the end"
             values = used["values"][i] if "values" in used else None

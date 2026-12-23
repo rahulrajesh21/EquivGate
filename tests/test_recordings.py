@@ -345,7 +345,7 @@ def test_a_bug_that_only_real_use_shows_is_found_and_no_real_value_is_told(stock
     told = json.dumps([result, card], ensure_ascii=False)
     for secret in ("Anna", "0171", "CARD-9"):
         assert secret not in told
-    assert "Only recorded real use showed it" in card["context"] and "action 1, result (average_cost_cents)" in card["context"]
+    assert "Only the recorded use showed it" in card["context"] and "action 1, result (average_cost_cents)" in card["context"]
 
     asked = [str(port), "--project", str(STOCK)]
     assert check_folder.main(asked) == 1
