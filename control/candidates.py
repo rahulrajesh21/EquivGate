@@ -29,6 +29,7 @@ from control import db
 from control.runs import APPROVED, CREATED, GENERATING, VERIFYING, valid_run_id
 from engine import ledger
 from engine.artifacts import ArtifactStore
+from engine.program import ProgramSpec
 from engine.project import CandidateContract, load_project
 from engine.sandbox_runner import ASSET_SUFFIXES
 
@@ -55,13 +56,20 @@ def run_workspace(run_id: str, root: Path | None = None) -> Path:
     return (root or WORKSPACE_ROOT) / run_id
 
 
-def normalize_path(path: str) -> str:
-    """A bundle path: relative, forward slashes; a module (.py, importable parts) or a frontend asset."""
+def normalize_path(path: str, program: ProgramSpec | None = None) -> str:
+    """A bundle path: relative, forward slashes; a module (.py, importable parts) or a frontend asset. For a
+    ``program``: any of its source files or an asset, wherever it is."""
     if not isinstance(path, str) or not path or "\\" in path or "\x00" in path:
         raise CandidateRejected(f"Invalid candidate file path {path!r}")
     pure = PurePosixPath(path)
     if pure.is_absolute() or any(part in {"", ".", ".."} for part in path.split("/")):
         raise CandidateRejected(f"Candidate file path {path!r} must be relative, without '.' or '..'")
+    if program:
+        if not (program.is_source(path) or is_asset(path)):
+            raise CandidateRejected(f"Candidate file {path!r} must be one of {', '.join(program.sources)}")
+        if not path.isprintable():
+            raise CandidateRejected(f"Invalid candidate file path {path!r}")
+        return pure.as_posix()
     if is_asset(path):
         if len(pure.parts) < 2 or pure.parts[0].endswith(".py"):
             raise CandidateRejected(f"Frontend file {path!r} must sit in a folder, e.g. web/{pure.name}")
@@ -100,7 +108,7 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
     out: dict[str, str] = {}
     total = 0
     for raw_path, code in files.items():
-        path = normalize_path(raw_path)
+        path = normalize_path(raw_path, contract.program)
         if path in out:
             raise CandidateRejected(f"Candidate file {path!r} appears twice")
         if not isinstance(code, str):
@@ -109,7 +117,7 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
         total += size
         if size > MAX_CANDIDATE_BYTES:
             raise CandidateRejected(f"Candidate file {path!r} exceeds {MAX_CANDIDATE_BYTES} bytes")
-        if is_asset(path):
+        if contract.program or is_asset(path):
             out[path] = code
             continue
         try:
@@ -127,7 +135,7 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
         raise CandidateRejected(
             f"Candidate must include its entry module {contract.filename} defining {contract.signature}"
         )
-    modules = [module_name(p) for p in out if not is_asset(p)]
+    modules = [] if contract.program else [module_name(p) for p in out if not is_asset(p)]
     if len(set(modules)) != len(modules):
         raise CandidateRejected("Two candidate files map to the same module name")
     return dict(sorted(out.items()))

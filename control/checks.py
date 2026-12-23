@@ -121,6 +121,24 @@ def _web_counts(web: dict[str, Any] | None) -> str:
     return f" {said}, and " + ("the page does not look or work the same." if screens else "the page is the same.")
 
 
+def _real_use(result: dict[str, Any]) -> str:
+    """Counts and names of fields only: the agents read this card, and recordings hold real people's data."""
+    said = ""
+    for used in result.get("recorded") or []:
+        rows = used["database_row_differences"]
+        if not used["different"] and not rows:
+            held = used["held_for_rules"]
+            said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
+                     + (f", and {held} are held for a rule." if held else "."))
+            continue
+        places = "; ".join(dict.fromkeys(
+            (f"action {f['action']}, " if f["action"] else "") + f["part"] + (f" ({f['what']})" if f["what"] else "") for f in used["first"]))
+        said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
+                 + (f", and {rows} database rows differ" if rows else "") + f". First differences: {places}. "
+                 "The values are real data, so they are not shown here.")
+    return said
+
+
 def _table(result: dict[str, Any]) -> str:
     """The report's counts for the card, as a Markdown table."""
     training, hidden, web = result["training"], result["hidden"], result.get("web")
@@ -147,7 +165,7 @@ def decision(check: dict[str, Any]) -> dict[str, Any] | None:
         return None
     asked = _judged(result)
     if asked and result["verdict"] != fc.CANNOT_RUN:
-        asked["context"] += f"\n\n{_table(result)}"
+        asked["context"] += f"{_real_use(result)}\n\n{_table(result)}"
     return asked and {"about": result["code_sha256"], **asked}
 
 
@@ -179,7 +197,7 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
         asked, used = web["requests"], web["page"]
         ran += (f" It also sent {asked['training']['cases'] + asked['hidden']['cases']} requests to both web servers"
                 f" and did {used['training']['cases'] + used['hidden']['cases']} steps on the old and the new page, side by side.")
-    held = training["held_for_rules"] + hidden["held_for_rules"]
+    held = training["held_for_rules"] + hidden["held_for_rules"] + sum(r["held_for_rules"] for r in result.get("recorded") or [])
     rules = ", ".join(result["rules_to_approve"])
     approved = ", ".join(result.get("approved_rules") or [])
     said = "".join(f"\n\nApproved rule {r['id']}: {r['title']}. {r['text']}" for r in result.get("rules") or []
@@ -215,6 +233,7 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
     if verdict == fc.BUGS:
         found = training["bugs"] + hidden["bugs"]
         rows = training["database_row_differences"] + hidden["database_row_differences"]
+        only_real = not (found or rows or fc.web_check.different(web))
         examples = "\n\n".join([_difference(d, "expected" if approved else "old") for d in result["differences"][:3]]
                                + [_web_difference(d) for d in (web or {}).get("differences", [])[:3]])
         engine = f" {found} cases and {rows} database rows differ." if found or rows or not web else " The cases are the same."
@@ -226,18 +245,21 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
                 "context": f"{ran}{engine}{_web_counts(web)}"
                            + (f" The {held} cases under {rules} are not counted: the rule is undecided." if held else "")
                            + (f"\n\nExamples{'' if web else ' from the training cases'}:\n\n```\n{examples}\n```" if examples else
+                              " Only recorded real use showed it." if only_real else
                               " Only hidden cases showed it, so there is no example: compare the old and the new code.")
                            + said}
     if verdict == fc.CANNOT_RUN:
         error = str(result["error"] or "").strip() or "no error message"
         did = (f"EquivGate started the new web server `{web['server']}`" if web and web["error"] else
                f"EquivGate called `{result['entry']}` with a case and the path of a database")
+        shown = (f"{did}, and it failed:\n\n```\n{_clip(error.splitlines()[-1], 300)}\n```\n\nThe end of the traceback:"
+                 f"\n\n```\n{_clip(error[-1200:], 1200)}\n```")
+        if result.get("entry_module", "") is None:  # a program: its error begins with what went wrong
+            shown = f"EquivGate built and started the new program (`{result['entry']}`), and it failed:\n\n```\n{_clip(error, 1200)}\n```"
         return {"question": "EquivGate: the new code did not run. Send it back?",
                 "options": ["Fix it", "Leave it as it is"], "recommendation": "Fix it",
                 "blocked_on": "Decide whether the team fixes this.",
-                "context": f"{did}, and it failed:"
-                           f"\n\n```\n{_clip(error.splitlines()[-1], 300)}\n```\n\nThe end of the traceback:"
-                           f"\n\n```\n{_clip(error[-1200:], 1200)}\n```"}
+                "context": shown}
     return None
 
 

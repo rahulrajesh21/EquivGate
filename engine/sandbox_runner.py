@@ -172,11 +172,10 @@ def _run_local(workdir: str, stdin_text: str, timeout_seconds: int) -> subproces
 # ---------------------------------------------------------------------------
 
 
-def docker_command(workdir: str, container_name: str, harness: str = _SUBPROCESS_HARNESS) -> list[str]:
-    """Build the `docker run` invocation for one candidate execution."""
-    image = os.getenv("EQUIVGATE_SANDBOX_IMAGE") or DEFAULT_IMAGE
+def docker_base(container_name: str) -> list[str]:
+    """`docker run` with everything taken away that untrusted code does not need. Mounts, image and command follow."""
     runtime = os.getenv("EQUIVGATE_SANDBOX_RUNTIME")
-    cmd = [
+    return [
         "docker",
         "run",
         "--rm",
@@ -204,15 +203,19 @@ def docker_command(workdir: str, container_name: str, harness: str = _SUBPROCESS
         "/tmp:rw,noexec,nosuid,size=16m",
         "--env-file",
         os.devnull,  # explicit: no environment variables are passed through
+        *(["--runtime", runtime] if runtime else []),
+    ]
+
+
+def docker_command(workdir: str, container_name: str, harness: str = _SUBPROCESS_HARNESS) -> list[str]:
+    """Build the `docker run` invocation for one candidate execution."""
+    return [
+        *docker_base(container_name),
         "-v",
         f"{workdir}:{CONTAINER_WORKDIR}:rw",
         "-w",
         CONTAINER_WORKDIR,
-    ]
-    if runtime:
-        cmd += ["--runtime", runtime]
-    cmd += [
-        image,
+        os.getenv("EQUIVGATE_SANDBOX_IMAGE") or DEFAULT_IMAGE,
         "python",
         "-I",
         "-B",
@@ -221,7 +224,6 @@ def docker_command(workdir: str, container_name: str, harness: str = _SUBPROCESS
         f"{CONTAINER_WORKDIR}/{CANDIDATE_DIR}",
         f"{CONTAINER_WORKDIR}/{STATE_FILE}",
     ]
-    return cmd
 
 
 def docker_env() -> dict[str, str]:

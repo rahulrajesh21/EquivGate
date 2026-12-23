@@ -1,0 +1,239 @@
+[
+  {
+    "move_id": "MV-101",
+    "action": "RECEIVE",
+    "sku": "BOLT-8",
+    "quantity": 100,
+    "unit_cost_cents": 13,
+    "case_id": "C-1"
+  },
+  {
+    "move_id": "MV-102",
+    "action": "RECEIVE",
+    "sku": "bolt-8 ",
+    "quantity": 3,
+    "unit_cost_cents": 99,
+    "case_id": "C-2"
+  },
+  {
+    "move_id": "MV-103",
+    "action": "RECEIVE",
+    "sku": "ROPE-10",
+    "quantity": 12,
+    "unit_cost_cents": 700,
+    "case_id": "C-3"
+  },
+  {
+    "move_id": "MV-104",
+    "action": "RECEIVE",
+    "sku": "ROPE-10",
+    "quantity": 5,
+    "unit_cost_cents": 0,
+    "case_id": "C-4"
+  },
+  {
+    "move_id": "MV-105",
+    "action": "RECEIVE",
+    "sku": "NUT-8",
+    "quantity": 0,
+    "unit_cost_cents": 5,
+    "case_id": "C-5"
+  },
+  {
+    "move_id": "MV-106",
+    "action": "RECEIVE",
+    "sku": "NUT-8",
+    "quantity": 10,
+    "unit_cost_cents": -1,
+    "case_id": "C-6"
+  },
+  {
+    "move_id": "MV-107",
+    "action": "RECEIVE",
+    "sku": "NUT-8",
+    "quantity": 10,
+    "case_id": "C-7"
+  },
+  {
+    "move_id": "MV-108",
+    "action": "RECEIVE",
+    "sku": "NUT-8",
+    "quantity": 999994,
+    "unit_cost_cents": 5,
+    "case_id": "C-8"
+  },
+  {
+    "move_id": "MV-109",
+    "action": "RECEIVE",
+    "sku": "NUT-8",
+    "quantity": 999993,
+    "unit_cost_cents": 4,
+    "case_id": "C-9"
+  },
+  {
+    "move_id": "MV-110",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": 1,
+    "case_id": "C-10"
+  },
+  {
+    "move_id": "MV-111",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": 2,
+    "case_id": "C-11"
+  },
+  {
+    "move_id": "MV-112",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": 9,
+    "case_id": "C-12"
+  },
+  {
+    "move_id": "MV-113",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": 5,
+    "case_id": "C-13"
+  },
+  {
+    "move_id": "MV-114",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": 4,
+    "case_id": "C-14"
+  },
+  {
+    "move_id": "MV-115",
+    "action": "SHIP",
+    "sku": "LAMP-2",
+    "quantity": -4,
+    "case_id": "C-15"
+  },
+  {
+    "move_id": "MV-116",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": -10,
+    "note": "Water damage",
+    "case_id": "C-16"
+  },
+  {
+    "move_id": "MV-117",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": 7,
+    "note": "Found behind the shelf",
+    "case_id": "C-17"
+  },
+  {
+    "move_id": "MV-118",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": -158,
+    "note": "Too many",
+    "case_id": "C-18"
+  },
+  {
+    "move_id": "MV-119",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": 0,
+    "note": "Nothing",
+    "case_id": "C-19"
+  },
+  {
+    "move_id": "MV-120",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": -2,
+    "note": "Müller größte Kiste: äöü äöü äöü äöü äöü äöü",
+    "case_id": "C-20"
+  },
+  {
+    "move_id": "MV-121",
+    "action": "ADJUST",
+    "sku": "TAPE-1",
+    "delta": 1,
+    "note": "A \"quoted\" note \\ with\na line and 🌱",
+    "case_id": "C-21"
+  },
+  {
+    "move_id": "MV-122",
+    "action": "ADJUST",
+    "sku": "LAMP-2",
+    "delta": 5,
+    "case_id": "C-22"
+  },
+  {
+    "move_id": "MV-123",
+    "action": "REPRICE",
+    "sku": "LAMP-2",
+    "percent": -7,
+    "case_id": "C-23"
+  },
+  {
+    "move_id": "MV-124",
+    "action": "REPRICE",
+    "sku": "LAMP-2",
+    "percent": 33,
+    "case_id": "C-24"
+  },
+  {
+    "move_id": "MV-125",
+    "action": "REPRICE",
+    "sku": "TAPE-1",
+    "percent": -90,
+    "case_id": "C-25"
+  },
+  {
+    "move_id": "MV-126",
+    "action": "REPRICE",
+    "sku": "TAPE-1",
+    "percent": -91,
+    "case_id": "C-26"
+  },
+  {
+    "move_id": "MV-127",
+    "action": "REPRICE",
+    "sku": "TAPE-1",
+    "percent": 201,
+    "case_id": "C-27"
+  },
+  {
+    "move_id": "MV-128",
+    "action": "REPRICE",
+    "sku": "BOLT-8",
+    "case_id": "C-28"
+  },
+  {
+    "move_id": "MV-129",
+    "action": "COUNT",
+    "sku": "BOLT-8",
+    "quantity": 5,
+    "case_id": "C-29"
+  },
+  {
+    "move_id": "MV-130",
+    "action": "SHIP",
+    "sku": "CABLE-3",
+    "quantity": 5,
+    "case_id": "C-30"
+  },
+  {
+    "move_id": "MV-131",
+    "action": "SHIP",
+    "sku": "rope-10",
+    "quantity": 17,
+    "case_id": "C-31"
+  },
+  {
+    "move_id": "MV-131",
+    "action": "SHIP",
+    "sku": "ROPE-10",
+    "quantity": 1,
+    "case_id": "C-32"
+  }
+]

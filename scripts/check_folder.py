@@ -3,8 +3,9 @@
     python scripts/check_folder.py FOLDER --project plugins/NAME/project.yaml [--entry file.py:function]
                                     [--server file.py]
 
-FOLDER is the folder the code imports from. Needs no server and stores nothing. Exit status: 0 the code behaves
-the same, 1 it does not, 2 it could not be checked, 3 no bugs, but cases under an unapproved rule were not judged.
+FOLDER is the folder the code imports from. When the new code is a program in another language, --entry is only its
+file. Needs no server and stores nothing. Exit status: 0 the code behaves the same, 1 it does not, 2 it could not be
+checked, 3 no bugs, but cases under an unapproved rule were not judged.
 """
 
 from __future__ import annotations
@@ -62,7 +63,8 @@ def render(result: dict[str, Any]) -> str:
                          f"{c['database_row_differences']} database row differences"
                          + (f"; {c['held_for_rules']} held for a rule, not judged "
                             f"({c['held_same_as_legacy']} same as legacy)" if c["held_for_rules"] else ""))
-        lines.append(f"The training cases ran {result['training']['legacy_code_run_percent']}% of the legacy lines.")
+        if result["training"]["legacy_code_run_percent"] is not None:
+            lines.append(f"The training cases ran {result['training']['legacy_code_run_percent']}% of the legacy lines.")
     web = result["web"]
     if web and not web["error"]:
         for part, name in (("requests", "requests to the web server"), ("page", "steps on the page")):
@@ -70,6 +72,16 @@ def render(result: dict[str, Any]) -> str:
             lines.append(f"{name.capitalize()}: {given['same']}/{given['cases']} the same, "
                          f"hidden {hidden['same']}/{hidden['cases']}"
                          + (" (a session stops at its first difference)" if part == "page" and (given["different"] or hidden["different"]) else ""))
+    for used in result.get("recorded") or []:
+        if used["error"]:
+            continue
+        lines.append(f"Real use, {used['name']}: {used['same']}/{used['actions']} recorded actions the same"
+                     + (f", {used['database_row_differences']} database row differences" if used["database_row_differences"] else "")
+                     + (f"; {used['held_for_rules']} held for a rule" if used["held_for_rules"] else "")
+                     + (f"; {used['not_replayed']} not replayed (not JSON, or an id that came before)" if used["not_replayed"] else ""))
+        if used["as_recorded"] is not None and used["as_recorded"] < used["actions"]:
+            lines.append(f"  The old app now answers {used['actions'] - used['as_recorded']} of them differently than when they were recorded, "
+                         "for example because of the date or something that was not recorded. The comparison is of both apps now.")
     if result["approved_rules"]:
         lines.append("Approved rules, which replace the legacy behaviour: " + ", ".join(result["approved_rules"]))
     if result["rules_to_approve"]:
@@ -91,7 +103,17 @@ def render(result: dict[str, Any]) -> str:
             lines += [f"  {diff['where']}: {diff['part']}, {diff['what']} is {_short(diff['new'])}, expected {_short(diff['old'])}"]
             if diff["sent"] is not None:
                 lines.append(f"    sent: {_short(diff['sent'])}")
-    if result["verdict"] == fc.BUGS and not result["differences"] and not (web and web["differences"]):
+    real = [used for used in result.get("recorded") or [] if used["first"]]
+    for used in real:
+        lines += ["", f"First differences in the real use {used['name']}:"]
+        for i, diff in enumerate(used["first"]):
+            where = f"action {diff['action']}" if diff["action"] else "at the end"
+            values = used["values"][i] if "values" in used else None
+            lines.append(f"  {where}: {diff['part']}" + (f", {values['what']} is {_short(values['new'])}, expected {_short(values['old'])}"
+                                                         if values else f", {diff['what']}" if diff["what"] else ""))
+    if real and not any("values" in used for used in real):
+        lines.append("  The values are real data. To see them here: --show-recorded")
+    if result["verdict"] == fc.BUGS and not real and not result["differences"] and not (web and web["differences"]):
         lines += ["", "Only hidden cases showed the difference, so there is no example to show: "
                       "the training cases miss this behaviour."]
     return "\n".join(lines)
@@ -101,12 +123,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder")
     parser.add_argument("--project", help="project.yaml to check against (default: EQUIVGATE_PROJECT)")
-    parser.add_argument("--entry", help="what to call, as file.py:function (default: found by name)")
+    parser.add_argument("--entry", help="what to call, as file.py:function, or the file a program starts with (default: found by name)")
     parser.add_argument("--server", help="the file that starts the new web server (default: found by its variables)")
+    parser.add_argument("--show-recorded", action="store_true", help="also print values from recorded real use, which is real data")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = parser.parse_args(argv)
     try:
-        result = fc.check_folder(args.folder, args.entry, load_project(args.project), server=args.server)
+        result = fc.check_folder(args.folder, args.entry, load_project(args.project), server=args.server,
+                                 show_recorded=args.show_recorded)
     except (fc.FolderError, ProjectConfigError, FileNotFoundError) as exc:
         print(f"Cannot check: {exc}", file=sys.stderr)
         return 2

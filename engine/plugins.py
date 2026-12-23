@@ -622,7 +622,7 @@ class FixtureInputSource:
 class LegacyWithParamsOracle:
     """Expected outputs under approved rules: the legacy system re-run with the rules' parameters."""
 
-    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem
+    legacy: Any  # a system with `with_params` and `run_batch_with_coverage`
 
     def expected(self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle) -> list[Observation]:
         return self.expected_with_coverage(cases, rules, state)[0]

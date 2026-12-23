@@ -60,6 +60,18 @@ export interface Rule {
   source: string;
 }
 
+/** Recorded real use of the old app, replayed on both. Never its values: they are real people's data. */
+export interface Replay {
+  name: string;
+  actions: number;
+  same: number;
+  different: number;
+  database_row_differences: number;
+  held_for_rules: number;
+  first: { action: number | null; part: string; what: string }[];
+  error: string | null;
+}
+
 export interface Result {
   code_sha256: string;
   entry: string;
@@ -73,6 +85,7 @@ export interface Result {
   rules?: Rule[];
   approved_rules?: string[];
   web?: Web | null;
+  recorded?: Replay[];
   error: string | null;
   verdict: NonNullable<CheckSummary['verdict']>;
 }

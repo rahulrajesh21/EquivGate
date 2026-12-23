@@ -6,7 +6,7 @@
 
 ## 1. What Is This Project?
 
-**EquivGate** proves that a modernized Python rewrite behaves identically to the legacy system (**Python**, **Java**, or **Node.js**) it replaces—before any cutover happens.
+**EquivGate** proves that a modernized Python rewrite behaves identically to the legacy system (**Python**, **Java**, or **Node.js**) it replaces—before any cutover happens. A finished folder can also be checked from any language to any language: see [Any language to any language](#any-language-to-any-language).
 
 Instead of trusting LLM self-checks or hand-picked unit tests, EquivGate runs the legacy and modern systems side by side on pinned training cases and a hidden per-run holdout set, comparing both outputs and database state row-for-row. It separates **unintended migration bugs** from **planned compliance rule changes** awaiting sign-off, gates production cutover behind role-based human approval, and issues a cryptographically signed (**Ed25519**) certificate backed by an immutable audit ledger.
 
@@ -82,6 +82,7 @@ flowchart LR
         Loan["loan_origination (Java)<br/>rules/FCAD-2026-09-S2.1"]
         Notion["notion_workspace (Node.js + web page)<br/>rules/POLICY-2026-11-S3"]
         Notes["quick_notes (Node.js + web page)<br/>no rule changes"]
+        Stock["stock_ledger (C++ to JavaScript)<br/>finished folders only"]
     end
 
     DB[("Control DB<br/>SQLite dev / Postgres<br/>runs · jobs · ledger · certificates")]
@@ -228,7 +229,7 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 ```
 
 ### Useful Environment Variables
-- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, or `plugins/quick_notes/project.yaml`).
+- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, `plugins/quick_notes/project.yaml`, or `plugins/stock_ledger/project.yaml`).
 - `EQUIVGATE_SWARM_MAX_WORKERS`: default `4` (max `8`).
 - `EQUIVGATE_SWARM_BRAIN`: `llm` (default), `reference` (deterministic Python port for offline demos), or `river` (each task's code is written by a [River Pilot](https://github.com/riverai-org/river-pilot) agent through its CLI; the verifier, holdout and certificate are unchanged). See `swarm/river_pilot.py` for its settings (`EQUIVGATE_RIVER_PILOT_CMD`, `_WORKDIR`, `_TIMEOUT`, `_MODEL`, `_EFFORT`) and `swarm/river-pilot-integration-plan.md` for the plan and the security setup. River Pilot agents can run shell commands: on the same machine as EquivGate, use it with demo plug-ins only.
 - `EQUIVGATE_SWARM_MODEL_TIMEOUT`: seconds a swarm worker waits for one model call (default `600`; writing a large module can take several minutes).
@@ -270,7 +271,77 @@ EquivGate finds the function to call by its name; add `--entry file.py:function`
 
 **Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. So far the notes app is the only project with one. It needs a Node.js server that exports `createServer(dbPath)`, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
 
-**What a pass does not mean.** The check calls the project's main function. It does not compare the smaller functions one by one. On the page it sees only the window of 1280 × 900 pixels in the light colour scheme, in one browser, and only what the steps reach. A pass means no difference was found in the cases that ran; it is not a certificate.
+### Any language to any language
+
+The old code, the new code or both can be a program in any language that this computer can build and run. `plugins/stock_ledger` is the example: a C++ program, checked against its JavaScript rewrite in `tests/stock_port`.
+
+```bash
+.venv/bin/python scripts/check_folder.py tests/stock_port --project plugins/stock_ledger/project.yaml
+```
+
+Such a program reads one JSON action per line from standard input and prints one JSON result per line, in the same order. Anything else it wants to say goes to standard error. Its database is the SQLite file named by an environment variable. If the old app does not work like this yet, give it a small main program that does.
+
+The project file says how to build and start each side:
+
+```yaml
+systems:
+  legacy:
+    type: program
+    code_dir: plugins/stock_ledger/legacy
+    filename: main.cpp
+    sources: [.cpp, .hpp]                 # which files are code
+    build: [c++, -std=c++17, -o, "{out}/stock", "**/*.cpp", -lsqlite3]   # leave out if there is nothing to build
+    run: ["{out}/stock"]
+    db_env: STOCK_DB                      # the variable with the path of the database
+  candidate:
+    type: program
+    filename: main.js
+    sources: [.js, .mjs, .cjs]
+    run: [node, --jitless, --no-warnings, "{entry}"]
+    db_env: STOCK_DB
+```
+
+`{entry}` is the file the program starts with, `{out}` the folder for what the build makes, and `**/*.cpp` every matching file. With the Docker sandbox each side also needs an `image` that has its compiler or interpreter; EquivGate does not download it.
+
+What it cannot do yet:
+
+- Only a finished folder can be checked. A run, where EquivGate's own swarm writes the code, still makes Python.
+- The web server and the web page can be compared only when the new code is Python.
+- Both sides use only what their language and this computer already have. Packages from npm, Maven and the like are not installed.
+- It does not measure how many of the old lines the cases ran, so good training and hidden cases matter more.
+- The program is started once for all the cases. If it stops in the middle, there is no verdict for the single cases.
+
+### Learn from real use
+
+Record what people really do with the old app. From then on, every check of that project also replays it on the old and the new app, starting from a copy of the database as it was when the recording began.
+
+**A web app.** Leave the old app running and start the recorder in front of it. Use the address the recorder prints until you press Ctrl-C:
+
+```bash
+.venv/bin/python scripts/record_use.py web --project plugins/quick_notes/project.yaml --database data/quick_notes.db --server http://localhost:4200 --port 4300
+```
+
+**A program.** Put this in the place where the old command is started. The program works as always, and each run adds its actions to the recording:
+
+```bash
+.venv/bin/python scripts/record_use.py program --project plugins/stock_ledger/project.yaml --database stock.db --name shop -- ./stock
+```
+
+**A log you already have.** With one JSON action per line, and the database as it was before the first one:
+
+```bash
+.venv/bin/python scripts/record_use.py add --project plugins/stock_ledger/project.yaml --database before.db actions.jsonl
+```
+
+`list`, `show NAME NUMBER` and `remove NAME` manage the recordings.
+
+- **Private.** Recordings hold real data, unchanged. They stay in `data/recordings` on this computer, outside git, and only your user can read them. The report, the card and the agents get counts and the names of fields that differ, never a value. To see the values yourself, add `--show-recorded` to `scripts/check_folder.py`. An agent that runs commands as your user could still open the files.
+- **Made-up ids.** An id the old server made from the clock is different in a replay. List its pattern in `generated_ids` in the project file; each app then gets its own id.
+- **Not recorded.** Cookies and sign-in headers are not kept, so an app that needs a login cannot be replayed yet. Neither can streams, web sockets and uploads larger than 1 MB.
+- **Speed.** The recorder passes on one request at a time and keeps the first 2,000 actions. It is made for a test or pilot group, not for a busy live server.
+- **Web apps need a `web` section** in the project file, so the new code must be Python. Programs work in any language.
+
+**What a pass does not mean.** The check calls the project's main function or program. It does not compare the smaller functions one by one. On the page it sees only the window of 1280 × 900 pixels in the light colour scheme, in one browser, and only what the steps reach. A pass means no difference was found in the cases that ran; it is not a certificate.
 
 ### With River Pilot
 

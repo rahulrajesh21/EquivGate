@@ -11,6 +11,9 @@ each with a fresh pair of servers, the old and the new one on their own copy of 
   (see engine/node_runner/page_compare.js);
 * both once as the project gives them, and once with random ones from a new seed, of which only counts are reported.
 
+Recorded real use (``control.recordings``) is replayed like the requests, from the database it started with. An id the
+old server made up while recording is not the one either server makes up now, so each side gets its own put in.
+
 The new server is told its port and database in the environment variables that the old one reads. It runs in the
 sandbox; the browser can open nothing but the two apps.
 """
@@ -34,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from control.candidates import module_name
+from control.recordings import Recording, unpack
 from engine.browser import find_browser
 from engine.plugins import StateHandle, _find_node, import_object
 from engine.project import Project, ProjectConfigError
@@ -173,6 +177,18 @@ class _Reader:
     def is_page_file(self, got: dict[str, Any]) -> bool:
         return got.get("body") in self._page_files
 
+    def made_up(self, got: dict[str, Any]) -> list[str]:
+        """The made-up ids of an answer, by first appearance; in JSON the order of the keys does not matter."""
+        text = got.get("body", b"").decode("utf-8", "replace")
+        try:
+            text = json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False)
+        except ValueError:
+            pass
+        return list(dict.fromkeys(m[0] for m in self._ids.finditer(text)))
+
+    def with_ids(self, text: str, ids: Mapping[str, str]) -> str:
+        return self._ids.sub(lambda m: ids.get(m[0], m[0]), text)
+
     def answer(self, got: dict[str, Any], page_file: bool = False) -> dict[str, Any]:
         if "status" not in got:
             return {"status": f"no answer: {got.get('error')}"}
@@ -266,6 +282,50 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
             time.sleep(0.002)  # an id made from the clock's milliseconds must not come twice
     return {"cases": len(requests), "same": same, "different": len(differences),
             "differences": differences[:MAX_DETAILS]}
+
+
+def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, recorded: Recording) -> dict[str, Any]:
+    """Counts of a replay of real use, and its first differences with their values: the caller decides who sees those."""
+    actions = recorded.actions()
+    differences, same, as_recorded, unanswered = [], 0, 0, 0
+    try:
+        with OldServer(spec, recorded.start) as old, \
+                SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env) as new:
+            sides = [(old, _Reader(project, spec), {}), (new, _Reader(project, spec), {})]
+            then, now = _Reader(project, spec), _Reader(project, spec)
+            for number, action in enumerate(actions, 1):
+                was = action["answer"]
+                was = {"status": was["status"], "body": unpack(was["body"]),
+                       "headers": [("content-type", was["type"] or ""), *([("location", was["location"])] if was["location"] else [])]}
+                got = []
+                for app, reader, ids in sides:
+                    body = action["body"]
+                    sent = reader.with_ids(body["text"], ids).encode() if "text" in body else unpack(body)
+                    answer = app.request(action["method"], reader.with_ids(action["path"], ids),
+                                         [("Content-Type", action["type"])] if action["type"] else [], sent)
+                    for before, after in zip(reader.made_up(was), reader.made_up(answer)):
+                        ids.setdefault(before, after)
+                    got.append(answer)
+                page_file = then.is_page_file(got[0])
+                answers = [reader.answer(answer, page_file) for answer, (_, reader, _) in zip(got, sides)]
+                rows = [reader.rows(app.db_path) for app, reader, _ in sides]
+                as_recorded += _same(then.answer(was, page_file), now.answer(got[0], page_file))
+                pair, part = (answers, "server") if not _same(*answers) else (rows, "database")
+                if _same(*pair):
+                    same += 1
+                else:
+                    what, before, after = _first_difference(*pair)
+                    differences.append({"action": number, "part": part, "what": what, "old": before, "new": after})
+                unanswered += "status" not in got[1]
+                if unanswered == MAX_UNANSWERED:
+                    break
+                time.sleep(0.002)  # as in _compare_requests
+    except ServerFailed as exc:
+        return {"error": str(exc)}
+    except SandboxDown as exc:
+        raise CannotCompare(str(exc)) from exc
+    return {"actions": len(actions), "same": same, "different": len(actions) - same, "as_recorded": as_recorded,
+            "differences": differences[:MAX_DETAILS], "error": None}
 
 
 def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer], browser: str,

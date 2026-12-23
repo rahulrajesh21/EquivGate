@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Apps, Check, Counts, Difference, Part, Result, Rule, Ruling } from './check';
+import type { Apps, Check, Counts, Difference, Part, Replay, Result, Rule, Ruling } from './check';
 import { Few, Problem } from './parts';
 import { TryApps } from './TryApps';
 import { duration, secondsOf, when } from './words';
@@ -129,12 +129,49 @@ function EngineDifference({ of: found, oldName }: { of: Difference; oldName: str
   );
 }
 
+/** Real use of the old app, replayed on both: counts and places, no values. */
+function RealUse({ replays }: { replays: Replay[] }) {
+  if (!replays.length) return null;
+  return (
+    <section>
+      <h3>Real use of the old app, replayed</h3>
+      <ul className="equivgate-cards">
+        {replays.map((of) => (
+          <li key={of.name}>
+            <code>{of.name}</code>
+            <p>
+              <Same same={of.same} cases={of.actions} other={of.different} held={of.held_for_rules} />
+            </p>
+            {of.database_row_differences > 0 && (
+              <p>Database rows: {rows(of.database_row_differences)}</p>
+            )}
+            {of.first.length > 0 && (
+              <ul>
+                {of.first.map((found, at) => (
+                  <li key={at}>
+                    {found.action === null ? 'At the end' : `Action ${found.action}`}: {found.part}
+                    {found.what && `, ${found.what}`}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="equivgate-quiet">
+        Recordings hold real data, so the values that differ are not shown here and agents do not get them.
+      </p>
+    </section>
+  );
+}
+
 function Differences({ result }: { result: Result }) {
   const web = result.web?.differences ?? [];
   const total = result.training.bugs + result.training.database_row_differences;
   const shown = result.differences.length;
+  const real = result.recorded?.some((of) => of.first.length);
   if (!web.length && !shown)
-    return result.verdict === 'BUGS' ? (
+    return result.verdict === 'BUGS' && !real ? (
       <section>
         <h3>What differs</h3>
         <p>
@@ -306,6 +343,7 @@ export function CheckReport({
         {...deciding}
       />
       {ran && <Differences result={ran} />}
+      {ran && <RealUse replays={ran.recorded ?? []} />}
       {ran && <Compared result={ran} hasApp={hasApp} />}
       {apps?.available && <TryApps key={check.check_id} check={check.check_id} apps={apps} setApps={setApps} />}
       <Rules check={check} rules={decided} title={decided.length > 1 ? 'Rules you decided' : 'The rule you decided'} {...deciding} />
