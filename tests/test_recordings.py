@@ -145,7 +145,8 @@ def record(guests: SimpleNamespace, name: str = "monday") -> rec.Recording:
 def test_real_use_is_replayed_with_each_sides_own_ids(guests) -> None:
     recorded = record(guests)
     good = web_check.compare_recorded(guests.project, guests.spec, {"app.py": NEW}, "app.py", recorded)
-    assert good == {"actions": 4, "same": 4, "different": 0, "as_recorded": 4, "differences": [], "error": None}
+    assert good == {"actions": 4, "same": 4, "different": 0, "as_recorded": 4, "unlike": 0, "unsteady": 0,
+                    "differences": [], "error": None}
     # Both of these show only when the id that the server made up while recording is put right.
     for old, new, action in (('"UPDATE guests SET name = ? WHERE id = ?"', '"UPDATE guests SET name = lower(?) WHERE id = ?"', 3),
                              ('"DELETE FROM guests WHERE id = ?"', '"DELETE FROM guests WHERE id > ?"', 4)):
@@ -208,7 +209,7 @@ def test_users_get_exactly_the_old_answer(guests) -> None:
                 assert got.read() == (b"" if method == "HEAD" or path == "/go" else b"\xff\x00picture")
                 conn.close()
             assert seen[-1]["cookie"] == "session=xyz" and seen[-1]["x-own"] == "1" and "accept-encoding" not in seen[-1]
-            assert recorder.signed_in == recorder.kept == 4
+            assert (recorder.signed_in, recorder.people.strangers, recorder.kept) == (0, 1, 4)
             with ThreadPoolExecutor(8) as many:
                 assert {s for s, *_ in many.map(lambda i: ask(recorder.url, "GET", f"/{i}"), range(40))} == {200}
             old.shutdown()
@@ -339,7 +340,7 @@ def test_a_bug_that_only_real_use_shows_is_found_and_no_real_value_is_told(stock
     assert result["verdict"] == fc.BUGS and not result["differences"]
     used = result["recorded"][0]
     assert used["different"] == 3 and used["database_row_differences"] >= 2
-    assert {"action": 1, "part": "result", "what": "average_cost_cents"} in used["first"]
+    assert {"action": 1, "part": "result", "what": "average_cost_cents", "numbers": [["40", "41"]]} in used["first"]
     card = checks.decision({"status": checks.DONE, "result": result})
     told = json.dumps([result, card], ensure_ascii=False)
     for secret in ("Anna", "0171", "CARD-9"):

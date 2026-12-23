@@ -154,7 +154,7 @@ def test_each_plugin_is_self_contained() -> None:
     for name, project in projects.items():
         others = set(projects) - {name}
         for path in (ROOT_DIR / "plugins" / name).rglob("*"):
-            if path.suffix in {".py", ".java", ".js", ".html", ".css", ".yaml", ".md"}:
+            if "node_modules" not in path.parts and path.suffix in {".py", ".java", ".js", ".html", ".css", ".yaml", ".md"}:
                 text = path.read_text(encoding="utf-8")
                 for other in others:
                     assert f"plugins.{other}" not in text and f"plugins/{other}" not in text, path

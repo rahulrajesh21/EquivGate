@@ -6,9 +6,11 @@
  * A step finds its target on the OLD page only; the same mouse and key events then go to the same spot of both.
  * So the new page may be built in any way, as long as it looks and works the same.
  *
- * Input (JSON on stdin): { browser, old, new, steps | random: { seed, steps, words }, generated_ids, settle_ms, timeout_ms, limit_ms }
- *   steps: { click: css, text?: part of its text } | { type: text } | { press: key } | { clear: true } | { scroll: css, by: px }
- *   random: instead of given steps, random clicks and typing drawn from the seed
+ * Input (JSON on stdin): { browser, old, new, steps, random?: { seed, steps, words }, leave_out?, generated_ids, now?, settle_ms, timeout_ms, limit_ms }
+ *   steps: { click: css, text?: part of its text } | { hover: css, text? } | { type: text } | { press: key } | { clear: true }
+ *     | { scroll: css, by: px } | { choose: css, option: its text } | { open: "/address of the app" } | { wait: ms }
+ *   random: after the given steps, random clicks and typing drawn from the seed
+ *   leave_out: selectors of what is never clicked at random; now: the moment (ms) at which the clock of each page starts, in UTC
  * Output (JSON on stdout): { planned, ran, difference: null | { step, what, old, new }, error? }
  *   Opening the page counts as a step. The session ends at the first difference: what follows would only repeat it.
  */
@@ -18,7 +20,9 @@ const { Cdp, close, endAfter, launch, newProfile, readStdin, sleep, within } = r
 const KEYS = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39 };
 const UNSEEN = 1; // of 255 levels of a colour: the browser rounds the edge of a rounded corner either way
 const ANSWERS_MS = 4000; // a page that says nothing for so long is frozen
+const PICTURE_MS = 500; // after this a picture is asked for once more
 const RESTS_MS = 2000; // a page that is still loading after so long may never stop: it asks the server again and again
+const TIMERS_MS = 1000; // a dialog that opens or a message that leaves is not done while it still has a timer as short as this
 const SELECT_ALL = process.platform === "darwin" ? 4 : 2; // the Command or the Control key
 const STILL = "*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; scroll-behavior: auto !important; }";
 
@@ -60,16 +64,51 @@ function findTarget(css, text) {
 }
 
 // Everything on the old page that can be clicked now. Runs in the old page.
-function findTargets() {
+function findTargets(leaveOut) {
   const found = [];
   for (const el of document.querySelectorAll("button, input, textarea, select, a[href], [role=button], [onclick]")) {
-    if (el.disabled || !el.checkVisibility({ visibilityProperty: true })) continue;
+    if (el.disabled || !el.checkVisibility({ visibilityProperty: true }) || leaveOut.some((css) => el.matches(css))) continue;
     const r = el.getBoundingClientRect();
     const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
     const top = document.elementFromPoint(x, y);
-    if (top && el.contains(top)) found.push({ x, y, types: el.matches("textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])") });
+    if (top && el.contains(top)) found.push({ x, y, options: el.tagName === "SELECT" ? [...el.options].map((o) => o.text) : null, types: el.matches("textarea, input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])") });
   }
   return found;
+}
+
+// Chooses in the list at a spot as a person would. Its own menu is drawn by the system, where no click arrives. Runs on both sides.
+function choose(x, y, option) {
+  const list = document.elementFromPoint(x, y)?.closest("select");
+  const found = list && [...list.options].find((o) => o.text.trim() === option.trim());
+  if (!found) return;
+  list.focus();
+  list.value = found.value;
+  for (const type of ["input", "change"]) list.dispatchEvent(new Event(type, { bubbles: true }));
+}
+
+// The page's clock starts at `at` and goes on: a clock that stands still would stop animations half way. Runs on both sides.
+function startClock(at) {
+  const Real = Date, began = Real.now();
+  const now = () => at + Real.now() - began;
+  window.Date = new Proxy(Real, {
+    construct: (target, args, as) => Reflect.construct(target, args.length ? args : [now()], as),
+    apply: () => new Real(now()).toString(),
+    get: (target, key) => (key === "now" ? now : Reflect.get(target, key)),
+  });
+  Real.prototype.constructor = window.Date;
+}
+
+// Counts the page's short timers that have not run yet. Runs on both sides, before the scripts there.
+function countTimers(short) {
+  const left = new Set(), { setTimeout, clearTimeout } = window;
+  window.setTimeout = (run, ms, ...args) => {
+    if (typeof run !== "function" || ms > short) return setTimeout(run, ms, ...args);
+    const id = setTimeout(() => { left.delete(id); run.apply(window, args); }, ms);
+    left.add(id);
+    return id;
+  };
+  window.clearTimeout = (id) => { left.delete(id); clearTimeout(id); };
+  Object.defineProperty(window, "__equivgateTimers", { value: () => left.size });
 }
 
 function randomFrom(seed) { // mulberry32
@@ -90,13 +129,14 @@ function sorted(text = "") {
 }
 
 class Page {
-  constructor(cdp, url, ids) {
-    Object.assign(this, { cdp, url, ids, origin: new URL(url).origin, open: new Set(), changed: Date.now(), problems: [], dialogs: [], sent: [] });
+  constructor(cdp, url, { generated_ids: ids, now }) {
+    Object.assign(this, { cdp, url, ids, now, origin: new URL(url).origin, open: new Set(), changed: Date.now(), problems: [], dialogs: [], sent: [] });
   }
 
   async start() {
     const { browserContextId } = await this.cdp.send("Target.createBrowserContext"); // cookies are not per port
     this.context = browserContextId;
+    await this.cdp.send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId }); // a check leaves no files behind
     const { targetId } = await this.cdp.send("Target.createTarget",
       { url: "about:blank", browserContextId, newWindow: true, width: 1280, height: 900 });
     this.session = (await this.cdp.send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
@@ -107,6 +147,11 @@ class Page {
     await this.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `addEventListener("DOMContentLoaded", () => {
       const s = document.createElement("style"); s.textContent = ${JSON.stringify(STILL)}; document.head.append(s); });` });
+    await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${countTimers})(${TIMERS_MS});` });
+    if (this.now) {
+      await this.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+      await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${startClock})(${this.now});` });
+    }
     await this.send("Page.navigate", { url: this.url });
   }
 
@@ -152,7 +197,11 @@ class Page {
 
   async look() {
     const screen = await this.run(readScreen);
-    const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    // Chrome can lose the first one when a page has just come in; a page that is only slow answers either.
+    const picture = () => this.send("Page.captureScreenshot", { format: "png" });
+    const first = picture();
+    first.catch(() => {});
+    const { data } = await within(first, PICTURE_MS).catch(() => Promise.any([first, picture()]));
     return { ...screen, lines: screen.lines.map((l) => this.mask(l)), title: this.mask(screen.title), address: this.mask(screen.address),
       problems: [...this.problems], dialogs: [...this.dialogs], sent: [...this.sent], picture: data };
   }
@@ -160,12 +209,14 @@ class Page {
   // The screen once nothing is loading and it has stopped changing. After `patience` the page is taken as it is then:
   // `restless`, or `frozen` when it does not even say what it shows.
   async settled(quiet, patience) {
-    const until = Date.now() + patience;
+    const began = Date.now(), until = began + patience;
     let last = null, silent = 0;
     for (;;) {
       const quietNow = this.open.size === 0 && Date.now() - this.changed >= quiet;
       const late = Date.now() > until;
-      if (quietNow || late) {
+      if (quietNow && Date.now() - began < TIMERS_MS && await within(this.run(() => window.__equivgateTimers?.()), ANSWERS_MS).catch(() => 0)) {
+        last = null;
+      } else if (quietNow || late) {
         const asked = Date.now();
         const now = await within(this.look(), ANSWERS_MS).catch(() => null); // the page can be between two addresses
         silent = now || Date.now() - asked < ANSWERS_MS ? 0 : silent + 1;
@@ -179,7 +230,15 @@ class Page {
   }
 
   async act(event) {
-    if (event.x !== undefined && event.scroll === undefined) {
+    if (event.open !== undefined) {
+      await this.send("Page.navigate", { url: new URL(event.open, this.origin).href });
+    } else if (event.wait !== undefined) {
+      await sleep(event.wait);
+    } else if (event.option !== undefined) {
+      await this.run(choose, event.x, event.y, event.option);
+    } else if (event.hover) {
+      await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: event.x, y: event.y });
+    } else if (event.x !== undefined && event.scroll === undefined) {
       await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: event.x, y: event.y });
       for (const type of ["mousePressed", "mouseReleased"]) {
         await this.send("Input.dispatchMouseEvent", { type, x: event.x, y: event.y, button: "left", clickCount: 1 });
@@ -220,8 +279,27 @@ function difference(a, b) {
   return a.picture === b.picture ? null : { what: "look of the page", pictures: [a.picture, b.picture] };
 }
 
-// Where two pictures differ. Runs in a page.
-async function comparePictures(one, two, UNSEEN) {
+// Where a page shows ids that its server made up. Runs on both sides.
+function findIds(ids) {
+  const boxes = [], made = ids.map((id) => new RegExp(id, "g"));
+  const add = (r) => boxes.push([Math.floor(r.left) - 1, Math.floor(r.top) - 1, Math.ceil(r.right) + 1, Math.ceil(r.bottom) + 1]);
+  for (const el of document.querySelectorAll("input, textarea")) if (made.some((id) => el.value.search(id) >= 0)) add(el.getBoundingClientRect());
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    for (const id of made) {
+      for (const found of texts.currentNode.data.matchAll(id)) {
+        const range = document.createRange();
+        range.setStart(texts.currentNode, found.index);
+        range.setEnd(texts.currentNode, found.index + found[0].length);
+        [...range.getClientRects()].forEach(add);
+      }
+    }
+  }
+  return boxes;
+}
+
+// Where two pictures differ outside the boxes. Runs in a page.
+async function comparePictures(one, two, UNSEEN, boxes) {
   const pixels = async (data) => {
     const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
     const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
@@ -234,6 +312,7 @@ async function comparePictures(one, two, UNSEEN) {
   for (let i = 0; i < a.data.length; i += 4) {
     if ([0, 1, 2].every((channel) => Math.abs(a.data[i + channel] - b.data[i + channel]) <= UNSEEN)) continue;
     const x = (i / 4) % a.width, y = Math.floor(i / 4 / a.width);
+    if (boxes.some(([left, top, right, bottom]) => x >= left && x < right && y >= top && y < bottom)) continue;
     at.count += 1;
     at.left = Math.min(at.left, x); at.right = Math.max(at.right, x);
     at.top = Math.min(at.top, y); at.bottom = Math.max(at.bottom, y);
@@ -243,7 +322,7 @@ async function comparePictures(one, two, UNSEEN) {
 
 async function session(cdp, input, steps, choose) {
   const result = { planned: steps + 1, ran: 0, difference: null };
-  const tabs = [new Page(cdp, input.old, input.generated_ids), new Page(cdp, input.new, input.generated_ids)];
+  const tabs = [new Page(cdp, input.old, input), new Page(cdp, input.new, input)];
   try {
     await Promise.all(tabs.map((page) => page.start()));
     for (let step = 0; step <= steps; step += 1) {
@@ -252,7 +331,7 @@ async function session(cdp, input, steps, choose) {
         event = await choose(step - 1, tabs[0]);
         if (event === null) { result.planned = result.ran; break; } // nothing left to click on the old page
         // A frozen page takes no click. That is seen when its screen is read.
-        await Promise.all(tabs.map((page) => within(page.act(event.send), ANSWERS_MS).catch(() => {})));
+        await Promise.all(tabs.map((page) => within(page.act(event.send), ANSWERS_MS + (event.send.wait || 0)).catch(() => {})));
       }
       let found, screens;
       for (const again of [0, 1, 2, 3]) { // a message can be going away on one side and be gone on the other
@@ -263,7 +342,8 @@ async function session(cdp, input, steps, choose) {
         if (!found || screens[1].frozen || (again && screens.some((screen) => screen.restless))) break; // it had all its time
       }
       if (found?.pictures) {
-        const at = await tabs[0].run(comparePictures, ...found.pictures, UNSEEN).catch(() => null);
+        const boxes = (await Promise.all(tabs.map((page) => page.run(findIds, input.generated_ids).catch(() => [])))).flat();
+        const at = await tabs[0].run(comparePictures, ...found.pictures, UNSEEN, boxes).catch(() => null);
         if (at && at.count === 0) found = null;
         else {
           const where = at && at.count > 0 ? `${at.count} of ${at.all} pixels differ, between ${at.left},${at.top} and ${at.right},${at.bottom}` : "the pictures differ";
@@ -285,17 +365,20 @@ async function session(cdp, input, steps, choose) {
 function givenSteps(steps) {
   return async (index, old) => {
     const step = steps[index];
-    if (step.click || step.scroll) {
-      const at = await old.run(findTarget, step.click || step.scroll, step.text || "");
+    const css = step.click || step.scroll || step.hover || step.choose;
+    if (css) {
+      const at = await old.run(findTarget, css, step.text || "");
       if (at.error) throw new Error(`step ${index + 1}: ${at.error}`);
-      return { name: JSON.stringify(step), send: step.scroll ? { ...at, scroll: step.by } : at };
+      const more = step.scroll ? { scroll: step.by } : step.hover ? { hover: true } : step.choose ? { option: step.option } : {};
+      return { name: JSON.stringify(step), send: { ...at, ...more } };
     }
-    if (step.type === undefined && !step.clear && !(step.press in KEYS)) throw new Error(`unknown step ${JSON.stringify(step)}`);
+    const own = step.open !== undefined && new URL(step.open, old.origin).origin === old.origin;
+    if (!own && !(step.wait > 0) && step.type === undefined && !step.clear && !(step.press in KEYS)) throw new Error(`unknown step ${JSON.stringify(step)}`);
     return { name: JSON.stringify(step), send: step };
   };
 }
 
-function randomSteps({ seed, words }) {
+function randomSteps({ seed, words }, leaveOut) {
   const random = randomFrom(seed);
   const pick = (list) => list[Math.floor(random() * list.length)];
   let typing = false;
@@ -304,10 +387,15 @@ function randomSteps({ seed, words }) {
       if (random() < 0.15) return { name: "random clear", send: { clear: true } };
       return { name: "random typing", send: { type: pick(words) + pick(["", " ", " "]) } };
     }
-    const targets = await old.run(findTargets);
+    let targets = await old.run(findTargets, leaveOut);
+    for (let again = 0; !targets.length && again < 4; again += 1) { // a dialog can be on its way in
+      await sleep(250);
+      targets = await old.run(findTargets, leaveOut);
+    }
     if (!targets.length) return null;
     const target = pick(targets);
     typing = target.types;
+    if (target.options?.length) return { name: "random choice", send: { x: target.x, y: target.y, option: pick(target.options) } };
     return { name: "random click", send: { x: target.x, y: target.y } };
   };
 }
@@ -327,8 +415,10 @@ async function main() {
     child = started.child;
     const cdp = new Cdp(started.ws);
     await cdp.open();
-    Object.assign(out, input.random ? await session(cdp, input, input.random.steps, randomSteps(input.random))
-      : await session(cdp, input, input.steps.length, givenSteps(input.steps)));
+    const given = givenSteps(input.steps), first = input.steps.length;
+    const random = input.random && randomSteps(input.random, input.leave_out || []);
+    Object.assign(out, await session(cdp, input, first + (input.random?.steps || 0),
+      (index, old) => (index < first ? given(index, old) : random(index, old))));
   } catch (err) {
     out.error = err.message;
   } finally {

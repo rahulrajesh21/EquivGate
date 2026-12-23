@@ -37,9 +37,94 @@ import base64, http.client, json, os, runpy, sys, threading, time, traceback
 
 root, db_path = sys.argv[1:3]
 setup = json.loads(sys.stdin.readline())
+
+
+def stop_the_clock(at):
+    # Every clock that Python code reads for the date says `at`, in UTC. SQLite has its own clock, which goes on.
+    import datetime, functools, sqlite3
+    real_date, real = datetime.date, datetime.datetime
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+
+    def stands_for(original):
+        class Kind(type):
+            def __instancecheck__(cls, value):
+                return isinstance(value, original)
+
+            def __subclasscheck__(cls, other):
+                return issubclass(other, original)
+        return Kind
+
+    class date(real_date, metaclass=stands_for(real_date)):
+        @classmethod
+        def today(cls):
+            return cls.fromtimestamp(at)
+
+    class moment(real, metaclass=stands_for(real)):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(at, tz)
+
+        @classmethod
+        def today(cls):
+            return cls.fromtimestamp(at)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromtimestamp(at)
+
+    moment.__name__ = moment.__qualname__ = "datetime"
+    datetime.date, datetime.datetime = date, moment
+    for kind in (real_date, date):
+        sqlite3.register_adapter(kind, lambda value: value.isoformat())
+    for kind in (real, moment):
+        sqlite3.register_adapter(kind, lambda value: value.isoformat(" "))
+    time.time, time.time_ns = lambda: at, lambda: int(at * 1000) * 1000000
+    for name in ("gmtime", "localtime", "ctime"):
+        def read(seconds=None, _real=getattr(time, name)):
+            return _real(at if seconds is None else seconds)
+        setattr(time, name, read)
+    show = time.strftime
+    time.strftime = lambda form, when=None: show(form, time.localtime() if when is None else when)
+    for name in ("time", "time_ns", "gmtime", "localtime", "ctime", "strftime"):
+        setattr(time, name, functools.partial(getattr(time, name)))  # like the real ones, no method when a class holds it, as logging does
+
+
 wire = os.fdopen(os.dup(1), "w", encoding="utf-8")  # what the server prints must not mix with the answers
 os.dup2(2, 1)
 lock = threading.Lock()
+functions = {}  # what ran since we were asked last: (file, name) -> the functions it called, in order
+
+
+def follow():
+    watch, inside = sys.monitoring, os.path.join(os.path.realpath(root), "")
+
+    def named(code):
+        return code.co_filename.startswith(inside) and not code.co_name.startswith("<")
+
+    def began(code, offset):
+        if not named(code):
+            return watch.DISABLE if not code.co_filename.startswith(inside) else None
+        key = (code.co_filename[len(inside):], code.co_name)
+        if key not in functions and len(functions) >= 5000:
+            return
+        functions.setdefault(key, {})
+        caller = sys._getframe(1).f_back
+        while caller and not named(caller.f_code):
+            caller = caller.f_back
+        if caller:
+            functions.setdefault((caller.f_code.co_filename[len(inside):], caller.f_code.co_name), {})[key] = True
+
+    watch.use_tool_id(watch.PROFILER_ID, "equivgate")
+    watch.register_callback(watch.PROFILER_ID, watch.events.PY_START, began)
+    watch.set_events(watch.PROFILER_ID, watch.events.PY_START)
+
+
+def tell(asked):
+    found = dict(functions)
+    functions.clear()
+    at = {key: i for i, key in enumerate(found)}
+    say({"id": asked["id"], "ran": [[*key, [at[to] for to in list(calls) if to in at]] for key, calls in found.items()]})
 
 
 def say(message):
@@ -80,16 +165,24 @@ def requests():
             time.sleep(0.05)
     say({"ready": True})
     for line in sys.stdin:
-        threading.Thread(target=forward, args=(json.loads(line),), daemon=True).start()
+        asked = json.loads(line)
+        if "method" in asked:
+            threading.Thread(target=forward, args=(asked,), daemon=True).start()
+        else:
+            tell(asked)
     os._exit(0)
 
 
 threading.Thread(target=requests, daemon=True).start()
 os.environ.update({setup["port_env"]: str(setup["port"]), setup["db_env"]: db_path})
+if setup["now"] is not None:
+    stop_the_clock(setup["now"])
 sys.path[:0] = [root]
 sys.path.append(os.path.dirname(os.path.join(root, setup["file"])))
 sys.argv = [os.path.join(root, setup["file"])]
 os.chdir(root)
+if setup["follow"]:
+    follow()
 try:
     runpy.run_module(setup["module"], run_name="__main__", alter_sys=True)
 except BaseException:
@@ -117,9 +210,11 @@ def free_port() -> int:
 
 class SandboxedServer:
     """``python -m module`` in a sandbox holding only ``files`` and a copy of the database, with its port and database
-    path in the environment variables the legacy server reads."""
+    path in the environment variables the legacy server reads. ``now``: what its clock always says, in seconds.
+    ``follow``: it keeps a list of the functions that run, for ``ran``."""
 
-    def __init__(self, files: Mapping[str, str], file: str, module: str, baseline: Path, port_env: str, db_env: str) -> None:
+    def __init__(self, files: Mapping[str, str], file: str, module: str, baseline: Path, port_env: str, db_env: str,
+                 now: float | None = None, follow: bool = False) -> None:
         self.backend = sandbox.settings.sandbox_backend().lower()
         problem = sandbox.backend_problem(self.backend)
         if problem:
@@ -136,11 +231,11 @@ class SandboxedServer:
             for rel, text in files.items():
                 target = Path(self.workdir) / sandbox.CANDIDATE_DIR / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8", newline="")
+                target.write_bytes(sandbox.file_bytes(text))
             shutil.copyfile(baseline, self.db_path)
             port = self._launch()
             self._send({"port": port, "timeout": REQUEST_SECONDS, "port_env": port_env, "db_env": db_env, "file": file,
-                        "module": module})
+                        "module": module, "now": now, "follow": follow})
             self._listener = threading.Thread(target=self._listen, daemon=True)
             self._listener.start()
             try:
@@ -204,11 +299,18 @@ class SandboxedServer:
 
     def request(self, method: str, path: str, headers: list[tuple[str, str]], body: bytes) -> dict[str, Any]:
         """{status, headers, body} or {error}."""
+        got = self._ask({"method": method, "path": path, "headers": headers, "body": base64.b64encode(body).decode()})
+        return {**got, "body": base64.b64decode(got["body"])} if "body" in got else got
+
+    def ran(self) -> Any:
+        """[[file, name, [positions of the functions it called]], ...] since the last call, as the sandbox tells it, or None."""
+        return self._ask({}).get("ran")
+
+    def _ask(self, message: dict[str, Any]) -> dict[str, Any]:
         key, waiting = uuid.uuid4().hex, Future()
         self._waiting[key] = waiting
         try:
-            self._send({"id": key, "method": method, "path": path, "headers": headers,
-                        "body": base64.b64encode(body).decode()})
+            self._send({"id": key, **message})
             if self._process and self._process.poll() is not None:
                 return {"error": "the server stopped"}
             got = waiting.result(REQUEST_SECONDS + 5)
@@ -218,7 +320,7 @@ class SandboxedServer:
             return {"error": f"no answer within {REQUEST_SECONDS} seconds"}
         finally:
             self._waiting.pop(key, None)
-        return {**got, "body": base64.b64decode(got["body"])} if "body" in got else got
+        return got
 
     def stop(self) -> None:
         if self._process:
@@ -247,6 +349,11 @@ class SandboxedServer:
         self.stop()
 
 
+class _Listener(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128  # a page asks for all its files at once; past the usual 5 they would be turned away
+
+
 class Gateway:
     """An ordinary HTTP address on this machine for a sandboxed server, for a browser to open."""
 
@@ -273,8 +380,7 @@ class Gateway:
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _pass_on
 
-        self._http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._http.daemon_threads = True
+        self._http = _Listener(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._http.server_address[1]}"
         threading.Thread(target=self._http.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 

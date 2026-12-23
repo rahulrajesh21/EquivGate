@@ -83,6 +83,7 @@ flowchart LR
         Notion["notion_workspace (Node.js + web page)<br/>rules/POLICY-2026-11-S3"]
         Notes["quick_notes (Node.js + web page)<br/>no rule changes"]
         Stock["stock_ledger (C++ to JavaScript)<br/>finished folders only"]
+        TimeOff["timeoff (Node.js web app to Python)<br/>finished folders only"]
     end
 
     DB[("Control DB<br/>SQLite dev / Postgres<br/>runs · jobs · ledger · certificates")]
@@ -229,7 +230,7 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 ```
 
 ### Useful Environment Variables
-- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, `plugins/quick_notes/project.yaml`, or `plugins/stock_ledger/project.yaml`).
+- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, `plugins/quick_notes/project.yaml`, `plugins/stock_ledger/project.yaml`, or `plugins/timeoff/project.yaml`).
 - `EQUIVGATE_SWARM_MAX_WORKERS`: default `4` (max `8`).
 - `EQUIVGATE_SWARM_BRAIN`: `llm` (default), `reference` (deterministic Python port for offline demos), or `river` (each task's code is written by a [River Pilot](https://github.com/riverai-org/river-pilot) agent through its CLI; the verifier, holdout and certificate are unchanged). See `swarm/river_pilot.py` for its settings (`EQUIVGATE_RIVER_PILOT_CMD`, `_WORKDIR`, `_TIMEOUT`, `_MODEL`, `_EFFORT`) and `swarm/river-pilot-integration-plan.md` for the plan and the security setup. River Pilot agents can run shell commands: on the same machine as EquivGate, use it with demo plug-ins only.
 - `EQUIVGATE_SWARM_MODEL_TIMEOUT`: seconds a swarm worker waits for one model call (default `600`; writing a large module can take several minutes).
@@ -269,7 +270,18 @@ Both parts have given requests and steps, and hidden ones: random requests and r
 
 EquivGate finds the function to call by its name; add `--entry file.py:function` if it cannot. The new web server is the file that can be started as a program and reads its port and database from the same environment variables as the old one; add `--server file.py` if there are several. The same check is on a screen at `http://localhost:3000/checks` (dev only, because it reads any folder you name).
 
-**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. So far the notes app is the only project with one. It needs a Node.js server that exports `createServer(dbPath)`, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
+**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. It needs a Node.js server that exports `createServer(dbPath)`, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
+
+**An app that is only a web app.** With `type: web_app` as the legacy system there is no function to call: only the server, its pages and the database are compared. `plugins/timeoff` is the example, the open-source app [TimeOff.Management](https://github.com/timeoff-management/timeoff-management-application) (MIT). Its `web` section uses what such an app needs:
+
+- `as: Ann` in a request says who asks. Each person has their own cookies, so they can sign in. `form: {...}` sends a form.
+- `today: 2026-12-15T10:00:00Z` tells both apps that it is this moment, so a check gives the same result on any day. SQLite's own clock (`datetime('now')`) cannot be told.
+- Of a page that the server writes for each request, the words, links and forms must match, not the HTML. The browser compares its look.
+- A request can also have `headers`, and `files` for a form with an upload: `{field: {name, type, text}}`.
+- `any_order: true` on a table is for rows the old app adds at the same moment; `html: [column]` is for columns that hold HTML.
+- Page steps can also `open` an address, `hover`, `wait`, and `choose` in a list. `first_steps` run before the random clicks, which stay away from `leave_out`.
+
+Install the old app's packages once: `(cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)`. Every page is compared. Two things are not, because both need another server: signing in through a company's LDAP server, and sending messages (they are compared as the app records them).
 
 ### Any language to any language
 
@@ -335,9 +347,22 @@ Record what people really do with the old app. From then on, every check of that
 
 `list`, `show NAME NUMBER` and `remove NAME` manage the recordings.
 
-- **Private.** Recordings hold real data, unchanged. They stay in `data/recordings` on this computer, outside git, and only your user can read them. The report, the card and the agents get counts and the names of fields that differ, never a value. To see the values yourself, add `--show-recorded` to `scripts/check_folder.py`. An agent that runs commands as your user could still open the files.
-- **Made-up ids.** An id the old server made from the clock is different in a replay. List its pattern in `generated_ids` in the project file; each app then gets its own id.
-- **Not recorded.** Cookies and sign-in headers are not kept, so an app that needs a login cannot be replayed yet. Neither can streams, web sockets and uploads larger than 1 MB.
+- **Private.** Apart from passwords, recordings hold real data, unchanged. They stay in `data/recordings` on this computer, outside git, and only your user can read them. The report, the card and the agents get counts, the names of fields that differ, the page's address without ids or names, the functions that ran, and plain numbers that differ, such as 0.5 and 3.5. They get no text, no date and nothing that looks like a phone or account number. A number can still be private, for example a salary. To see the values yourself, add `--show-recorded` to `scripts/check_folder.py`. An agent that runs commands as your user could still open the files.
+- **Made-up ids.** An id the old server made from the clock is different in a replay. List its pattern in `generated_ids` in the project file; each app then gets its own id. The page check does not compare that spot in the picture either.
+- **Apps with a login.** People sign in after the recorder has started. The recording says "person 1" and "person 2" instead of keeping their cookies, and a made-up password stands in the place of each real one. For the replay, everybody in the recording's copy of the database gets the made-up password. This needs one setting in the project file, because every app stores passwords in its own way:
+
+  ```yaml
+  web:
+    sign_in:
+      path: /login                # where people sign in
+      refused: "30\\d /login/?"    # the status, and the address it sends on to, when the password is wrong
+      set_passwords: plugins.timeoff.fixtures.people:set_passwords   # called with the database file and the password
+  ```
+
+- **The old app runs twice.** What it does differently each time, such as a random number, is not compared, and the report says in how many actions that was so.
+- **Where to look.** When a request differs, both apps do the requests once more and EquivGate lists the functions that ran, for example `update_profile (app.py) → get_name, get_age, get_address`. The list starts with functions that few other requests use. It is only a hint: pass or fail comes from the answers and the database alone, and names are not matched between the apps. For the old app, who called whom is read from the text of the functions that ran. The project's own requests get the same lists, and the team reads them when you choose "Fix the differences".
+- **A replay that went another way is no pass.** If the old app now answers more than one in ten actions with another status or sends people elsewhere, for example because nobody could sign in, the check says that the recording cannot be replayed.
+- **Not recorded.** Cookies and sign-in headers are not kept, so an app that signs in with a token in a header cannot be replayed yet. Neither can streams, web sockets and uploads larger than 1 MB.
 - **Speed.** The recorder passes on one request at a time and keeps the first 2,000 actions. It is made for a test or pilot group, not for a busy live server.
 - **Web apps need a `web` section** in the project file, so the new code must be Python. Programs work in any language.
 
@@ -366,7 +391,10 @@ flowchart LR
    `"entry"` and `"server"` can name the function to call and the server to start.
 2. Keep EquivGate running (`integrations/macos/service.sh install` on a Mac).
 3. Build the app from a River Pilot checkout: `RIVER_PILOT_SRC=<checkout> sh integrations/river-pilot/equivgate-pilot/build-app.sh`.
-4. Ask its Chief of Staff to "plan a warp to rewrite the app in `legacy/`…". The full prompt is in the [plan](swarm/river-pilot-integration-plan.md#like-rivers-demo-one-prompt-a-team-one-decision).
+4. Install the `/migrate` skill once: `cp -R integrations/river-pilot/migrate ~/.agents/skills/`.
+5. Send `/migrate` to its Chief of Staff, with the app's folder. It reads the old app, asks you up to five questions, and writes a plan that waits for **Build**. To write the prompt yourself instead, see the [plan](swarm/river-pilot-integration-plan.md#like-rivers-demo-one-prompt-a-team-one-decision).
+
+The skill is a prompt for River Pilot's agents. It says nothing about EquivGate, which still only checks the finished code.
 
 Only a person can approve or reject a rule: an agent can answer a card, but the decision is the button pressed in EquivGate's own window. "Ship it" is your answer to the team; it merges and releases nothing. River Pilot's agents can run commands as your user, so use one machine for both with demo projects only.
 

@@ -38,7 +38,16 @@ MEMORY_LIMIT_MB = 512
 MAX_OUTPUT_FILE_BYTES = 64 * 1024 * 1024
 MAX_OPEN_FILES = 256  # what a program gets on macOS outside the sandbox
 # Text files a candidate may carry next to its modules: a web page's files, or data its code reads.
-ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".map", ".webmanifest"})
+TEMPLATE_SUFFIXES = frozenset({".hbs", ".j2", ".jinja", ".jinja2", ".mustache", ".tmpl"})
+BINARY_SUFFIXES = frozenset({".woff", ".woff2", ".ttf", ".otf", ".eot", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"})
+ASSET_SUFFIXES = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".map", ".webmanifest"}) | TEMPLATE_SUFFIXES | BINARY_SUFFIXES
+
+
+def file_bytes(text: str) -> bytes:
+    """The bytes of a bundled file. An image or a font is held as text too, with surrogate escapes for its bytes."""
+    return text.encode("utf-8", "surrogateescape")
+
+
 ROOT_DIR = Path(__file__).resolve().parent.parent  # the project checkout: never readable by the candidate
 
 _SUBPROCESS_HARNESS = """

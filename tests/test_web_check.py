@@ -255,6 +255,7 @@ def test_the_server_is_found_by_the_old_servers_variables(project) -> None:
     assert web_check.find_server(files, spec) == "app/server.py"
     assert web_check.find_server({"app/__main__.py": ""}, spec) == "app/__main__.py"
     assert web_check.find_server(files, spec, "tool.py") == "tool.py"
+    assert web_check.find_server({**files, "app/checks/compare.py": files["app/server.py"]}, spec) == "app/server.py"
     for wrong, said in (({"engine.py": ""}, "No file"), ({"a.py": main, "b.py": main}, "Several files")):
         with pytest.raises(web_check.NoServer, match=said):
             web_check.find_server(wrong, spec)

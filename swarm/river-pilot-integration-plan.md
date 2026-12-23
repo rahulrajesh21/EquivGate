@@ -79,7 +79,8 @@ back, and one decision left for the user. In EquivGate Pilot:
 | Playtest and review | The team's own tests and review, then EquivGate's check | River Pilot, then EquivGate |
 | "Is Rapids ready to ship?" | A card on Needs you with EquivGate's verdict and counts | EquivGate asks, you decide |
 
-Send this to the Chief of Staff, in a repository that has `.github/equivgate.json` on its default branch:
+Send `/migrate` ([the skill](../integrations/river-pilot/migrate/SKILL.md)) or this prompt to the Chief of Staff, in a repository that has
+`.github/equivgate.json` on its default branch. The skill asks for what the prompt leaves out; it has not been tried in a full run yet.
 
 > Plan a warp to rewrite the app in `legacy/` as clean, modern Python in `modern/`, with exactly the same behaviour.
 > Agree the shared interfaces first, then run the parts at the same time, each in its own thread and worktree. One
@@ -148,11 +149,18 @@ result on the thread. The checking engine stays in EquivGate, where River Pilot'
 - **Which folders:** only repositories with `.github/equivgate.json` committed on the default branch (the same file the
   pull request check uses). An agent that edits or deletes its copy changes nothing. `approved_rules` is ignored
   here: in the app, [you decide on the card](#approving-a-rule-in-the-app).
-- **When:** after a turn of a thread that owns its work ends without an error. A lead or captain is checked once nobody
-  it gave work to is busy, and again whenever a message wakes it. A thread that another agent started, such as a
-  captain's part owners and reviewers, is not checked on its own: one part is not the whole app. The Chief of Staff
-  ("Acts for me") only hands work out, so it is not checked, but the captain it starts is. The badge comes off as soon
-  as the thread works again.
+- **When:** after a turn of a thread that owns its work ends without an error. A team is checked once, when it is done,
+  because one part is not the whole app:
+  - A lead or captain is checked once nobody it gave work to is busy, and nobody else in its group either, and again
+    whenever a message wakes it. The part owners and reviewers are not checked, whether the captain or the Chief of
+    Staff started them.
+  - In a group without a captain, only the thread that finishes last is checked, a few seconds after everyone and the
+    Chief of Staff have stopped working. It waits for a busy Chief of Staff for ten minutes at most.
+  - A group counts as one team per repository. A thread you start yourself is always checked on its own.
+  - "Check now" in the report checks a folder at once, also while its team works.
+
+  The Chief of Staff ("Acts for me") only hands work out, so it is not checked. The badge comes off as soon as the thread
+  works again.
 - **What agents get:** nothing from the check: no tool, no instruction and no message, and only a check can change the
   badge. An agent hears of a result only when you answer the card, and then it reads the whole card.
 
@@ -247,6 +255,11 @@ The check now does that part itself for the notes app. On the same code: 49 give
 given steps on the page and 41 random ones, all the same, in about 12 seconds. 18 copies with one planted mistake each
 (10 in the server, 8 in the page) were all caught, and two copies written differently but behaving the same passed.
 
+**One result for a team** (23 Dec 2026): a scripted Chief of Staff started a first stage, then two part owners and a
+captain. The build before gave six results with a card, five of them about half-built code; this one gave one, for the
+captain, when the parts were joined. Also tried: two part owners without a captain (only the last is checked), a single
+thread, a thread the user started, a check the user asked for while the team worked, and a restart in the middle.
+
 **Keep EquivGate running.** A captain is checked again whenever something wakes it, and River Pilot wakes it every hour. If
 EquivGate is off at that moment, a "Passed" badge turns into "Not checked" although the code is the same; the next check
 puts it right. On a Mac, `sh integrations/macos/service.sh install` keeps the server on from login.
@@ -292,7 +305,10 @@ was decided). The real window was opened only as a test that closed by itself.
   report it opens.
 - A badge describes the folder when that thread finished. If another thread changes the same folder later, the first
   badge stays, while its button opens the folder's newest check.
-- If the Chief of Staff starts several threads itself, without a captain, each of them is checked on its own.
+- If the Chief of Staff starts several threads outside a group, each of them is checked on its own. If a group's first
+  stage ends and the next one is started much later, the first stage is checked although it is not the whole app.
+- If the app closes while a team works without a captain, the finished thread that was waiting gets no badge. Use
+  "Check now".
 - River Pilot connects only once its window has been drawn, so an app started behind other windows can sit unconnected
   until it is brought to the front.
 - Our build must be kept up with River Pilot by hand: `desktop.patch` is made for the commit pinned in `build.sh`.

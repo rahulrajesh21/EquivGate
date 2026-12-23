@@ -218,7 +218,15 @@ it('shows the replay of real use by counts and places, without values', async ()
   expect(text()).toContain('6 of 8 the same2 differ');
   expect(text()).toContain('Database rows: 1 differs');
   expect(text()).toContain('Action 3: result, total');
-  expect(text()).toContain('agents do not get them');
+  expect(text()).toContain('only plain numbers that differ are shown');
+  expect(text()).not.toContain('Functions that ran');
+  const line = { function: 'update_profile', file: 'app.py', calls: ['get_name', 'get_age'], more: 2 };
+  const traced = { action: 3, part: 'server', what: 'answer', asked: 'POST /profile/…', numbers: [['0.5', '3.5'] as [string, string]], ran: { new: [line], old: [] } };
+  stored = { '/work/app': [made('check-3', { verdict: 'BUGS' }, { verdict: 'BUGS', recorded: [{ ...bad, first: [traced] }] })] };
+  await draw(thread('v', 'equivgate-bugs'));
+  expect(text()).toContain('Action 3: server, answer POST /profile/…');
+  expect(text()).toContain('Old 0.5, new 3.5');
+  expect(text()).toContain('update_profile app.py → get_name, get_age and 2 more');
   expect(text()).not.toContain('Only hidden cases showed the difference');
 });
 

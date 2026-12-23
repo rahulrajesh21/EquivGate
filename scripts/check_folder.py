@@ -21,6 +21,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from control import folder_check as fc  # noqa: E402
+from control.what_ran import said  # noqa: E402
 from engine.project import ProjectConfigError, load_project  # noqa: E402
 
 EXIT = {fc.PASS: 0, fc.BUGS: 1, fc.CANNOT_RUN: 2, fc.NEEDS_APPROVAL: 3}
@@ -57,7 +58,7 @@ def render(result: dict[str, Any]) -> str:
         headline = headline.replace("the legacy code", "the legacy code with the approved rules")
     lines = [headline, "", f"Called: {result['entry']}  ({len(result['files'])} files)"]
     if result["verdict"] != fc.CANNOT_RUN:
-        for name in ("training", "hidden"):
+        for name in ("training", "hidden") if result["training"]["cases"] else ():
             c = result[name]
             lines.append(f"{name.capitalize():9} {c['matched']}/{c['cases']} matched, {c['bugs']} bugs, "
                          f"{c['database_row_differences']} database row differences"
@@ -79,6 +80,8 @@ def render(result: dict[str, Any]) -> str:
                      + (f", {used['database_row_differences']} database row differences" if used["database_row_differences"] else "")
                      + (f"; {used['held_for_rules']} held for a rule" if used["held_for_rules"] else "")
                      + (f"; {used['not_replayed']} not replayed (not JSON, or an id that came before)" if used["not_replayed"] else ""))
+        if used["unsteady"]:
+            lines.append(f"  In {used['unsteady']} of them the old app does something differently each time; those places were not compared.")
         if used["as_recorded"] is not None and used["as_recorded"] < used["actions"]:
             lines.append(f"  The old app now answers {used['actions'] - used['as_recorded']} of them differently than when they were recorded, "
                          "for example because of the date or something that was not recorded. The comparison is of both apps now.")
@@ -103,16 +106,20 @@ def render(result: dict[str, Any]) -> str:
             lines += [f"  {diff['where']}: {diff['part']}, {diff['what']} is {_short(diff['new'])}, expected {_short(diff['old'])}"]
             if diff["sent"] is not None:
                 lines.append(f"    sent: {_short(diff['sent'])}")
+            lines += [f"    {line}" for line in said(diff.get("ran"))]
     real = [used for used in result.get("recorded") or [] if used["first"]]
     for used in real:
         lines += ["", f"First differences in the real use {used['name']}:"]
         for i, diff in enumerate(used["first"]):
-            where = f"action {diff['action']}" if diff["action"] else "at the end"
+            where = f"action {diff['action']}" + (f", {diff['asked']}" if diff.get("asked") else "") if diff["action"] else "at the end"
             values = used["values"][i] if "values" in used else None
             lines.append(f"  {where}: {diff['part']}" + (f", {values['what']} is {_short(values['new'])}, expected {_short(values['old'])}"
                                                          if values else f", {diff['what']}" if diff["what"] else ""))
+            if not values and diff.get("numbers"):
+                lines.append("    " + ", ".join(f"{new}, expected {old}" for old, new in diff["numbers"]))
+            lines += [f"    {line}" for line in said(diff.get("ran"))]
     if real and not any("values" in used for used in real):
-        lines.append("  The values are real data. To see them here: --show-recorded")
+        lines.append("  The values are real data, so only plain numbers are shown. To see them all here: --show-recorded")
     if result["verdict"] == fc.BUGS and not real and not result["differences"] and not (web and web["differences"]):
         lines += ["", "Only hidden cases showed the difference, so there is no example to show: "
                       "the training cases miss this behaviour."]

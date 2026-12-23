@@ -18,7 +18,7 @@ from control.candidates import (
     CandidateDrafts,
     CandidateRegistry,
     CandidateRejected,
-    check_bundle,
+    check_bundle, MAX_BUNDLE_FILES,
     module_name,
     normalize_path,
     run_workspace,
@@ -194,7 +194,7 @@ def test_bundle_rules() -> None:
     with pytest.raises(CandidateRejected, match="same module"):
         check_bundle({ENTRY: ENGINE_15D, "pkg/__init__.py": "", "pkg.py": ""})
     with pytest.raises(CandidateRejected, match="at most"):
-        check_bundle({ENTRY: ENGINE_15D, **{f"m{i}.py": "" for i in range(64)}})
+        check_bundle({ENTRY: ENGINE_15D, **{f"m{i}.py": "" for i in range(MAX_BUNDLE_FILES)}})
     with pytest.raises(CandidateRejected):
         check_bundle({})
     assert module_name("modern_loans/engine.py") == "modern_loans.engine"

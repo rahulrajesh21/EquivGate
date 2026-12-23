@@ -10,13 +10,15 @@
 //!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread.
 //! * Which repositories are checked, and how, is EquivGate's to say: it reads `.github/equivgate.json` from the
 //!   default branch. A repository without that file is left alone.
+//! * A team's work is checked once, when it is all there: the parts of a team are not checked while the others work, and
+//!   a team with a captain is checked where the captain joins the parts.
 //! * Only this module sets the flags; the user can turn on "checking", which starts a check. A flag is taken off as soon as the thread works again, so a badge never speaks
 //!   for code that changed after its check. An open card is taken back at the same moment, and code whose card the
 //!   user has answered or dismissed is not asked about again.
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::Duration,
 };
@@ -24,9 +26,10 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use river_pilot_core::{
     app::Core,
-    delegation::{Caller, RequestState},
+    delegation::{Caller, RequestState, WatchScope},
     flavor::AppFlavor,
     model::{Delegation, Placement, Thread},
+    store::Store,
     modules::ExtensionModule,
     needs_human::{self, DeclaredKind, DeclaredNeed, ResolveNeed},
     warps::emit_thread,
@@ -50,6 +53,11 @@ const NOT_SETTLED_BY: [&str; 3] = ["Check again", "Fix it", "Fix the differences
 /// How long a thread may take to end its turn, and EquivGate to finish a check.
 const TURN_ENDS_WITHIN: Duration = Duration::from_secs(60);
 const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
+/// A team counts as done when nobody in it has worked for this long: whoever hands the work out needs a moment to start
+/// the next stage.
+const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
+/// How long a finished thread's check waits for the Chief of Staff that started it, which may be busy with other things.
+const CHIEF_ENDS_WITHIN: Duration = Duration::from_secs(600);
 /// In River Pilot's data folder: what was asked, so that a settled question stays settled when the app restarts.
 const ASKED_FILE: &str = "equivgate-asked.json";
 /// Longer than EquivGate's own limit on its confirmation window (control/ask_person.py).
@@ -63,6 +71,8 @@ pub struct ChecksModule {
     /// Threads at work, and whether they lost a badge by it. They are checked when their turn ends. River Pilot's
     /// settled requests would not do: a captain answers its only one early and is then woken by its workers.
     owed: Mutex<HashMap<String, bool>>,
+    /// Which thread's turn ended well after which; the last one of a team without a captain has the finished work.
+    ended: Mutex<HashMap<String, u64>>,
     /// The code and question of each thread's last card, unless it was taken back or answered without settling it.
     asked: Mutex<HashMap<String, String>>,
     /// The cards whose answer was already acted on: a settled card can be announced more than once.
@@ -100,7 +110,7 @@ struct Card {
 impl ChecksModule {
     /// `flavor` is the product's identity, for a build in which no other module brings one.
     pub fn new(flavor: Option<AppFlavor>) -> &'static Self {
-        Box::leak(Box::new(Self { flavor, core: OnceLock::new(), newest: Mutex::default(), owed: Mutex::default(), asked: Mutex::default(), answered: Mutex::default() }))
+        Box::leak(Box::new(Self { flavor, core: OnceLock::new(), newest: Mutex::default(), owed: Mutex::default(), ended: Mutex::default(), asked: Mutex::default(), answered: Mutex::default() }))
     }
 
     fn supersede(&self, thread: &str) -> u64 {
@@ -127,14 +137,55 @@ impl ChecksModule {
         self.owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread)
     }
 
-    async fn check(&self, core: &Core, id: &str, turn: u64) {
+    /// The thread's turn ended well.
+    fn finish(&self, thread: &str) {
+        let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = ended.values().max().copied().unwrap_or_default();
+        ended.insert(thread.to_owned(), last + 1);
+    }
+
+    fn ended_after(&self, mate: &str, thread: &str) -> bool {
+        let ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ended.get(mate) > ended.get(thread)
+    }
+
+    /// Waits until the thread's team is done. Whether this thread then has the work to judge, and not another of the team.
+    async fn has_the_teams_work(&self, core: &Core, id: &str, turn: u64) -> bool {
+        let (started, mut quiet_since) = (tokio::time::Instant::now(), tokio::time::Instant::now());
+        while self.is_newest(id, turn) {
+            match team_of(core, id) {
+                Team::None => return true,
+                Team::Captain => return false,
+                Team::Mates { busy, chief_busy, mates } => {
+                    if mates.iter().any(|mate| self.ended_after(mate, id)) {
+                        return false;
+                    }
+                    if busy || (chief_busy && started.elapsed() < CHIEF_ENDS_WITHIN) {
+                        quiet_since = tokio::time::Instant::now();
+                    } else if quiet_since.elapsed() >= TEAM_IS_QUIET_FOR {
+                        return true;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        false
+    }
+
+    /// `asked`: by the user, who gets a check of the folder as it is now, also while a team works.
+    async fn check(&self, core: &Core, id: &str, turn: u64, asked: bool) {
         let Some(thread) = idle(core, id).await else { return };
         if !self.is_newest(id, turn) || !judged(core, &thread) {
             return;
         }
-        if waits_for_others(core, &thread) {
-            self.owe(id, false);
-            return;
+        if !asked {
+            if waits_for_others(core, &thread) {
+                self.owe(id, false);
+                return;
+            }
+            if !self.has_the_teams_work(core, id, turn).await {
+                return;
+            }
         }
         let verdict = match judge(&thread.cwd, || self.show(core, id, turn, Some(CHECKING))).await {
             Ok(None) => return,
@@ -162,7 +213,7 @@ impl ChecksModule {
     /// The user asked for a check in the report. The flag that asked for it goes even when nothing is there to check.
     async fn check_again(&self, core: &Core, id: &str) {
         let turn = self.supersede(id);
-        self.check(core, id, turn).await;
+        self.check(core, id, turn, true).await;
         if core.state.store.lock().thread(id).is_ok_and(|thread| thread.flags.contains(CHECKING)) {
             self.show(core, id, turn, None);
         }
@@ -207,7 +258,7 @@ impl ChecksModule {
             }
         }
         let turn = self.supersede(id);
-        self.check(core, id, turn).await;
+        self.check(core, id, turn, true).await;
     }
 
     /// Takes back our open card: the thread works again, or a new check began. One the user settled stays asked.
@@ -279,11 +330,15 @@ impl ExtensionModule for Checks {
         *self.0.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = read_asked(&core.state.root);
         let threads = core.state.store.lock().threads().unwrap_or_default();
         for thread in threads.iter().filter(|t| t.host == core.state.host && FLAGS.iter().any(|f| t.flags.contains(*f))) {
-            // A check the last shutdown cut off has no result, and builds before 22 Dec 2026 judged a captain's helpers.
-            let flag = match judged(core, thread) || thread.placement == Placement::Retired {
-                false => None,
-                true if thread.flags.contains(CHECKING) => Some(NOT_CHECKED),
-                true => continue,
+            // A check the last shutdown cut off has no result, and builds before 23 Dec 2026 judged parts of a team.
+            let part = thread.placement != Placement::Retired
+                && (!judged(core, thread)
+                    || waits_for_others(core, thread)
+                    || matches!(team_of(core, &thread.id), Team::Captain | Team::Mates { busy: true, .. }));
+            let flag = match thread.flags.contains(CHECKING) {
+                _ if part => None,
+                true => Some(NOT_CHECKED),
+                false => continue,
             };
             if let Err(error) = withdraw(core, &thread.id).and_then(|_| set(core, &thread.id, flag)) {
                 eprintln!("equivgate: could not update thread {}: {error:#}", thread.id);
@@ -323,8 +378,11 @@ impl ExtensionModule for Checks {
             && let Some(had_badge) = module.settle(&id)
             && (had_badge || ended_well(thread))
         {
+            if ended_well(thread) {
+                module.finish(&id);
+            }
             let turn = module.supersede(&id);
-            core.runtime().spawn(async move { module.check(&core, &id, turn).await });
+            core.runtime().spawn(async move { module.check(&core, &id, turn, false).await });
         }
     }
 }
@@ -512,17 +570,95 @@ fn judged(core: &Core, thread: &Thread) -> bool {
 
 /// A captain's part owners are no children of it; only its request, their first one, tells whose work they do.
 fn started_by_an_agent(core: &Core, id: &str) -> bool {
-    let store = core.state.store.lock();
+    starter(&core.state.store.lock(), id).is_some_and(|starter| !starter.delegate)
+}
+
+/// The thread whose request was this one's first; `None` when the user started it.
+fn starter(store: &Store, id: &str) -> Option<Thread> {
     let first = [RequestState::Completed, RequestState::Active, RequestState::Queued]
         .into_iter()
-        .find_map(|state| store.requests(id, state).ok()?.into_iter().next());
-    match first.map(|request| request.caller) {
-        Some(Caller::Thread { thread }) => store.thread(&thread).is_ok_and(|starter| !starter.delegate),
-        _ => false,
+        .find_map(|state| store.requests(id, state).ok()?.into_iter().next())?;
+    match first.caller {
+        Caller::Thread { thread } => store.thread(&thread).ok(),
+        _ => None,
     }
 }
 
-/// A lead that waits for its team ends its turn too, but gets another one when they report back.
+/// How a thread that the Chief of Staff started belongs to a team.
+#[derive(Debug, PartialEq)]
+enum Team {
+    /// The user started it, or it is the captain.
+    None,
+    /// Its group has a captain, whose folder gets the joined work.
+    Captain,
+    /// Nobody leads the group. `mates` may be empty: more may still be started while the chief is busy.
+    Mates { busy: bool, chief_busy: bool, mates: Vec<String> },
+}
+
+fn team_of(core: &Core, id: &str) -> Team {
+    let store = core.state.store.lock();
+    let Ok(thread) = store.thread(id) else { return Team::None };
+    let Some(chief) = starter(&store, id) else { return Team::None };
+    if leads(&store, &thread) {
+        return Team::None;
+    }
+    let mates = mates(&store, &thread);
+    if mates.iter().any(|mate| leads(&store, mate)) {
+        return Team::Captain;
+    }
+    Team::Mates {
+        busy: mates.iter().any(works),
+        chief_busy: works(&chief),
+        mates: mates.into_iter().map(|mate| mate.id).collect(),
+    }
+}
+
+/// A captain is told of everything that happens in its own group.
+fn leads(store: &Store, thread: &Thread) -> bool {
+    thread.warp.as_ref().is_some_and(|warp| {
+        let watches = store.watches(&thread.id).unwrap_or_default();
+        !thread.delegate && watches.iter().any(|watch| watch.scope == WatchScope::Warp && watch.target == *warp)
+    })
+}
+
+/// The other threads agents started in this one's group for the same repository. A thread the user started there works
+/// on something of its own.
+fn mates(store: &Store, thread: &Thread) -> Vec<Thread> {
+    let (Some(warp), Some(repository)) = (&thread.warp, repository_of(Path::new(&thread.cwd))) else { return Vec::new() };
+    let threads = store.threads().unwrap_or_default();
+    threads
+        .into_iter()
+        .filter(|mate| {
+            mate.warp.as_ref() == Some(warp)
+                && mate.id != thread.id
+                && mate.parent.is_none()
+                && !mate.delegate
+                && mate.placement != Placement::Retired
+                && repository_of(Path::new(&mate.cwd)).as_ref() == Some(&repository)
+                && starter(store, &mate.id).is_some()
+        })
+        .collect()
+}
+
+/// Also a thread that "Stop all" paused, or that lost the model service: River Pilot lets both go on later.
+fn works(thread: &Thread) -> bool {
+    thread.active_turn || thread.status.busy() || thread.stopped_by_all || thread.failed_on.is_some()
+}
+
+/// The `.git` folder that all worktrees of a repository share.
+fn repository_of(folder: &Path) -> Option<PathBuf> {
+    let git = folder.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
+    if git.is_dir() {
+        return git.canonicalize().ok();
+    }
+    let link = std::fs::read_to_string(&git).ok()?;
+    let own = git.parent()?.join(link.strip_prefix("gitdir:")?.trim());
+    let shared = std::fs::read_to_string(own.join("commondir")).map_or_else(|_| own.clone(), |to| own.join(to.trim()));
+    shared.canonicalize().ok()
+}
+
+/// A lead that waits for its team ends its turn too, but gets another one when they report back. A captain hears from
+/// everyone in its group, also from those the Chief of Staff started.
 fn waits_for_others(core: &Core, thread: &Thread) -> bool {
     let store = core.state.store.lock();
     let asked = store.outstanding_requests().unwrap_or_default();
@@ -532,6 +668,7 @@ fn waits_for_others(core: &Core, thread: &Thread) -> bool {
                 && t.placement != Placement::Retired
                 && t.delegation == Some(Delegation::Working)
         })
+        || (leads(&store, thread) && mates(&store, thread).iter().any(works))
 }
 
 /// EquivGate's verdict on the repository `folder` is in; `None` when it is not one EquivGate checks.
@@ -803,6 +940,32 @@ mod tests {
         assert_eq!(module.settle("a"), None);
         assert!(module.owe("a", true) && !module.owe("a", false));
         assert_eq!((module.settle("a"), module.settle("a")), (Some(true), None));
+    }
+
+    #[test]
+    fn the_last_of_a_team_to_finish_has_its_work() {
+        let module = ChecksModule::new(None);
+        module.finish("a");
+        assert!(!module.ended_after("b", "a"), "b has not finished");
+        module.finish("b");
+        assert!(module.ended_after("b", "a") && !module.ended_after("a", "b"));
+        module.finish("a");
+        assert!(module.ended_after("a", "b") && !module.ended_after("a", "a"));
+    }
+
+    #[test]
+    fn all_worktrees_of_a_repository_are_one_repository() {
+        let root = std::env::temp_dir().join(format!("equivgate-worktrees-{}", std::process::id()));
+        for folder in ["app/.git/worktrees/part", "app/modern", "part/modern", "other/.git", "plain"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::fs::write(root.join("part/.git"), format!("gitdir: {}\n", root.join("app/.git/worktrees/part").display())).unwrap();
+        std::fs::write(root.join("app/.git/worktrees/part/commondir"), "../..\n").unwrap();
+        let of = |folder: &str| repository_of(&root.join(folder));
+        assert!(of("app").is_some() && of("app") == of("part") && of("app/modern") == of("part/modern"));
+        assert_ne!(of("app"), of("other"));
+        assert_eq!(of("plain"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

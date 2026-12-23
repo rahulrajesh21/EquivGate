@@ -1,0 +1,205 @@
+# EquivGate project: a company's app for holidays and sick leave, legacy Node.js/Express/jQuery/SQLite -> Python.
+# The old app is TimeOff.Management (MIT, see legacy/LICENSE). Every page is compared. Not compared: signing in through a company's
+# LDAP server and sending the messages (they are compared as the app records them), because both need another server.
+#
+# Before the first check:
+#   (cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)
+#   python -c "from plugins.timeoff.fixtures.seed_data import seed_baseline; seed_baseline()"
+id: timeoff
+title: TimeOff, holidays and sick leave in a company (Node.js legacy -> Python)
+
+systems:
+  legacy:
+    type: web_app   # there is no function to call: the server and its pages are compared
+
+state:
+  type: sqlite_file
+  baseline: data/timeoff.db
+  seed: plugins.timeoff.fixtures.seed_data:seed_baseline
+  tables:
+    Leaves:
+      key: id
+      columns: [id, status, employee_comment, approver_comment, decided_at, date_start, day_part_start, date_end, day_part_end,
+                createdAt, updatedAt, userId, approverId, leaveTypeId]
+    comment:
+      key: id
+      columns: [id, entityType, entityId, comment, at, companyId, byUserId]
+    EmailAudit:   # every message the app sends, or would send
+      key: id
+      columns: [id, email, subject, body, created_at, company_id, user_id]
+      html: [body]       # compared by what it says and links to
+      any_order: true    # the old app writes to several people at the same moment
+    Users:
+      key: id
+      columns: [id, email, password, name, lastname, activated, admin, auto_approve, start_date, end_date, createdAt, updatedAt, companyId, DepartmentId]
+    user_allowance_adjustment:
+      key: id
+      columns: [id, year, adjustment, carried_over_allowance, created_at, user_id]
+    Companies:
+      key: id
+      columns: [id, name, country, start_of_new_year, share_all_absences, is_team_view_hidden, ldap_auth_enabled, ldap_auth_config, date_format,
+                company_wide_message, mode, timezone, integration_api_enabled, integration_api_token, carry_over, createdAt, updatedAt]
+    Departments:
+      key: id
+      columns: [id, name, allowance, include_public_holidays, is_accrued_allowance, createdAt, updatedAt, companyId, bossId]
+    DepartmentSupervisor:
+      key: user_id
+      columns: [created_at, department_id, user_id]
+      any_order: true
+    BankHolidays:
+      key: id
+      columns: [id, name, date, createdAt, updatedAt, companyId]
+    LeaveTypes:
+      key: id
+      columns: [id, name, color, use_allowance, limit, sort_order, auto_approve, createdAt, updatedAt, companyId]
+    schedule:
+      key: id
+      columns: [id, monday, tuesday, wednesday, thursday, friday, saturday, sunday, created_at, updated_at, company_id, user_id]
+    audit:
+      key: id
+      columns: [id, entityType, entityId, attribute, oldValue, newValue, at, companyId, byUserId]
+      any_order: true
+    UserFeeds:
+      key: id
+      columns: [id, name, feed_token, type, createdAt, updatedAt, userId]
+      any_order: true
+
+web:
+  server: plugins/timeoff/legacy/server.js   # exports createServer(dbPath)
+  port_env: TIMEOFF_PORT        # the old server reads its port and database from these, so the new one must too
+  db_env: TIMEOFF_DB_PATH
+  today: 2026-12-15T10:00:00Z   # both apps are told it is this moment, so a check gives the same result on any day
+  # Made up at random: tokens, the names of calendar entries, and the passwords of imported people (of the others, equal ones stay equal).
+  generated_ids: ["[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "\\b[0-9a-f]{32}\\b", "(?<=UID:)\\w+"]
+  sign_in:   # to replay recordings of real use without anybody's real password
+    path: /login
+    refused: "30\\d /login/?"   # the status and the address a wrong password is sent on to
+    set_passwords: plugins.timeoff.fixtures.people:set_passwords
+  requests: plugins/timeoff/fixtures/web_requests.json
+  request_generator: plugins.timeoff.web_requests:generate_requests   # hidden, new for every check
+  page:
+    # The target is found on the old page; the same click then goes to the same spot of the new one.
+    steps:
+      - { click: "#email_inp" }
+      - { type: dev@example.com }
+      - { press: Tab }
+      - { type: wrong }
+      - { press: Enter }
+      - { click: "#email_inp" }
+      - { type: dev@example.com }
+      - { press: Tab }
+      - { type: timeoff-demo }
+      - { click: "#submit_login" }
+      - { click: "#book_time_off_btn" }              # ask for a Friday to a Monday
+      - { wait: 500 }
+      - { click: "#from" }
+      - { click: ".datepicker td.day", text: "18" }
+      - { click: "#to" }
+      - { click: ".datepicker td.day", text: "21" }
+      - { click: "#leave_reason" }
+      - { type: Long weekend }
+      - { click: ".modal-footer .btn-success" }
+      - { scroll: ".navbar", by: 700 }              # the list of requests is below the calendar
+      - { wait: 300 }
+      - { hover: "table .leave-details-summary-trigger", text: "2026-12-18" }
+      - { wait: 1500 }
+      - { open: /requests/ }
+      - { click: ".revoke-btn", text: Cancel }
+      - { open: "/calendar/?show_full_year=1" }
+      - { click: "a.btn", text: "2025" }
+      - { open: /calendar/teamview/ }
+      - { click: "a.btn-lg", text: Jan }
+      - { open: "/calendar/teamview/?date=2026-08" }
+      - { click: "#team_view_month_select_btn" }
+      - { open: /logout/ }
+      - { open: /login/ }
+      - { click: "#email_inp" }
+      - { type: ben@example.com }
+      - { press: Tab }
+      - { type: timeoff-demo }
+      - { press: Enter }
+      - { click: "#header-notification-dropdown a" }
+      - { click: "#header-notification-dropdown li a", text: requests to process }
+      - { hover: ".user-details-summary-trigger" }
+      - { wait: 1500 }
+      - { click: "input[value=Approve]" }
+      - { click: "input[value=Reject]" }
+      - { click: "#book_time_off_btn" }              # for somebody else: sick, from the afternoon on
+      - { wait: 500 }
+      - { choose: "#employee", option: Clara Novak }
+      - { choose: "#leave_type", option: Sick Leave }
+      - { choose: "[name=from_date_part]", option: Afternoon }
+      - { click: ".modal-footer .btn-success" }
+      - { click: "#me_menu" }
+      - { open: /logout/ }
+      - { open: /login/ }
+      - { click: "#email_inp" }
+      - { type: asha@example.com }
+      - { press: Tab }
+      - { type: timeoff-demo }
+      - { press: Enter }
+      - { open: "/calendar/teamview/?date=2026-12" }
+      - { click: "a.btn", text: By department }
+      - { open: /calendar/teamview/ }
+      - { open: /users/ }                            # what only an administrator sees
+      - { open: /users/add/ }
+      - { click: "#name_inp" }
+      - { type: Hugo }
+      - { click: "#lastname_inp" }
+      - { type: Berg }
+      - { click: "#email_inp" }
+      - { type: hugo@example.com }
+      - { choose: "#select_inp", option: Kitchen }
+      - { click: "#password_inp" }
+      - { type: hugo-1 }
+      - { click: "#confirm_password_inp" }
+      - { type: hugo-1 }
+      - { press: Enter }
+      - { open: /users/edit/4/ }
+      - { click: "a", text: Absences }
+      - { open: /users/edit/4/schedule/ }
+      - { open: "/users/edit/3/calendar/?year=2026" }
+      - { open: /users/import/ }
+      - { open: /settings/departments/ }
+      - { click: "#add_new_department_btn" }
+      - { wait: 500 }
+      - { click: "[name=name__new]" }
+      - { type: Bakery }
+      - { press: Enter }
+      - { open: /settings/departments/edit/2/ }
+      - { open: "/settings/bankholidays/?year=2025" }
+      - { click: ".btn-link.dropdown-toggle", text: Add new }
+      - { click: "#bankholiday-import-btn" }
+      - { open: /settings/general/ }
+      - { click: "#input_company_name" }
+      - { type: " Ltd" }
+      - { press: Enter }
+      - { scroll: ".navbar", by: 700 }
+      - { click: "#add_new_leave_type_btn" }
+      - { wait: 500 }
+      - { open: /settings/company/authentication/ }
+      - { open: /settings/company/integration-api/ }
+      - { click: "#regenerate_token_btn" }
+      - { open: /reports/ }
+      - { open: "/reports/allowancebytime/?start_date=2026-06-01&end_date=2026-12-31" }
+      - { open: "/reports/leaves/?start_date=2026-01-01&end_date=2026-12-31" }
+      - { open: /no/such/page }
+      - { open: /logout/ }
+      - { open: /register/ }
+      - { open: /forgot-password/ }
+    first_steps:
+      - { click: "#email_inp" }
+      - { type: asha@example.com }
+      - { press: Tab }
+      - { type: timeoff-demo }
+      - { press: Enter }
+      - { open: /audit/email/ }     # before more messages are sent: two of the same moment get their numbers by chance
+      - { open: /users/ }
+    random_steps: 40
+    words: ["2026-12-17", "2026-12-24", "2027-01-05", "2026-12-32", Dentist, "Café 🌴", "<b>x</b>", a, "31/12/2026"]
+    leave_out:   # other sites and programs, and signing out
+      - "a[href*='//']"
+      - "a[href^=mailto]"
+      - "a[href^=webcal]"
+      - "a[href*=logout]"
+      - "a[href^='/audit']"

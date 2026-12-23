@@ -45,7 +45,14 @@ def _web(project: Project, args: argparse.Namespace) -> int:
     if recorder.lost:
         print(f"{recorder.lost} requests were not recorded: no answer, too large or compressed. The replay may differ from what happened.")
     if recorder.signed_in:
-        print(f"{recorder.signed_in} requests carried a cookie or a sign-in, which is not kept: the old app may refuse them in a replay.")
+        print(f"{recorder.signed_in} requests carried a sign-in header, which is not kept: the old app may refuse them in a replay.")
+    if recorder.people.strangers:
+        print(f"{recorder.people.strangers} browsers came with cookies from before the recording, which are not kept. If those people were "
+              "signed in already, the replay cannot do what they did: record again and sign in after the recorder has started.")
+    if recorder.passwords.replaced:
+        print(f"{recorder.passwords.replaced} requests held a password. Made-up ones were recorded instead.")
+        if not recorder.passwords.can_sign_in:
+            print("The project file has no web.sign_in, so people cannot sign in with them in a replay (see the README).")
     if not recorder.kept:
         rec.remove(project, recorder.recording.name)
         print("Nothing was recorded, so the recording was removed.")
