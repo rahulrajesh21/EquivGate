@@ -41,6 +41,10 @@ const rows = (count: number) => (count ? <span className="equivgate-bad">{differ
 const Agreed = ({ same, of }: { same: number; of: number }) =>
   same === of ? <small>All the same</small> : <small className="equivgate-bad">{same.toLocaleString()} the same</small>;
 
+/** Simulated people are never called real ones. */
+const usedBy = (replays: Replay[]) =>
+  replays.every((one) => one.simulated) ? 'Simulated use' : replays.some((one) => one.simulated) ? 'Recorded use' : 'Real use';
+
 /** The verdict in numbers. Each opens the tab that explains it. */
 function Numbers({ result, open }: { result: Result; open: (tab: ReportTab) => void }) {
   const { training, hidden, web, coverage } = result;
@@ -61,7 +65,7 @@ function Numbers({ result, open }: { result: Result; open: (tab: ReportTab) => v
       </button>
       {actions > 0 && (
         <button type="button" onClick={() => open('tests')}>
-          <span className="equivgate-quiet">Real use replayed</span>
+          <span className="equivgate-quiet">{usedBy(replays)} replayed</span>
           <strong>{actions.toLocaleString()}</strong>
           <Agreed same={replays.reduce((sum, one) => sum + one.same, 0)} of={actions} />
         </button>
@@ -227,16 +231,16 @@ function WhatRan({ of }: { of?: Ran }) {
   );
 }
 
-/** Real use of the old app, replayed on both: counts and places, no values. */
+/** Recorded use of the old app, replayed on both: counts and places, no values. */
 function RealUse({ replays }: { replays: Replay[] }) {
   if (!replays.length) return null;
   return (
     <section>
-      <h3>Real use of the old app, replayed</h3>
+      <h3>{usedBy(replays)} of the old app, replayed</h3>
       <ul className="equivgate-cards">
         {replays.map((of) => (
           <li key={of.name}>
-            <code>{of.name}</code>
+            <code>{of.name}</code>{of.simulated && <span className="equivgate-quiet"> by simulated people</span>}
             <p>
               <Same same={of.same} cases={of.actions} other={of.different} held={of.held_for_rules} />
             </p>

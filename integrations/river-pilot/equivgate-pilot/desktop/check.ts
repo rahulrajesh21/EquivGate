@@ -75,9 +75,11 @@ export interface RanLine {
   more: number;
 }
 
-/** Recorded real use of the old app, replayed on both. Of the values only plain numbers: the rest is real people's data. */
+/** Recorded use of the old app, by real or by simulated people, replayed on both. Of the values only plain numbers: the rest is real people's data. */
 export interface Replay {
   name: string;
+  /** By people who do not exist. Not in results of an older EquivGate. */
+  simulated?: boolean;
   actions: number;
   same: number;
   different: number;

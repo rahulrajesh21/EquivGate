@@ -25,6 +25,7 @@ from sqlalchemy import Engine, insert, select, update
 from control import ask_person, db, web_apps, web_check, what_ran
 from control import folder_check as fc
 from control.gates import GateError
+from control.recordings import use_of
 from engine import ledger
 from engine.project import ROOT_DIR, ProjectConfigError, load_project, project_path
 from engine.sandbox_server import SandboxDown, ServerFailed
@@ -135,12 +136,12 @@ def _real_use(result: dict[str, Any]) -> str:
         rows = used["database_row_differences"]
         if not used["different"] and not rows:
             held = used["held_for_rules"]
-            said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
+            said += (f"\n\nReplay of {use_of(used)}, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
                      + (f", and {held} are held for a rule." if held else ".") + _not_proved(used))
             continue
         places = "; ".join(dict.fromkeys(
             (f"action {f['action']}, " if f["action"] else "") + f["part"] + (f" ({f['what']})" if f["what"] else "") for f in used["first"]))
-        said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
+        said += (f"\n\nReplay of {use_of(used)}, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
                  + (f", and {rows} database rows differ" if rows else "") + f". First differences: {places}. "
                  "Recordings hold real data, so of the values only plain numbers that differ are shown.")
         blocks = []
@@ -265,7 +266,7 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
                 "context": f"{ran}{engine}{_web_counts(web)}"
                            + (f" The {held} cases under {rules} are not counted: the rule is undecided." if held else "")
                            + (f"\n\nExamples{'' if web else ' from the training cases'}:\n\n```\n{examples}\n```" if examples else
-                              " Only recorded real use showed it." if only_real else
+                              " Only the recorded use showed it." if only_real else
                               " Only hidden cases showed it, so there is no example: compare the old and the new code.")
                            + said}
     if verdict == fc.CANNOT_RUN:

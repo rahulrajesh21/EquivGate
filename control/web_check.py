@@ -214,6 +214,13 @@ class OldServer:
             raise CannotCompare(f"The old web server stopped during the check: {said}")
 
 
+def _stat(path: Any) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except OSError:
+        return None
+
+
 class _Reader:
     """One side's answers and rows, with ids the server made up from the clock numbered by first appearance."""
 
@@ -221,6 +228,7 @@ class _Reader:
         self._project = project
         self._ids = re.compile("|".join(f"(?:{p})" for p in spec.generated_ids) or r"(?!)")
         self._seen: dict[str, str] = {}
+        self._read: tuple[Any, Any] = None, None  # what the database's files were like when it was last read, and its rows
         self._html = {name: table["html"] for name, table in project.state.tables.items() if table.get("html")}
         self._any_order = {name: table["key"] for name, table in project.state.tables.items() if table.get("any_order")}
         self._page_files = {path.read_bytes() for path in spec.server.parent.rglob("*.html")
@@ -283,6 +291,13 @@ class _Reader:
     def rows(self, db_path: Path) -> Any:
         if db_path.is_symlink():  # the new code can write here; a link could lead to any database on this machine
             return "the database file was replaced by a link"
+        # Most requests change nothing. When a file changed is kept by the system: unlike its time of writing, a program cannot set it.
+        files = [(at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns) if at else None for at in map(_stat, (db_path, f"{db_path}-wal"))]
+        if files[0] is None or files != self._read[0]:
+            self._read = files, self._rows(db_path)
+        return self._read[1]
+
+    def _rows(self, db_path: Path) -> Any:
         try:
             tables = self._project.state.snapshot(StateHandle(db_path))
             for name, columns in self._html.items():
@@ -433,6 +448,31 @@ def _steady(old: Any, again: Any, new: Any) -> tuple[Any, Any]:
     return _UNSTEADY, _UNSTEADY
 
 
+class _RowDifferences:
+    """Which rows an action made different. Those that were so before it do not count again: one early difference would hide the others."""
+
+    def __init__(self) -> None:
+        self._known: set[tuple[Any, ...]] = set()
+
+    def new(self, old: Any, new: Any) -> tuple[str, Any, Any] | None:
+        found: dict[tuple[Any, ...], tuple[str, Any, Any]] = {}
+        if not isinstance(old, dict) or not isinstance(new, dict):  # one of the databases cannot be read
+            if not _same(old, new):
+                found[json.dumps(old, sort_keys=True), json.dumps(new, sort_keys=True)] = _first_difference(old, new)
+        else:
+            for table in old:
+                if len(old[table]) != len(new[table]):  # the rows after a missing one cannot be paired
+                    found[table, len(old[table]) - len(new[table])] = _first_difference({table: old[table]}, {table: new[table]})
+                    continue
+                for number, (a, b) in enumerate(zip(old[table], new[table]), 1):
+                    before, after = json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True)
+                    if before != after:
+                        found[table, before, after] = _first_difference(a, b, f"{table} › {number}")
+        first = next((what for key, what in found.items() if key not in self._known), None)
+        self._known = set(found)
+        return first
+
+
 class _Replayer:
     """The recorded people on one server, each with the cookies that this server gave them and the ids it made up."""
 
@@ -496,7 +536,7 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
                 SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now, follow) as new, \
                 ThreadPoolExecutor(max_workers=3) as pool:
             sides = [_Replayer(app, _Reader(project, spec)) for app in (old, again, new)]
-            then, now = _Reader(project, spec), _Reader(project, spec)
+            then, now, row_differences = _Reader(project, spec), _Reader(project, spec), _RowDifferences()
             for number, action in enumerate(actions, 1):
                 was = _recorded_answer(action)
                 got = list(pool.map(lambda side: side.do(action, was), sides))
@@ -509,13 +549,11 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
                 noisy = not _same(*rows[:2])
                 unsteady += not _same(*answers[:2]) or (noisy and not rows_unsteady)
                 rows_unsteady = noisy
-                pair, part = _steady(*answers), "server"
-                if _same(*pair):
-                    pair, part = _steady(*rows), "database"
-                if _same(*pair):
+                pair, in_rows = _steady(*answers), row_differences.new(*_steady(*rows))
+                if _same(*pair) and in_rows is None:
                     same += 1
                 else:
-                    what, before, after = _first_difference(*pair)
+                    part, (what, before, after) = ("database", in_rows) if _same(*pair) and in_rows else ("server", _first_difference(*pair))
                     differences.append({"action": number, "part": part, "what": what, "old": before, "new": after})
                 unanswered += "status" not in got[2]
                 if unanswered == MAX_UNANSWERED:

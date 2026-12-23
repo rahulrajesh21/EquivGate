@@ -345,7 +345,15 @@ Record what people really do with the old app. From then on, every check of that
 .venv/bin/python scripts/record_use.py add --project plugins/stock_ledger/project.yaml --database before.db actions.jsonl
 ```
 
-`list`, `show NAME NUMBER` and `remove NAME` manage the recordings.
+**Nobody to record.** Simulated people can use the old web app instead. They sign in, read the pages the old app gives them, follow links, fill in forms, mistype a password, click twice. Nobody writes the actions down by hand, and no AI is used; the same `--seed` gives the same people:
+
+```bash
+.venv/bin/python scripts/record_use.py simulate --project plugins/timeoff/project.yaml --actions 600
+```
+
+`web.use` in the project file says who they are, on which days they work, what they type, and what they never do. Each day starts with the data that the day before left. A page that a script builds has no links or forms in its HTML, so what its scripts ask for is named in `asks`. Reports say "simulated use": it shows how the app can be used, not how your people use it. The code is in `control/simulated_use.py`.
+
+`list`, `show NAME [NUMBER]` and `remove NAME` manage the recordings.
 
 - **Private.** Apart from passwords, recordings hold real data, unchanged. They stay in `data/recordings` on this computer, outside git, and only your user can read them. The report, the card and the agents get counts, the names of fields that differ, the page's address without ids or names, the functions that ran, and plain numbers that differ, such as 0.5 and 3.5. They get no text, no date and nothing that looks like a phone or account number. A number can still be private, for example a salary. To see the values yourself, add `--show-recorded` to `scripts/check_folder.py`. An agent that runs commands as your user could still open the files.
 - **Made-up ids.** An id the old server made from the clock is different in a replay. List its pattern in `generated_ids` in the project file; each app then gets its own id. The page check does not compare that spot in the picture either.

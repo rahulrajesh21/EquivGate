@@ -507,7 +507,8 @@ def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Pa
 def _recorded(recorded: rec.Recording, found: dict[str, Any], values: bool) -> dict[str, Any]:
     """What a check says about a replay. Real people's data is in the values, so they are only for the person who asks
     for them on this computer; the report, the card and the agents get counts, names of fields and numbers that differ."""
-    out = {"name": recorded.name, "kind": recorded.kind, "recorded_at": recorded.recorded_at, "actions": 0, "same": 0, "different": 0,
+    out = {"name": recorded.name, "kind": recorded.kind, "recorded_at": recorded.recorded_at,
+           "simulated": recorded.simulated, "actions": 0, "same": 0, "different": 0,
            "database_row_differences": 0, "held_for_rules": 0, "awaiting_rules": [], "not_replayed": 0, "as_recorded": None, "unlike": 0, "unsteady": 0,
            "first": [], **found}
     differences = out.pop("differences", [])
@@ -639,7 +640,7 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         result["error"] = f"The web server {server} did not start:\n{result['web']['error']}"
     elif stopped := next((r for r in replays if r["error"]), None):
         result["verdict"] = CANNOT_RUN
-        result["error"] = f"In the replay of real use {stopped['name']}: {stopped['error']}"
+        result["error"] = f"In the replay of {rec.use_of(stopped)} {stopped['name']}: {stopped['error']}"
     elif any(r["migration_bug_count"] or r["db_row_mismatch_count"] for r in reports.values()) \
             or web_check.different(result["web"]) or any(r["different"] or r["database_row_differences"] for r in replays):
         result["verdict"] = BUGS
