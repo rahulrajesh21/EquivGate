@@ -50,7 +50,32 @@ def file_bytes(text: str) -> bytes:
 
 ROOT_DIR = Path(__file__).resolve().parent.parent  # the project checkout: never readable by the candidate
 
-_SUBPROCESS_HARNESS = """
+# Lines of the candidate's own code that ran: (file, first line of the function, its name) -> lines. Each line is told
+# once and then no more, so this costs next to nothing. A part of the programs that run in the sandbox.
+LINES_THAT_RAN = """
+lines_that_ran = {}
+
+
+def follow_lines(root):
+    import os, sys
+    watch, inside = getattr(sys, "monitoring", None), os.path.join(os.path.realpath(root), "")
+
+    def ran(code, line):
+        if code.co_filename.startswith(inside):
+            lines_that_ran.setdefault((code.co_filename[len(inside):], code.co_firstlineno, code.co_name), set()).add(line)
+        return watch.DISABLE
+
+    if watch and watch.get_tool(4) is None:  # the others are for debuggers and profilers, which the code may use
+        watch.use_tool_id(4, "equivgate")
+        watch.register_callback(4, watch.events.LINE, ran)
+        watch.set_events(4, watch.events.LINE)
+
+
+def told_lines():
+    return [[*key, sorted(list(lines))] for key, lines in list(lines_that_ran.items())]
+"""
+
+_SUBPROCESS_HARNESS = LINES_THAT_RAN + """
 import importlib
 import json
 import os
@@ -67,12 +92,16 @@ try:
     payload = json.load(sys.stdin)
     entrypoint = payload["entrypoint"]
     sys.path.insert(0, code_root)  # the candidate's modules import each other from here
+    if payload.get("lines"):
+        follow_lines(code_root)
     mod = importlib.import_module(payload["entry_module"])
     if not hasattr(mod, entrypoint):
         raise AttributeError(f"Missing required symbol: {entrypoint}(case, state_path)")
     fn = getattr(mod, entrypoint)
     results = [fn(case, db_path) for case in payload["cases"]]
     answers.write(json.dumps(results))
+    if payload.get("lines"):
+        answers.write("\\n" + json.dumps(told_lines()))
     answers.close()
 except BaseException:  # also a candidate that calls sys.exit()
     sys.stdout.flush()
@@ -311,12 +340,13 @@ def run_candidate_sandbox(
     timeout_seconds: int = 8,
     backend: str | None = None,
     entry_module: str | None = None,
+    lines: bool = False,
 ) -> dict[str, Any]:
     """Run `entrypoint(case, state_path)` for each case against a private copy of the state file,
     then copy the resulting state back for snapshotting.
 
     `code_path` is either a directory holding the candidate's modules (imported as `entry_module`)
-    or a single .py file (imported as `candidate`)."""
+    or a single .py file (imported as `candidate`). ``lines``: "ran" then has the lines of its code that ran."""
     code = Path(code_path)
     if not code.exists():
         return {"ok": False, "error": f"Candidate code not found: {code}"}
@@ -333,7 +363,7 @@ def run_candidate_sandbox(
         return {"ok": False, "error": refused}
 
     try:
-        cases_stdin = json.dumps({"entrypoint": entrypoint, "entry_module": module, "cases": cases})
+        cases_stdin = json.dumps({"entrypoint": entrypoint, "entry_module": module, "cases": cases, "lines": lines})
     except (TypeError, ValueError) as exc:
         return {"ok": False, "error": f"Failed to serialize the cases: {exc}"}
 
@@ -363,8 +393,9 @@ def run_candidate_sandbox(
             err_msg = _trim_traceback(proc.stderr or proc.stdout or f"Exit code {proc.returncode}")
             return {"ok": False, "error": err_msg}
 
+        told, _, ran = proc.stdout.partition("\n") if lines else (proc.stdout, "", "")
         try:
-            results = json.loads(proc.stdout)
+            results = json.loads(told)
         except json.JSONDecodeError as exc:
             return {
                 "ok": False,
@@ -378,6 +409,6 @@ def run_candidate_sandbox(
         problem = _bring_back_state(workdir, db_target)
         if problem:
             return {"ok": False, "error": problem}
-        return {"ok": True, "results": results, "backend": chosen}
+        return {"ok": True, "results": results, "backend": chosen, **({"ran": json.loads(ran)} if ran else {})}
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

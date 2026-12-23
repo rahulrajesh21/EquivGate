@@ -38,6 +38,7 @@ from typing import Any
 
 from control import recordings as rec
 from control import web_check
+from control.tested import GIVEN, HIDDEN, RECORDED, Seen
 from control.candidates import MAX_CANDIDATE_BYTES, CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from engine.coverage import coverage_summary
 from engine.plugins import PythonFunctionSystem, SystemRunError
@@ -467,7 +468,17 @@ def _numbers(old: Any, new: Any) -> list[list[str]]:
     return found[:3]  # type: ignore[return-value]
 
 
-def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Path, approved: Sequence[str]) -> dict[str, Any]:
+def _count_cases(seen: Seen, by: str, project: Project, report: dict[str, Any], code: Path, cases: Sequence[dict[str, Any]], start: Path) -> None:
+    """Which code ran for these cases. The comparison is done, and nothing here can change it."""
+    try:
+        seen.cases(by, report["coverage"])
+        if not project.candidate.program:
+            seen.new_cases(by, project, code, cases, start)
+    except Exception:
+        seen.complete = False
+
+
+def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Path, approved: Sequence[str], seen: Seen) -> dict[str, Any]:
     cases, numbers, answers = rec.cases_of(project, recorded)
     if not cases:
         return {"actions": 0, "same": 0, "different": 0, "as_recorded": None, "differences": [], "error": None}
@@ -475,6 +486,7 @@ def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Pa
                         clones_dir=tmp / "recorded" / recorded.name, split="recorded", approved_rules=approved)
     if report["status"] == "SANDBOX_ERROR":
         return {"error": report["error"]}
+    _count_cases(seen, RECORDED, project, report, code, cases, recorded.start)
     number_of = {str(case[project.case_id_field]): number for case, number in zip(cases, numbers)}
     known = [(answer, now) for answer, now in zip(answers, report["legacy_results"]) if isinstance(answer, dict)]
     return {
@@ -551,6 +563,7 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
                                        baseline=project.baseline_path, required_boundary_cases=boundaries),
     }
     reports: dict[str, dict[str, Any]] = {}
+    seen = Seen()
     with tempfile.TemporaryDirectory(prefix="equivgate_folder_") as tmp:
         code = Path(tmp) / "candidate"
         for rel, text in bundle.items():
@@ -573,10 +586,12 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
                 raise NotReady("The legacy code did not run on this machine, so the new code was not judged: "
                                f"{exc}") from exc
         ran = all(r["status"] != "SANDBOX_ERROR" for r in reports.values())
+        for name, by in (("training", GIVEN), ("hidden", HIDDEN)) if ran and not project.web_only else ():
+            _count_cases(seen, by, judged, reports[name], code, cases[name], project.baseline_path)
         for recorded in used if ran else []:
             if recorded.kind == rec.CASES:
                 try:
-                    found = _replay_cases(judged, recorded, code, Path(tmp), approved_rules)
+                    found = _replay_cases(judged, recorded, code, Path(tmp), approved_rules, seen)
                 except Exception as exc:  # what it says can hold real data
                     raise NotReady(f"The recording {recorded.name} cannot be replayed: the old code did not run on it "
                                    f"({type(exc).__name__}). {_REMOVE_RECORDING}") from exc
@@ -607,12 +622,12 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     }
     if web and all(r["status"] != "SANDBOX_ERROR" for r in reports.values()):
         try:
-            result["web"] = web_check.check_web(project, web, bundle, str(server), seed)
+            result["web"] = web_check.check_web(project, web, bundle, str(server), seed, seen)
             if result["web"]["error"] and project.web_only:
                 with tempfile.TemporaryDirectory(prefix="equivgate_probe_") as probe:
                     _require_sandbox(project, Path(probe))
             if not result["web"]["error"]:
-                replays += [_recorded(r, web_check.compare_recorded(project, web, bundle, str(server), r), show_recorded)
+                replays += [_recorded(r, web_check.compare_recorded(project, web, bundle, str(server), r, seen), show_recorded)
                             for r in used if r.kind == rec.REQUESTS]
         except web_check.CannotCompare as exc:
             raise NotReady(str(exc)) from exc
@@ -639,4 +654,5 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         result["verdict"] = PASS
     else:  # never call an unexplained difference a pass
         result["verdict"] = BUGS
+    result["coverage"] = seen.report(project, bundle, web.server if web else None) if result["verdict"] != CANNOT_RUN else None
     return result

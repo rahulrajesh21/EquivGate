@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react';
-import type { Apps, Check, Counts, Difference, Part, Ran, Replay, Result, Rule, Ruling } from './check';
-import { Few, Problem } from './parts';
+import type { Apps, Check, Counts, Difference, Part, Ran, Replay, Result, Rule, Ruling, Web } from './check';
+import { Few, Meter, Problem } from './parts';
 import { TryApps } from './TryApps';
-import { duration, secondsOf, when } from './words';
+import { duration, many, percent, secondsOf, when } from './words';
 
-// What a finished check found. What needs the user comes first: a rule to decide, then what differs.
+// What a finished check found. The overview has what needs the user first: a rule to decide, then what differs.
+
+export type ReportTab = 'overview' | 'coverage' | 'tests' | 'history';
 
 function show(value: unknown): string {
   if (value === undefined) return 'missing';
@@ -35,6 +37,77 @@ function Same({ same, cases, other, held = 0 }: { same: number; cases: number; o
 const cases = (of: Counts) => <Same same={of.matched} cases={of.cases} other={of.bugs} held={of.held_for_rules} />;
 const part = (of: Part) => <Same same={of.same} cases={of.cases} other={of.different} />;
 const rows = (count: number) => (count ? <span className="equivgate-bad">{differ(count)}</span> : 'All the same');
+
+const Agreed = ({ same, of }: { same: number; of: number }) =>
+  same === of ? <small>All the same</small> : <small className="equivgate-bad">{same.toLocaleString()} the same</small>;
+
+/** The verdict in numbers. Each opens the tab that explains it. */
+function Numbers({ result, open }: { result: Result; open: (tab: ReportTab) => void }) {
+  const { training, hidden, web, coverage } = result;
+  const parts = [web?.requests?.training, web?.requests?.hidden, web?.page?.training, web?.page?.hidden];
+  const total = training.cases + hidden.cases + parts.reduce((sum, one) => sum + (one?.cases ?? 0), 0);
+  const same = training.matched + hidden.matched + parts.reduce((sum, one) => sum + (one?.same ?? 0), 0);
+  const replays = result.recorded ?? [];
+  const actions = replays.reduce((sum, one) => sum + one.actions, 0);
+  const sides = ([['New code checked', coverage?.new], ['Old code checked', coverage?.old]] as const).flatMap(([name, side]) =>
+    side ? [[name, side] as const] : [],
+  );
+  return (
+    <section className="equivgate-numbers">
+      <button type="button" onClick={() => open('tests')}>
+        <span className="equivgate-quiet">Tests</span>
+        <strong>{total.toLocaleString()}</strong>
+        <Agreed same={same} of={total} />
+      </button>
+      {actions > 0 && (
+        <button type="button" onClick={() => open('tests')}>
+          <span className="equivgate-quiet">Real use replayed</span>
+          <strong>{actions.toLocaleString()}</strong>
+          <Agreed same={replays.reduce((sum, one) => sum + one.same, 0)} of={actions} />
+        </button>
+      )}
+      {sides.map(([name, { functions, lines }]) => (
+        <button key={name} type="button" onClick={() => open('coverage')}>
+          <span className="equivgate-quiet">{name}</span>
+          <strong>{percent(functions ?? lines)}</strong>
+          <Meter part={(functions ?? lines).ran} of={(functions ?? lines).total} label={name} />
+          <small>
+            {(functions ?? lines).ran.toLocaleString()} of {many((functions ?? lines).total, functions ? 'function' : 'line')}
+          </small>
+        </button>
+      ))}
+      {!sides.length && (
+        <button type="button" onClick={() => open('coverage')}>
+          <span className="equivgate-quiet">Functions checked</span>
+          <strong>–</strong>
+          <small>Not counted</small>
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** The project's own requests by address; those with a difference first. */
+function Addresses({ of }: { of: NonNullable<Web['addresses']> }) {
+  if (!of.length) return null;
+  const items = [...of]
+    .sort((a, b) => b.cases - b.same - (a.cases - a.same) || b.cases - a.cases)
+    .map(({ address, cases: asked, same }) => (
+      <li key={address}>
+        <code>{address}</code>
+        <span>
+          <Same same={same} cases={asked} other={asked - same} />
+        </span>
+      </li>
+    ));
+  return (
+    <section>
+      <h3>Addresses of the web server</h3>
+      <Few items={items} limit={8} className="equivgate-addresses" />
+      <p className="equivgate-quiet">From the given cases. “…” stands for an id or a date.</p>
+    </section>
+  );
+}
 
 function Compared({ result, hasApp }: { result: Result; hasApp: boolean }) {
   const { training, hidden } = result;
@@ -130,7 +203,6 @@ function EngineDifference({ of: found, oldName }: { of: Difference; oldName: str
   );
 }
 
-/** Real use of the old app, replayed on both: counts and places, no values. */
 /** Who called whom, to show where to look. */
 function WhatRan({ of }: { of?: Ran }) {
   if (!of?.new.length && !of?.old.length) return null;
@@ -155,6 +227,7 @@ function WhatRan({ of }: { of?: Ran }) {
   );
 }
 
+/** Real use of the old app, replayed on both: counts and places, no values. */
 function RealUse({ replays }: { replays: Replay[] }) {
   if (!replays.length) return null;
   return (
@@ -329,17 +402,22 @@ function Read({ check, result }: { check: Check; result: Result }) {
   const facts: [string, ReactNode][] = [
     ['Folder', check.folder],
     ['Called', result.entry],
-    ...(result.web ? [['Web server', result.web.server] as [string, ReactNode]] : []),
+    ...(result.web && result.web.server !== result.entry ? [['Web server', result.web.server] as [string, ReactNode]] : []),
     [
       'Code read',
-      result.files.map((file) => (
-        <div key={file}>
-          {file}
-          {result.unchanged_legacy_files.includes(file) && (
-            <span className="equivgate-quiet"> (same as the old file)</span>
-          )}
-        </div>
-      )),
+      <Few
+        key="files"
+        limit={5}
+        className="equivgate-paths"
+        items={result.files.map((file) => (
+          <li key={file}>
+            {file}
+            {result.unchanged_legacy_files.includes(file) && (
+              <span className="equivgate-quiet"> (same as the old file)</span>
+            )}
+          </li>
+        ))}
+      />,
     ],
     ...Object.entries(result.left_out).map(([why, paths]): [string, ReactNode] => [
       `Left out: ${LEFT_OUT[why] ?? why}`,
@@ -349,8 +427,8 @@ function Read({ check, result }: { check: Check; result: Result }) {
     ['Check', took === undefined ? check.check_id : `${check.check_id}, ${duration(took)}`],
   ];
   return (
-    <details className="equivgate-read">
-      <summary>What was checked</summary>
+    <section className="equivgate-read">
+      <h3>What was checked</h3>
       <dl>
         {facts.map(([name, value]) => (
           <div key={name}>
@@ -359,38 +437,54 @@ function Read({ check, result }: { check: Check; result: Result }) {
           </div>
         ))}
       </dl>
-    </details>
+    </section>
   );
 }
 
-export function CheckReport({
+/** The new code ran, so there is something to show about it. */
+export const judged = ({ result }: Check) => (result && result.verdict !== 'CANNOT_RUN' ? result : undefined);
+
+const differs = (of: Replay) => of.first.length > 0 || of.different > 0 || of.database_row_differences > 0;
+
+export function Overview({
   check,
-  hasApp,
   apps,
   setApps,
+  open,
   ...deciding
-}: { check: Check; hasApp: boolean; apps?: Apps; setApps: (now: Apps) => void } & Deciding) {
+}: { check: Check; apps?: Apps; setApps: (now: Apps) => void; open: (tab: ReportTab) => void } & Deciding) {
   const { result } = check;
   const problem = check.error ?? result?.error ?? result?.web?.error;
-  const ran = result && result.verdict !== 'CANNOT_RUN' ? result : undefined;
+  const ran = judged(check);
   const rules = result?.rules ?? [];
-  const open = rules.filter((rule) => !check.rule_decisions?.[rule.id]);
+  const undecided = rules.filter((rule) => !check.rule_decisions?.[rule.id]);
   const decided = rules.filter((rule) => check.rule_decisions?.[rule.id]);
   return (
     <>
       {problem && <Problem text={problem} mild={check.status === 'NOT_CHECKED'} />}
       <Rules
         check={check}
-        rules={open}
-        title={open.length > 1 ? 'Rules for you to decide' : 'A rule for you to decide'}
+        rules={undecided}
+        title={undecided.length > 1 ? 'Rules for you to decide' : 'A rule for you to decide'}
         {...deciding}
       />
+      {ran && <Numbers result={ran} open={open} />}
       {ran && <Differences result={ran} />}
-      {ran && <RealUse replays={ran.recorded ?? []} />}
-      {ran && <Compared result={ran} hasApp={hasApp} />}
+      {ran && <RealUse replays={(ran.recorded ?? []).filter(differs)} />}
       {apps?.available && <TryApps key={check.check_id} check={check.check_id} apps={apps} setApps={setApps} />}
       <Rules check={check} rules={decided} title={decided.length > 1 ? 'Rules you decided' : 'The rule you decided'} {...deciding} />
-      {result && <Read check={check} result={result} />}
+      {result && !ran && <Read check={check} result={result} />}
+    </>
+  );
+}
+
+export function Tests({ check, result, hasApp }: { check: Check; result: Result; hasApp: boolean }) {
+  return (
+    <>
+      <Compared result={result} hasApp={hasApp} />
+      <RealUse replays={result.recorded ?? []} />
+      <Addresses of={result.web?.addresses ?? []} />
+      <Read check={check} result={result} />
     </>
   );
 }

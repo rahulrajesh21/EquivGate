@@ -4,7 +4,9 @@
 
 process.stdin.resume().on("end", () => process.exit());
 const follow = process.env.EQUIVGATE_FOLLOW; // a file for the lists of what ran, see below
+const lines = process.env.EQUIVGATE_FOLLOW_LINES; // which lines ran in all, instead of which functions ran since the last time
 delete process.env.EQUIVGATE_FOLLOW;
+delete process.env.EQUIVGATE_FOLLOW_LINES;
 const [file, database, port, now] = process.argv.slice(2);
 process.argv.splice(2); // the app's own options are not ours
 
@@ -26,6 +28,7 @@ if (now) {
 // Each line on stdin asks which functions of the app ran since the line before. The answer is a line in the file `follow`:
 // [[file, name, [positions of the functions it called]], ...]. The engine itself counts what ran, so the app's code stays
 // as it is. Who called whom is read from the text of the functions that ran, because an old app often goes on in a callback.
+// For `lines` the answer is { path: [[start, end, whether it ran], ...] }, once: js_functions.js makes functions and lines of it.
 if (follow) {
   const fs = require("fs"), path = require("path"), url = require("url");
   const session = new (require("inspector").Session)();
@@ -36,13 +39,17 @@ if (follow) {
     return got;
   };
   post("Profiler.enable");
-  post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+  post("Profiler.startPreciseCoverage", { callCount: !lines, detailed: Boolean(lines) });
   const root = path.dirname(fs.realpathSync(file)) + path.sep, texts = {};
+  const taken = () => post("Profiler.takePreciseCoverage").result
+    .map((script) => ({ ...script, at: script.url.startsWith("file:") ? url.fileURLToPath(script.url) : script.url }))
+    .filter(({ at }) => at.startsWith(root) && !at.includes(`${path.sep}node_modules${path.sep}`));
+  const ranges = () => Object.fromEntries(taken().map(({ at, functions }) => [
+    at, functions.flatMap((f) => f.ranges.map((r) => [r.startOffset, r.endOffset, r.count > 0]))]));
   const ran = () => {
     const found = [];
-    for (const script of post("Profiler.takePreciseCoverage").result) {
-      const at = script.url.startsWith("file:") ? url.fileURLToPath(script.url) : script.url;
-      if (!at.startsWith(root) || at.includes(`${path.sep}node_modules${path.sep}`)) continue;
+    for (const script of taken()) {
+      const { at } = script;
       const text = (texts[at] ??= fs.readFileSync(at, "utf8"));
       const parts = script.functions.map((f) => ({ name: f.functionName.split(".").pop(), ...f.ranges[0] }))
         .filter((f) => f.count && (f.name || f.startOffset > 0)).sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
@@ -68,8 +75,8 @@ if (follow) {
       return [f.file, f.name, calls];
     });
   };
-  process.stdin.on("data", (lines) => {
-    for (const line of String(lines)) if (line === "\n") fs.appendFileSync(follow, JSON.stringify(ran()) + "\n");
+  process.stdin.on("data", (asked) => {
+    for (const line of String(asked)) if (line === "\n") fs.appendFileSync(follow, JSON.stringify(lines ? ranges() : ran()) + "\n");
   });
 }
 

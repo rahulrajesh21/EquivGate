@@ -43,6 +43,7 @@ from urllib.parse import urlencode, urljoin
 from control.candidates import module_name
 from control.recordings import Recording, keep_cookie, unpack
 from control.shown import shown
+from control.tested import GIVEN, HIDDEN, RECORDED, Seen
 from control.what_ran import address, what_ran
 from engine.browser import find_browser
 from engine.plugins import StateHandle, _find_node, import_object
@@ -135,9 +136,9 @@ def find_server(files: Mapping[str, str], spec: Any, server: str | None = None) 
 class OldServer:
     """The legacy server on a free port. ``spec`` is anything that names its file in ``server``.
 
-    ``follow``: it keeps a list of the functions that run, for ``ran``."""
+    ``follow``: for ``ran`` it keeps a list of the functions that run ("calls"), or of the parts of its files ("lines")."""
 
-    def __init__(self, spec: Any, baseline: Path, follow: bool = False) -> None:
+    def __init__(self, spec: Any, baseline: Path, follow: str = "") -> None:
         node = _find_node()
         if node is None:
             raise CannotCompare("Node.js (node) is needed to run the old web server")
@@ -152,7 +153,8 @@ class OldServer:
         if follow:
             (self._root / "ran").touch()
             self._followed = open(self._root / "ran", encoding="utf-8")
-            env = {**(env or os.environ), "EQUIVGATE_FOLLOW": str(self._root / "ran")}
+            env = {**(env or os.environ), "EQUIVGATE_FOLLOW": str(self._root / "ran"),
+                   **({"EQUIVGATE_FOLLOW_LINES": "1"} if follow == "lines" else {})}
         with open(self._root / "log", "wb") as log:
             self._process = subprocess.Popen([node, str(OLD_SERVER), str(spec.server), str(self.db_path), str(self._port), *clock],
                                              stdin=subprocess.PIPE, stdout=log, stderr=log, env=env)
@@ -176,7 +178,8 @@ class OldServer:
             conn.close()
 
     def ran(self) -> Any:
-        """[[file, name, [positions of the functions it called]], ...] since the last call, or None."""
+        """[[file, name, [positions of the functions it called]], ...] since the last call, or None.
+        Of lines: {file: [[start, end, whether it ran], ...]} since the start; it can be asked once."""
         assert self._followed and self._process.stdin
         self._process.stdin.write(b"\n")
         self._process.stdin.flush()
@@ -364,10 +367,18 @@ class _Visitors:
         return got
 
 
-def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer],
-                      requests: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _place(request: Mapping[str, Any]) -> str:
+    """The address without what is asked for in it: /users/edit/4/ and /users/edit/5/ are one page."""
+    path = request["path"].partition("?")[0]
+    return f"{request['method']} " + "/".join("…" if part.isdigit() or re.search(r"\d{4}", part) or len(part) > 20 else part for part in path.split("/"))
+
+
+def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[..., SandboxedServer],
+                      requests: Sequence[dict[str, Any]], by: str = GIVEN, seen: Seen | None = None) -> dict[str, Any]:
     differences, same, unanswered = [], 0, 0
-    with OldServer(spec, project.baseline_path) as old, start_new() as new:
+    places: dict[str, dict[str, Any]] = {}
+    follow = {"follow": "lines"} if seen else {}
+    with OldServer(spec, project.baseline_path, **follow) as old, start_new(**follow) as new:
         sides = [(old, _Reader(project, spec)), (new, _Reader(project, spec))]
         visitors = [_Visitors(server) for server, _ in sides]
         for number, request in enumerate(requests, 1):
@@ -376,6 +387,9 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
             answers = [reader.answer(answer, page_file, request["path"]) for answer, (_, reader) in zip(got, sides)]
             rows = [reader.rows(server.db_path) for server, reader in sides]
             pair, part = (answers, "server") if not _same(*answers) else (rows, "database")
+            place = places.setdefault(_place(request), {"address": _place(request), "cases": 0, "same": 0})
+            place["cases"] += 1
+            place["same"] += _same(*pair)
             if not _same(*pair):
                 what, was, now = _first_difference(*pair)
                 differences.append({"part": part, "where": f"request {number}: {request['method']} {request['path']}"
@@ -388,8 +402,10 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
             if unanswered == MAX_UNANSWERED:
                 break
             time.sleep(0.002)  # an id made from the clock's milliseconds must not come twice
+        if seen:
+            seen.web(by, old, new)
     return {"cases": len(requests), "same": same, "different": len(differences),
-            "differences": differences[:MAX_DETAILS]}
+            "differences": differences[:MAX_DETAILS], "addresses": list(places.values())}
 
 
 _UNSTEADY = "<the old app does this differently each time>"
@@ -452,7 +468,7 @@ def _follow_requests(project: Project, spec: WebSpec, start_new: Callable[..., S
 
     numbers = [d.pop("number") for d in differences]
     if numbers:
-        ran = what_ran(lambda: OldServer(spec, project.baseline_path, follow=True), lambda: start_new(follow=True), files, person,
+        ran = what_ran(lambda: OldServer(spec, project.baseline_path, follow="calls"), lambda: start_new(follow="calls"), files, person,
                        len(requests), numbers)
         for number, difference in zip(numbers, differences):
             difference["ran"] = ran[number]
@@ -464,7 +480,8 @@ def _recorded_answer(action: dict[str, Any]) -> dict[str, Any]:
             "headers": [("content-type", was["type"] or ""), *([("location", was["location"])] if was["location"] else [])]}
 
 
-def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, recorded: Recording) -> dict[str, Any]:
+def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, recorded: Recording,
+                     seen: Seen | None = None) -> dict[str, Any]:
     """Counts of a replay of real use, and its first differences with their values: the caller decides who sees those.
 
     The old app runs twice. What it does not do the same both times cannot be held against the new one (``unsteady``).
@@ -474,8 +491,9 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
     try:
         if spec.now is not None:  # it is the day of the recording then
             spec = replace(spec, now=datetime.fromisoformat(recorded.recorded_at).timestamp())
-        with OldServer(spec, recorded.start) as old, OldServer(spec, recorded.start) as again, \
-                SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now) as new, \
+        follow = "lines" if seen else ""
+        with OldServer(spec, recorded.start, follow) as old, OldServer(spec, recorded.start) as again, \
+                SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now, follow) as new, \
                 ThreadPoolExecutor(max_workers=3) as pool:
             sides = [_Replayer(app, _Reader(project, spec)) for app in (old, again, new)]
             then, now = _Reader(project, spec), _Reader(project, spec)
@@ -503,6 +521,8 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
                 if unanswered == MAX_UNANSWERED:
                     break
                 time.sleep(0.002)  # as in _compare_requests
+            if seen:
+                seen.web(RECORDED, old, new)
     except ServerFailed as exc:
         return {"error": str(exc)}
     except SandboxDown as exc:
@@ -513,8 +533,8 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
             side = _Replayer(app, _Reader(project, spec))
             return lambda number: side.do(actions[number - 1], _recorded_answer(actions[number - 1]))
 
-        ran = what_ran(lambda: OldServer(spec, recorded.start, follow=True),
-                       lambda: SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now, True),
+        ran = what_ran(lambda: OldServer(spec, recorded.start, follow="calls"),
+                       lambda: SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now, "calls"),
                        files, person, len(actions), [d["action"] for d in first])
         for difference in first:
             action = actions[difference["action"] - 1]
@@ -523,9 +543,10 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
             "unsteady": unsteady, "differences": first, "error": None}
 
 
-def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer], browser: str,
-                   what_to_do: dict[str, Any]) -> dict[str, Any]:
-    with OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
+def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[..., SandboxedServer], browser: str,
+                   what_to_do: dict[str, Any], by: str = GIVEN, seen: Seen | None = None) -> dict[str, Any]:
+    follow = {"follow": "lines"} if seen else {}
+    with OldServer(spec, project.baseline_path, **follow) as old, start_new(**follow) as new, Gateway(new) as gateway:
         asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
                  "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS,
                  "now": None if spec.now is None else round(spec.now * 1000), "leave_out": spec.leave_out,
@@ -551,27 +572,32 @@ def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], Sa
                 what, was, now = _first_difference(*rows)
                 differences.append({"part": "database", "where": "after all steps on the page", "sent": None, "what": what,
                                     "old": was, "new": now})
+        if seen:
+            seen.web(by, old, new)
     return {"cases": out["planned"], "same": out["ran"], "different": len(differences), "differences": differences}
 
 
-def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, seed: int) -> dict[str, Any]:
-    """Counts for each part, and the differences found with the project's own requests and steps."""
+def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, seed: int,
+              seen: Seen | None = None) -> dict[str, Any]:
+    """Counts for each part, and the differences found with the project's own requests and steps. ``seen`` learns which code ran."""
     browser = find_browser()
     if browser is None:
         raise CannotCompare("The page was not compared: no Chromium-family browser was found (set EQUIVGATE_BROWSER)")
 
-    def start_new(follow: bool = False) -> SandboxedServer:
+    def start_new(follow: str = "") -> SandboxedServer:
         return SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env, spec.now, follow)
 
     draw = random.Random(seed)
     given, hidden = spec.requests, spec.generate(draw.getrandbits(48), project.baseline_path)
     clicks = {"steps": spec.first_steps, "random": {"seed": draw.getrandbits(32), "steps": spec.random_steps, "words": spec.words}}
-    result: dict[str, Any] = {"server": server, "requests": None, "page": None, "differences": [], "error": None}
+    result: dict[str, Any] = {"server": server, "requests": None, "page": None, "addresses": [], "differences": [], "error": None}
     try:
         start_new().stop()  # once alone, so a server that cannot start is reported once
         with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = [pool.submit(_compare_requests, project, spec, start_new, requests) for requests in (given, hidden)]
-            jobs += [pool.submit(_compare_screens, project, spec, start_new, browser, what) for what in ({"steps": spec.steps}, clicks)]
+            jobs = [pool.submit(_compare_requests, project, spec, start_new, requests, by, seen)
+                    for by, requests in ((GIVEN, given), (HIDDEN, hidden))]
+            jobs += [pool.submit(_compare_screens, project, spec, start_new, browser, what, by, seen)
+                     for by, what in ((GIVEN, {"steps": spec.steps}), (HIDDEN, clicks))]
             parts = [job.result() for job in jobs]
     except ServerFailed as exc:
         return {**result, "error": str(exc)}
@@ -579,9 +605,10 @@ def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server:
         raise CannotCompare(str(exc)) from exc
     for part in parts[1::2]:
         del part["differences"]  # the hidden ones stay hidden
+    addresses = [part.pop("addresses") for part in parts[:2]][0]
     _follow_requests(project, spec, start_new, files, given, parts[0]["differences"])
     result["differences"] = [d for part in parts[::2] for d in part.pop("differences")]
-    return {**result, "requests": dict(zip(("training", "hidden"), parts[:2])), "page": dict(zip(("training", "hidden"), parts[2:]))}
+    return {**result, "addresses": addresses, "requests": dict(zip(("training", "hidden"), parts[:2])), "page": dict(zip(("training", "hidden"), parts[2:]))}
 
 
 def different(web: dict[str, Any] | None) -> int:

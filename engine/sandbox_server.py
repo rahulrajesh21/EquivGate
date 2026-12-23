@@ -32,7 +32,7 @@ REQUEST_SECONDS = 10
 CPU_SECONDS = 120
 CONTAINER_PORT = 8000
 
-_HARNESS = """
+_HARNESS = sandbox.LINES_THAT_RAN + """
 import base64, http.client, json, os, runpy, sys, threading, time, traceback
 
 root, db_path = sys.argv[1:3]
@@ -121,6 +121,8 @@ def follow():
 
 
 def tell(asked):
+    if setup["follow"] == "lines":
+        return say({"id": asked["id"], "ran": told_lines()})
     found = dict(functions)
     functions.clear()
     at = {key: i for i, key in enumerate(found)}
@@ -181,7 +183,9 @@ sys.path[:0] = [root]
 sys.path.append(os.path.dirname(os.path.join(root, setup["file"])))
 sys.argv = [os.path.join(root, setup["file"])]
 os.chdir(root)
-if setup["follow"]:
+if setup["follow"] == "lines":
+    follow_lines(root)
+elif setup["follow"]:
     follow()
 try:
     runpy.run_module(setup["module"], run_name="__main__", alter_sys=True)
@@ -211,10 +215,10 @@ def free_port() -> int:
 class SandboxedServer:
     """``python -m module`` in a sandbox holding only ``files`` and a copy of the database, with its port and database
     path in the environment variables the legacy server reads. ``now``: what its clock always says, in seconds.
-    ``follow``: it keeps a list of the functions that run, for ``ran``."""
+    ``follow``: for ``ran`` it keeps a list of the functions that run ("calls"), or of the lines ("lines")."""
 
     def __init__(self, files: Mapping[str, str], file: str, module: str, baseline: Path, port_env: str, db_env: str,
-                 now: float | None = None, follow: bool = False) -> None:
+                 now: float | None = None, follow: str = "") -> None:
         self.backend = sandbox.settings.sandbox_backend().lower()
         problem = sandbox.backend_problem(self.backend)
         if problem:
@@ -303,7 +307,8 @@ class SandboxedServer:
         return {**got, "body": base64.b64decode(got["body"])} if "body" in got else got
 
     def ran(self) -> Any:
-        """[[file, name, [positions of the functions it called]], ...] since the last call, as the sandbox tells it, or None."""
+        """[[file, name, [positions of the functions it called]], ...] since the last call, as the sandbox tells it, or None.
+        Of lines: [[file, first line of the function, its name, [line, ...]], ...] since the start."""
         return self._ask({}).get("ran")
 
     def _ask(self, message: dict[str, Any]) -> dict[str, Any]:

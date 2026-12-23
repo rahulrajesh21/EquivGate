@@ -85,6 +85,10 @@ def render(result: dict[str, Any]) -> str:
         if used["as_recorded"] is not None and used["as_recorded"] < used["actions"]:
             lines.append(f"  The old app now answers {used['actions'] - used['as_recorded']} of them differently than when they were recorded, "
                          "for example because of the date or something that was not recorded. The comparison is of both apps now.")
+    counted = [(name, side["functions"]) for name in ("old", "new") if (side := (result.get("coverage") or {}).get(name)) and side["functions"]]
+    if counted:
+        lines.append("Functions that ran: " + ", ".join(f"{n['ran']} of {n['total']} in the {name}" + (" code" if at == 0 else "")
+                                                        for at, (name, n) in enumerate(counted)) + ".")
     if result["approved_rules"]:
         lines.append("Approved rules, which replace the legacy behaviour: " + ", ".join(result["approved_rules"]))
     if result["rules_to_approve"]:

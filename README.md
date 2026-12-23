@@ -366,6 +366,8 @@ Record what people really do with the old app. From then on, every check of that
 - **Speed.** The recorder passes on one request at a time and keeps the first 2,000 actions. It is made for a test or pilot group, not for a busy live server.
 - **Web apps need a `web` section** in the project file, so the new code must be Python. Programs work in any language.
 
+**How much was checked.** Every check counts which functions and lines of both apps ran while they were compared, and lists those that did not. "Checked" means that a function ran, not that every case of it is right. The numbers never change the verdict. Functions are counted for Python and JavaScript; for old Java code only lines are counted, and for other programs nothing. Files that never loaded, such as tools and scripts for the browser, are listed apart. The code is in `control/tested.py`.
+
 **What a pass does not mean.** The check calls the project's main function or program. It does not compare the smaller functions one by one. On the page it sees only the window of 1280 × 900 pixels in the light colour scheme, in one browser, and only what the steps reach. A pass means no difference was found in the cases that ran; it is not a certificate.
 
 ### With River Pilot
