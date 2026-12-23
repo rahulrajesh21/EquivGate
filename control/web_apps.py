@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from control.candidates import module_name
-from control.web_check import OldServer
+from control.web_check import OldServer, fixed_now
 from engine.project import Project
 from engine.sandbox_server import Gateway, SandboxedServer
 
@@ -27,13 +27,14 @@ class AppSpec:
     server: Path
     port_env: str
     db_env: str
+    now: float | None = None
 
     @classmethod
     def of(cls, project: Project) -> "AppSpec | None":
         cfg = project.config.get("web") or project.config.get("app") or {}
         if not all(cfg.get(key) for key in ("server", "port_env", "db_env")):
             return None
-        return cls(project.resolve(cfg["server"]), cfg["port_env"], cfg["db_env"])
+        return cls(project.resolve(cfg["server"]), cfg["port_env"], cfg["db_env"], fixed_now(project, cfg))
 
 
 class _Pair:
@@ -41,7 +42,7 @@ class _Pair:
         self.code_sha256 = code_sha256
         self._old = OldServer(spec, project.baseline_path)
         try:
-            self._new = SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env)
+            self._new = SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env, spec.now)
         except BaseException:
             self._old.stop()
             raise

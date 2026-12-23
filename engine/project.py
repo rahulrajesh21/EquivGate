@@ -59,17 +59,27 @@ class CandidateContract:
         return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
+@dataclass(frozen=True)
+class WebApp:
+    """A legacy system with no function to call: its web server and what it shows are all there is to compare."""
+
+    code_dir: Path | None = None
+
+    def hash_entries(self) -> list[tuple[str, Path]]:
+        return []
+
+
 @dataclass
 class Project:
     path: Path
     config: dict[str, Any]
     rules: dict[str, Rule]
     sha256: str
-    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem | ProgramSystem
+    legacy: PythonFunctionSystem | JavaMethodSystem | NodeFunctionSystem | ProgramSystem | WebApp
     candidate: CandidateContract
     state: SqliteFileState
-    inputs: FixtureInputSource
-    oracle: LegacyWithParamsOracle
+    inputs: FixtureInputSource | None  # None, like the oracle, for a web app: it has no cases
+    oracle: LegacyWithParamsOracle | None
     comparison: ComparisonSpec
     baseline_path: Path
     generator: dict[str, Any] = field(default_factory=dict)
@@ -101,8 +111,12 @@ class Project:
     @property
     def folder_only(self) -> bool:
         """Runs, with their swarm and certificates, know Python candidates and three kinds of legacy system. A program in
-        any other language is checked as a finished folder (control/folder_check.py)."""
-        return self.candidate.program is not None or isinstance(self.legacy, ProgramSystem)
+        any other language, and an app that is only a web app, is checked as a finished folder (control/folder_check.py)."""
+        return self.candidate.program is not None or isinstance(self.legacy, (ProgramSystem, WebApp))
+
+    @property
+    def web_only(self) -> bool:
+        return isinstance(self.legacy, WebApp)
 
     def candidate_system(self, code_path: Path) -> SandboxedPythonSystem | ProgramSystem:
         """code_path: a directory holding the candidate's modules, or the entry module alone."""
@@ -176,8 +190,24 @@ def _project_hash(config: dict[str, Any], rules: dict[str, Rule]) -> str:
     return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _build_web_app(path: Path, config: dict[str, Any]) -> Project:
+    for key in ("id", "web.server", "state.baseline", "state.tables"):
+        _require(config, key)
+    config.setdefault("case", {"id_field": "id"})
+    return Project(
+        path=path, config=config, rules={}, sha256=_project_hash(config, {}),
+        legacy=WebApp((ROOT_DIR / config["web"]["server"]).parent),
+        candidate=CandidateContract(filename="", entrypoint="", signature="a web server in Python", template=None),
+        state=SqliteFileState(config["state"]["tables"]),
+        inputs=None, oracle=None, comparison=ComparisonSpec.from_config({"outputs": {"fields": {}}}),
+        baseline_path=ROOT_DIR / config["state"]["baseline"],
+    )
+
+
 def _build(path: Path) -> Project:
     config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if ((config.get("systems") or {}).get("legacy") or {}).get("type") == "web_app":
+        return _build_web_app(path, config)
     for key in ("id", "case.id_field", "systems.legacy", "systems.candidate.filename",
                 "state.baseline", "state.tables", "inputs.train",
                 "inputs.holdout_generator", "comparison.outputs.fields", "rules_dir"):

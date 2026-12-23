@@ -42,7 +42,7 @@ export interface Web {
   server: string;
   requests: { training: Part; hidden: Part } | null;
   page: { training: Part; hidden: Part } | null;
-  differences: { part: string; where: string; sent: unknown; what: string; old: unknown; new: unknown }[];
+  differences: { part: string; where: string; sent: unknown; what: string; old: unknown; new: unknown; ran?: Ran }[];
   error: string | null;
 }
 
@@ -60,7 +60,20 @@ export interface Rule {
   source: string;
 }
 
-/** Recorded real use of the old app, replayed on both. Never its values: they are real people's data. */
+/** Functions that ran for a request that differs. Only a hint: the names of the two apps are not matched. */
+export interface Ran {
+  old: RanLine[];
+  new: RanLine[];
+}
+
+export interface RanLine {
+  function: string;
+  file: string;
+  calls: string[];
+  more: number;
+}
+
+/** Recorded real use of the old app, replayed on both. Of the values only plain numbers: the rest is real people's data. */
 export interface Replay {
   name: string;
   actions: number;
@@ -68,7 +81,8 @@ export interface Replay {
   different: number;
   database_row_differences: number;
   held_for_rules: number;
-  first: { action: number | null; part: string; what: string }[];
+  unsteady?: number; // not in results of an older EquivGate
+  first: { action: number | null; part: string; what: string; asked?: string; numbers?: [string, string][]; ran?: Ran }[];
   error: string | null;
 }
 

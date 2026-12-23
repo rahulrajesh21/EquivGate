@@ -31,7 +31,7 @@ from engine import ledger
 from engine.artifacts import ArtifactStore
 from engine.program import ProgramSpec
 from engine.project import CandidateContract, load_project
-from engine.sandbox_runner import ASSET_SUFFIXES
+from engine.sandbox_runner import ASSET_SUFFIXES, file_bytes
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -40,8 +40,8 @@ WORKSPACE_DIR = Path(os.getenv("EQUIVGATE_WORKSPACE_DIR") or ROOT_DIR / "workspa
 WORKSPACE_ROOT = WORKSPACE_DIR / "runs"
 DRAFTS_ROOT = WORKSPACE_DIR / "drafts"
 MAX_CANDIDATE_BYTES = 512 * 1024  # per file
-MAX_BUNDLE_BYTES = 2 * 1024 * 1024
-MAX_BUNDLE_FILES = 64
+MAX_BUNDLE_BYTES = 4 * 1024 * 1024
+MAX_BUNDLE_FILES = 256
 MANIFEST_FORMAT = "equivgate-candidate/1"
 ACCEPTS_CANDIDATES = {CREATED, GENERATING, APPROVED, VERIFYING}
 
@@ -113,7 +113,7 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
             raise CandidateRejected(f"Candidate file {path!r} appears twice")
         if not isinstance(code, str):
             raise CandidateRejected(f"Candidate file {path!r} must be text")
-        size = len(code.encode("utf-8"))
+        size = len(file_bytes(code))
         total += size
         if size > MAX_CANDIDATE_BYTES:
             raise CandidateRejected(f"Candidate file {path!r} exceeds {MAX_CANDIDATE_BYTES} bytes")
@@ -124,7 +124,7 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
             tree = ast.parse(code, filename=path)
         except SyntaxError as exc:
             raise CandidateRejected(f"Candidate file {path} does not parse: line {exc.lineno}: {exc.msg}") from exc
-        if path == contract.filename:
+        if path == contract.filename and contract.entrypoint:
             names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
             if contract.entrypoint not in names:
                 raise CandidateRejected(f"Candidate must define {contract.signature} at module level in {path}")

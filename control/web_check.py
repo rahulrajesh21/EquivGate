@@ -5,7 +5,8 @@ each with a fresh pair of servers, the old and the new one on their own copy of 
 
 * requests: the same HTTP requests go to both. The status, content type, redirect address and body must match, and so
   must the database after every request. Of a page file only the first two: how a page is written does not matter,
-  what it shows and sends does;
+  what it shows and sends does. So of a page that the server writes for each request its words, links and forms must
+  match (``control.shown``). ``as`` names who asks: each has a browser's cookies of their own, so one can sign in;
 * the page: one browser uses both. A click is found on the old page and goes to the same spot of both; after
   every step the text, the pixels, the address, message boxes, errors and what it sent must match, and at the end the database
   (see engine/node_runner/page_compare.js);
@@ -15,7 +16,8 @@ Recorded real use (``control.recordings``) is replayed like the requests, from t
 old server made up while recording is not the one either server makes up now, so each side gets its own put in.
 
 The new server is told its port and database in the environment variables that the old one reads. It runs in the
-sandbox; the browser can open nothing but the two apps.
+sandbox; the browser can open nothing but the two apps. With ``today`` in the web section the clocks of both servers
+always say that moment, and the clock of the browser starts at it, so a check gives the same result on any day.
 """
 
 from __future__ import annotations
@@ -32,18 +34,23 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode, urljoin
 
 from control.candidates import module_name
-from control.recordings import Recording, unpack
+from control.recordings import Recording, keep_cookie, unpack
+from control.shown import shown
+from control.what_ran import address, what_ran
 from engine.browser import find_browser
 from engine.plugins import StateHandle, _find_node, import_object
 from engine.project import Project, ProjectConfigError
 from engine.sandbox_server import Gateway, SandboxDown, SandboxedServer, ServerFailed, free_port
 
 PAGE_COMPARE = Path(__file__).resolve().parent.parent / "engine" / "node_runner" / "page_compare.js"
+OLD_SERVER = PAGE_COMPARE.with_name("old_server.js")
 PAGE_SECONDS = 300
 SETTLE_MS, SETTLE_TIMEOUT_MS = 150, 8000
 MAX_DETAILS = 3
@@ -58,6 +65,18 @@ class CannotCompare(RuntimeError):
     """The old app, the project's steps or this computer is the reason, not the new code."""
 
 
+def fixed_now(project: Project, cfg: Mapping[str, Any]) -> float | None:
+    """The moment both apps are told it is, in seconds, or None: the real one."""
+    today = cfg.get("today")
+    if today is None:
+        return None
+    try:
+        moment = today if isinstance(today, datetime) else datetime.fromisoformat(str(today))
+    except ValueError as exc:
+        raise ProjectConfigError(f"{project.id}: web.today must be a moment like 2026-01-31T09:00:00Z, not {today!r}") from exc
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
 @dataclass(frozen=True)
 class WebSpec:
     server: Path
@@ -69,6 +88,9 @@ class WebSpec:
     steps: list[dict[str, Any]]
     random_steps: int
     words: list[str]
+    first_steps: list[dict[str, Any]] = field(default_factory=list)  # what the random session does first, for example to sign in
+    leave_out: list[str] = field(default_factory=list)  # CSS selectors of what it never clicks
+    now: float | None = None
 
     @classmethod
     def of(cls, project: Project) -> "WebSpec | None":
@@ -82,7 +104,9 @@ class WebSpec:
             return cls(server=project.resolve(cfg["server"]), port_env=cfg["port_env"], db_env=cfg["db_env"],
                        requests=json.loads(project.resolve(cfg["requests"]).read_text(encoding="utf-8")),
                        generate=import_object(cfg["request_generator"]), generated_ids=list(cfg.get("generated_ids") or []),
-                       steps=list(page["steps"]), random_steps=int(page["random_steps"]), words=list(page["words"]))
+                       steps=list(page["steps"]), random_steps=int(page["random_steps"]), words=list(page["words"]),
+                       first_steps=list(page.get("first_steps") or []), leave_out=list(page.get("leave_out") or []),
+                       now=fixed_now(project, cfg))
         except KeyError as exc:
             raise ProjectConfigError(f"{project.id}: the web section has no {exc}") from exc
 
@@ -96,7 +120,8 @@ def find_server(files: Mapping[str, str], spec: Any, server: str | None = None) 
     programs = [path for path, code in files.items() if path.endswith(".py")
                 and (path.rsplit("/", 1)[-1] == "__main__.py" or re.search(r"__name__\s*==\s*['\"]__main__['\"]", code))]
     named = [path for path in programs if spec.port_env in files[path] and spec.db_env in files[path]]
-    for found in (named, programs):
+    top = min((path.count("/") for path in named), default=0)
+    for found in (named, [path for path in named if path.count("/") == top], programs):  # a script that tries the server out is deeper
         if len(found) == 1:
             return found[0]
     raise NoServer(f"The old app has a web server and a page, so the new one needs them too. {'Several files' if programs else 'No file'} "
@@ -108,9 +133,11 @@ def find_server(files: Mapping[str, str], spec: Any, server: str | None = None) 
 
 
 class OldServer:
-    """The legacy server on a free port. ``spec`` is anything that names its file in ``server``."""
+    """The legacy server on a free port. ``spec`` is anything that names its file in ``server``.
 
-    def __init__(self, spec: Any, baseline: Path) -> None:
+    ``follow``: it keeps a list of the functions that run, for ``ran``."""
+
+    def __init__(self, spec: Any, baseline: Path, follow: bool = False) -> None:
         node = _find_node()
         if node is None:
             raise CannotCompare("Node.js (node) is needed to run the old web server")
@@ -119,11 +146,16 @@ class OldServer:
         shutil.copyfile(baseline, self.db_path)
         self._port = free_port()
         self.url = f"http://127.0.0.1:{self._port}"
-        # It ends with this process: its standard input closes then.
-        code = "process.stdin.resume().on('end', () => process.exit()); require(process.argv[1]).createServer(process.argv[2]).listen(Number(process.argv[3]), '127.0.0.1')"
+        now = getattr(spec, "now", None)
+        clock, env = ([], None) if now is None else ([str(round(now * 1000))], {**os.environ, "TZ": "UTC"})
+        self._followed = None
+        if follow:
+            (self._root / "ran").touch()
+            self._followed = open(self._root / "ran", encoding="utf-8")
+            env = {**(env or os.environ), "EQUIVGATE_FOLLOW": str(self._root / "ran")}
         with open(self._root / "log", "wb") as log:
-            self._process = subprocess.Popen([node, "-e", code, str(spec.server), str(self.db_path), str(self._port)],
-                                             stdin=subprocess.PIPE, stdout=log, stderr=log)
+            self._process = subprocess.Popen([node, str(OLD_SERVER), str(spec.server), str(self.db_path), str(self._port), *clock],
+                                             stdin=subprocess.PIPE, stdout=log, stderr=log, env=env)
         until = time.monotonic() + 15
         while self.request("GET", "/", [], b"").get("error"):
             if self._process.poll() is not None or time.monotonic() > until:
@@ -143,6 +175,19 @@ class OldServer:
         finally:
             conn.close()
 
+    def ran(self) -> Any:
+        """[[file, name, [positions of the functions it called]], ...] since the last call, or None."""
+        assert self._followed and self._process.stdin
+        self._process.stdin.write(b"\n")
+        self._process.stdin.flush()
+        said, until = "", time.monotonic() + 5
+        while not said.endswith("\n"):
+            if not self.running or time.monotonic() > until:
+                return None
+            said += self._followed.readline()
+            time.sleep(0.001)
+        return json.loads(said)
+
     @property
     def running(self) -> bool:
         return self._process.poll() is None
@@ -152,13 +197,18 @@ class OldServer:
         self._process.wait()
         if self._process.stdin:
             self._process.stdin.close()
+        if self._followed:
+            self._followed.close()
         shutil.rmtree(self._root, ignore_errors=True)
 
     def __enter__(self) -> "OldServer":
         return self
 
-    def __exit__(self, *_: Any) -> None:
+    def __exit__(self, failed: Any, *_: Any) -> None:
+        said = None if self.running else (self._root / "log").read_text(errors="replace")[-500:]
         self.stop()
+        if said is not None and not failed:  # it crashed, or something else on this computer stopped it: no fault of the new app
+            raise CannotCompare(f"The old web server stopped during the check: {said}")
 
 
 class _Reader:
@@ -168,7 +218,10 @@ class _Reader:
         self._project = project
         self._ids = re.compile("|".join(f"(?:{p})" for p in spec.generated_ids) or r"(?!)")
         self._seen: dict[str, str] = {}
-        self._page_files = {path.read_bytes() for path in spec.server.parent.rglob("*.html")}
+        self._html = {name: table["html"] for name, table in project.state.tables.items() if table.get("html")}
+        self._any_order = {name: table["key"] for name, table in project.state.tables.items() if table.get("any_order")}
+        self._page_files = {path.read_bytes() for path in spec.server.parent.rglob("*.html")
+                            if "node_modules" not in path.parts}
 
     def _masked(self, value: Any) -> Any:
         text = json.dumps(value, sort_keys=True, ensure_ascii=False)
@@ -189,12 +242,18 @@ class _Reader:
     def with_ids(self, text: str, ids: Mapping[str, str]) -> str:
         return self._ids.sub(lambda m: ids.get(m[0], m[0]), text)
 
-    def answer(self, got: dict[str, Any], page_file: bool = False) -> dict[str, Any]:
+    def answer(self, got: dict[str, Any], page_file: bool = False, path: str = "/") -> dict[str, Any]:
         if "status" not in got:
             return {"status": f"no answer: {got.get('error')}"}
         headers = {k.lower(): v for k, v in got["headers"]}
         kind = re.sub(r"\s*;\s*", "; ", headers.get("content-type", "").strip().lower())
-        out = {"status": got["status"], "content type": kind, "sent on to": headers.get("location")}
+        to = headers.get("location")  # ../ and the whole address of the same page are the same to a browser
+        sent_on = bool(to) and 300 <= got["status"] < 400  # then nobody sees the answer itself
+        out = {"status": got["status"], "content type": None if sent_on else kind,
+               "sent on to": to and _OWN_ADDRESS.sub("", urljoin(path, to))}
+        saved = re.match(r"\s*attachment\b(?:.*?filename=\"?([^\";]*))?", headers.get("content-disposition", ""), re.I)
+        if saved:
+            out["saved as"] = saved[1] or ""
         data, body = got["body"], None
         if "json" in kind:
             try:
@@ -203,6 +262,8 @@ class _Reader:
                 body = None
         if page_file:
             body = "a page"
+        elif sent_on:
+            body = None
         elif got["status"] >= 500:  # the message of a crash is worded by the language, not by the app
             body = "an error" if isinstance(body, dict) and "error" in body else "no error message"
         elif body is None:
@@ -210,15 +271,28 @@ class _Reader:
                 body = data.decode("utf-8")
             except UnicodeDecodeError:
                 body = base64.b64encode(data).decode()
-        return self._masked({**out, "answer": body})
+            else:
+                if kind.startswith("text/html") and body.lstrip().startswith("<"):  # some servers call any text HTML
+                    body = shown(_OWN_ADDRESS.sub("", body), path)
+        masked = self._masked({**out, "answer": body})
+        return {part: masked[part] for part in (*out, "answer")}  # the status is the first thing to name
 
     def rows(self, db_path: Path) -> Any:
         if db_path.is_symlink():  # the new code can write here; a link could lead to any database on this machine
             return "the database file was replaced by a link"
         try:
-            return self._masked(self._project.state.snapshot(StateHandle(db_path)))
+            tables = self._project.state.snapshot(StateHandle(db_path))
+            for name, columns in self._html.items():
+                tables[name] = [{**row, **{c: shown(row[c]) for c in columns if isinstance(row[c], str)}} for row in tables[name]]
+            for name, key in self._any_order.items():  # their numbers only say which came first
+                rows = [{c: v for c, v in row.items() if c != key} for row in tables[name]]
+                tables[name] = sorted(rows, key=lambda row: self._ids.sub("", json.dumps(row, sort_keys=True)))
+            return self._masked(tables)
         except Exception as exc:  # the new code left something that is not the database
             return f"the database cannot be read: {exc}"
+
+
+_OWN_ADDRESS = re.compile(r"(?:https?://)?(?:127\.0\.0\.1|localhost):\d+")
 
 
 def _numbers(value: Any) -> Any:
@@ -254,9 +328,40 @@ def _first_difference(old: Any, new: Any, at: str = "") -> tuple[str, Any, Any]:
 # --- the comparisons ------------------------------------------------------------------------------------
 
 
-def _ask(server: Any, request: dict[str, Any]) -> dict[str, Any]:
-    body = request["raw_body"] if "raw_body" in request else json.dumps(request["body"], ensure_ascii=False) if "body" in request else ""
-    return server.request(request["method"], request["path"], [("Content-Type", "application/json")] if body else [], body.encode())
+def _with_files(request: dict[str, Any]) -> tuple[str, str]:
+    """A form with files as a browser sends it: ``files: {field: {name, type, text}}``."""
+    line = "equivgate-form-part"
+    parts = [f'name="{name}"\r\n\r\n{value}' for name, value in request.get("form", {}).items()]
+    parts += [f'name="{name}"; filename="{file["name"]}"\r\nContent-Type: {file["type"]}\r\n\r\n{file["text"]}'
+              for name, file in request["files"].items()]
+    return "".join(f"--{line}\r\nContent-Disposition: form-data; {part}\r\n" for part in parts) + f"--{line}--\r\n", f"multipart/form-data; boundary={line}"
+
+
+class _Visitors:
+    """The people who use one server, each with a browser's cookies of their own."""
+
+    def __init__(self, server: Any) -> None:
+        self._server = server
+        self._cookies: dict[str, dict[str, str]] = {}
+
+    def ask(self, request: dict[str, Any]) -> dict[str, Any]:
+        kind = "application/json"
+        if "files" in request:
+            body, kind = _with_files(request)
+        elif "form" in request:
+            body, kind = urlencode(request["form"], doseq=True), "application/x-www-form-urlencoded"
+        else:
+            body = request["raw_body"] if "raw_body" in request else json.dumps(request["body"], ensure_ascii=False) if "body" in request else ""
+        cookies = self._cookies.setdefault(request.get("as", ""), {})
+        headers = [("Content-Type", kind)] if body else []
+        headers += request.get("headers", {}).items()
+        if cookies:
+            headers.append(("Cookie", "; ".join(f"{name}={value}" for name, value in cookies.items())))
+        got = self._server.request(request["method"], request["path"], headers, body.encode())
+        for name, value in got.get("headers", []):
+            if name.lower() == "set-cookie":
+                keep_cookie(cookies, value)
+        return got
 
 
 def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer],
@@ -264,16 +369,19 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
     differences, same, unanswered = [], 0, 0
     with OldServer(spec, project.baseline_path) as old, start_new() as new:
         sides = [(old, _Reader(project, spec)), (new, _Reader(project, spec))]
+        visitors = [_Visitors(server) for server, _ in sides]
         for number, request in enumerate(requests, 1):
-            got = [_ask(server, request) for server, _ in sides]
+            got = [people.ask(request) for people in visitors]
             page_file = sides[0][1].is_page_file(got[0])
-            answers = [reader.answer(answer, page_file) for answer, (_, reader) in zip(got, sides)]
+            answers = [reader.answer(answer, page_file, request["path"]) for answer, (_, reader) in zip(got, sides)]
             rows = [reader.rows(server.db_path) for server, reader in sides]
             pair, part = (answers, "server") if not _same(*answers) else (rows, "database")
             if not _same(*pair):
                 what, was, now = _first_difference(*pair)
-                differences.append({"part": part, "where": f"request {number}: {request['method']} {request['path']}",
-                                    "sent": request.get("raw_body", request.get("body")), "what": what, "old": was, "new": now})
+                differences.append({"part": part, "where": f"request {number}: {request['method']} {request['path']}"
+                                                          + (f", as {request['as']}" if request.get("as") else ""),
+                                    "sent": request.get("raw_body", request.get("body", request.get("form", request.get("files")))),
+                                    "what": what, "old": was, "new": now, "number": number})
             else:
                 same += 1
             unanswered += "status" not in got[1]
@@ -284,39 +392,114 @@ def _compare_requests(project: Project, spec: WebSpec, start_new: Callable[[], S
             "differences": differences[:MAX_DETAILS]}
 
 
+_UNSTEADY = "<the old app does this differently each time>"
+
+
+def _steady(old: Any, again: Any, new: Any) -> tuple[Any, Any]:
+    """``old`` and ``new`` without the places where the old app, given the same twice, does not do the same itself."""
+    if _same(old, again):
+        return old, new
+    if isinstance(old, dict) and isinstance(again, dict) and isinstance(new, dict) and old.keys() == again.keys():
+        both = {k: _steady(old[k], again[k], new[k]) for k in old if k in new}
+        return {k: both[k][0] if k in both else v for k, v in old.items()}, {k: both[k][1] if k in both else v for k, v in new.items()}
+    if isinstance(old, list) and isinstance(again, list) and isinstance(new, list) and len(old) == len(again):
+        if len(new) != len(old):
+            return old, new
+        pairs = [_steady(*three) for three in zip(old, again, new)]
+        return [a for a, _ in pairs], [b for _, b in pairs]
+    if isinstance(old, str) and isinstance(again, str) and isinstance(new, str):
+        words = [re.findall(r"\S+|\s+", text) for text in (old, again, new)]
+        if len(words[0]) == len(words[1]) > 1:
+            if len(words[2]) != len(words[0]):
+                return old, new
+            kept = [(a, c) if a == b else (_UNSTEADY, _UNSTEADY) for a, b, c in zip(*words)]
+            return "".join(a for a, _ in kept), "".join(c for _, c in kept)
+    return _UNSTEADY, _UNSTEADY
+
+
+class _Replayer:
+    """The recorded people on one server, each with the cookies that this server gave them and the ids it made up."""
+
+    def __init__(self, app: Any, reader: _Reader) -> None:
+        self.app, self.reader = app, reader
+        self._ids: dict[str, str] = {}
+        self._cookies: dict[int, dict[str, str]] = {}
+
+    def do(self, action: dict[str, Any], was: dict[str, Any]) -> dict[str, Any]:
+        body = action["body"]
+        sent = self.reader.with_ids(body["text"], self._ids).encode() if "text" in body else unpack(body)
+        headers = [("Content-Type", action["type"])] if action["type"] else []
+        headers += (action.get("headers") or {}).items()
+        person = action.get("as")
+        cookies = {} if person is None else self._cookies.setdefault(person, {})
+        if cookies:
+            headers.append(("Cookie", "; ".join(f"{name}={value}" for name, value in cookies.items())))
+        got = self.app.request(action["method"], self.reader.with_ids(action["path"], self._ids), headers, sent)
+        for name, value in got.get("headers", []):
+            if name.lower() == "set-cookie":
+                keep_cookie(cookies, value)
+        for before, after in zip(self.reader.made_up(was), self.reader.made_up(got)):
+            self._ids.setdefault(before, after)
+        return got
+
+
+def _follow_requests(project: Project, spec: WebSpec, start_new: Callable[..., SandboxedServer], files: Mapping[str, str],
+                     requests: Sequence[dict[str, Any]], differences: Sequence[dict[str, Any]]) -> None:
+    """Adds to each difference which functions ran for its request, in ``ran``."""
+    def person(app: Any) -> Callable[[int], Any]:
+        people = _Visitors(app)
+        return lambda number: people.ask(requests[number - 1])
+
+    numbers = [d.pop("number") for d in differences]
+    if numbers:
+        ran = what_ran(lambda: OldServer(spec, project.baseline_path, follow=True), lambda: start_new(follow=True), files, person,
+                       len(requests), numbers)
+        for number, difference in zip(numbers, differences):
+            difference["ran"] = ran[number]
+
+
+def _recorded_answer(action: dict[str, Any]) -> dict[str, Any]:
+    was = action["answer"]
+    return {"status": was["status"], "body": unpack(was["body"]),
+            "headers": [("content-type", was["type"] or ""), *([("location", was["location"])] if was["location"] else [])]}
+
+
 def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, recorded: Recording) -> dict[str, Any]:
-    """Counts of a replay of real use, and its first differences with their values: the caller decides who sees those."""
+    """Counts of a replay of real use, and its first differences with their values: the caller decides who sees those.
+
+    The old app runs twice. What it does not do the same both times cannot be held against the new one (``unsteady``).
+    ``unlike`` counts the actions that the old app now refuses or sends elsewhere, unlike when they were recorded."""
     actions = recorded.actions()
-    differences, same, as_recorded, unanswered = [], 0, 0, 0
+    differences, same, as_recorded, unanswered, unlike, unsteady, rows_unsteady = [], 0, 0, 0, 0, 0, False
     try:
-        with OldServer(spec, recorded.start) as old, \
-                SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env) as new:
-            sides = [(old, _Reader(project, spec), {}), (new, _Reader(project, spec), {})]
+        if spec.now is not None:  # it is the day of the recording then
+            spec = replace(spec, now=datetime.fromisoformat(recorded.recorded_at).timestamp())
+        with OldServer(spec, recorded.start) as old, OldServer(spec, recorded.start) as again, \
+                SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now) as new, \
+                ThreadPoolExecutor(max_workers=3) as pool:
+            sides = [_Replayer(app, _Reader(project, spec)) for app in (old, again, new)]
             then, now = _Reader(project, spec), _Reader(project, spec)
             for number, action in enumerate(actions, 1):
-                was = action["answer"]
-                was = {"status": was["status"], "body": unpack(was["body"]),
-                       "headers": [("content-type", was["type"] or ""), *([("location", was["location"])] if was["location"] else [])]}
-                got = []
-                for app, reader, ids in sides:
-                    body = action["body"]
-                    sent = reader.with_ids(body["text"], ids).encode() if "text" in body else unpack(body)
-                    answer = app.request(action["method"], reader.with_ids(action["path"], ids),
-                                         [("Content-Type", action["type"])] if action["type"] else [], sent)
-                    for before, after in zip(reader.made_up(was), reader.made_up(answer)):
-                        ids.setdefault(before, after)
-                    got.append(answer)
+                was = _recorded_answer(action)
+                got = list(pool.map(lambda side: side.do(action, was), sides))
                 page_file = then.is_page_file(got[0])
-                answers = [reader.answer(answer, page_file) for answer, (_, reader, _) in zip(got, sides)]
-                rows = [reader.rows(app.db_path) for app, reader, _ in sides]
-                as_recorded += _same(then.answer(was, page_file), now.answer(got[0], page_file))
-                pair, part = (answers, "server") if not _same(*answers) else (rows, "database")
+                answers = [side.reader.answer(answer, page_file, action["path"]) for answer, side in zip(got, sides)]
+                rows = list(pool.map(lambda side: side.reader.rows(side.app.db_path), sides))
+                recorded_answer, answer_now = then.answer(was, page_file, action["path"]), now.answer(got[0], page_file, action["path"])
+                as_recorded += _same(recorded_answer, answer_now)
+                unlike += any(recorded_answer[part] != answer_now.get(part) for part in ("status", "sent on to"))
+                noisy = not _same(*rows[:2])
+                unsteady += not _same(*answers[:2]) or (noisy and not rows_unsteady)
+                rows_unsteady = noisy
+                pair, part = _steady(*answers), "server"
+                if _same(*pair):
+                    pair, part = _steady(*rows), "database"
                 if _same(*pair):
                     same += 1
                 else:
                     what, before, after = _first_difference(*pair)
                     differences.append({"action": number, "part": part, "what": what, "old": before, "new": after})
-                unanswered += "status" not in got[1]
+                unanswered += "status" not in got[2]
                 if unanswered == MAX_UNANSWERED:
                     break
                 time.sleep(0.002)  # as in _compare_requests
@@ -324,8 +507,20 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
         return {"error": str(exc)}
     except SandboxDown as exc:
         raise CannotCompare(str(exc)) from exc
-    return {"actions": len(actions), "same": same, "different": len(actions) - same, "as_recorded": as_recorded,
-            "differences": differences[:MAX_DETAILS], "error": None}
+    first = differences[:MAX_DETAILS]
+    if first:
+        def person(app: Any) -> Callable[[int], Any]:
+            side = _Replayer(app, _Reader(project, spec))
+            return lambda number: side.do(actions[number - 1], _recorded_answer(actions[number - 1]))
+
+        ran = what_ran(lambda: OldServer(spec, recorded.start, follow=True),
+                       lambda: SandboxedServer(files, server, module_name(server), recorded.start, spec.port_env, spec.db_env, spec.now, True),
+                       files, person, len(actions), [d["action"] for d in first])
+        for difference in first:
+            action = actions[difference["action"] - 1]
+            difference.update(asked=address(action["method"], action["path"], spec.server.parent), ran=ran[difference["action"]])
+    return {"actions": len(actions), "same": same, "different": len(actions) - same, "as_recorded": as_recorded, "unlike": unlike,
+            "unsteady": unsteady, "differences": first, "error": None}
 
 
 def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], SandboxedServer], browser: str,
@@ -333,6 +528,7 @@ def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[[], Sa
     with OldServer(spec, project.baseline_path) as old, start_new() as new, Gateway(new) as gateway:
         asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
                  "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS,
+                 "now": None if spec.now is None else round(spec.now * 1000), "leave_out": spec.leave_out,
                  "limit_ms": PAGE_SECONDS * 1000, **what_to_do}
         try:
             done = subprocess.run([_find_node() or "node", str(PAGE_COMPARE)], input=json.dumps(asked), capture_output=True,
@@ -364,12 +560,12 @@ def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server:
     if browser is None:
         raise CannotCompare("The page was not compared: no Chromium-family browser was found (set EQUIVGATE_BROWSER)")
 
-    def start_new() -> SandboxedServer:
-        return SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env)
+    def start_new(follow: bool = False) -> SandboxedServer:
+        return SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env, spec.now, follow)
 
     draw = random.Random(seed)
     given, hidden = spec.requests, spec.generate(draw.getrandbits(48), project.baseline_path)
-    clicks = {"random": {"seed": draw.getrandbits(32), "steps": spec.random_steps, "words": spec.words}}
+    clicks = {"steps": spec.first_steps, "random": {"seed": draw.getrandbits(32), "steps": spec.random_steps, "words": spec.words}}
     result: dict[str, Any] = {"server": server, "requests": None, "page": None, "differences": [], "error": None}
     try:
         start_new().stop()  # once alone, so a server that cannot start is reported once
@@ -383,6 +579,7 @@ def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server:
         raise CannotCompare(str(exc)) from exc
     for part in parts[1::2]:
         del part["differences"]  # the hidden ones stay hidden
+    _follow_requests(project, spec, start_new, files, given, parts[0]["differences"])
     result["differences"] = [d for part in parts[::2] for d in part.pop("differences")]
     return {**result, "requests": dict(zip(("training", "hidden"), parts[:2])), "page": dict(zip(("training", "hidden"), parts[2:]))}
 

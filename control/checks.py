@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import Engine, insert, select, update
 
-from control import ask_person, db, web_apps, web_check
+from control import ask_person, db, web_apps, web_check, what_ran
 from control import folder_check as fc
 from control.gates import GateError
 from engine import ledger
@@ -109,7 +109,7 @@ def _difference(diff: dict[str, Any], old_name: str = "old") -> str:
 def _web_difference(diff: dict[str, Any]) -> str:
     lines = [f"{diff['part']}, {diff['where']}"] + ([f"  sent: {_clip(diff['sent'], 300)}"] if diff["sent"] is not None else [])
     was, now = _both(diff["old"], diff["new"])
-    return "\n".join([*lines, f"  {diff['what']}: old {was}, new {now}"])
+    return "\n".join([*lines, f"  {diff['what']}: old {was}, new {now}", *(f"  {line}" for line in what_ran.said(diff.get("ran")))])
 
 
 def _web_counts(web: dict[str, Any] | None) -> str:
@@ -121,31 +121,50 @@ def _web_counts(web: dict[str, Any] | None) -> str:
     return f" {said}, and " + ("the page does not look or work the same." if screens else "the page is the same.")
 
 
+def _not_proved(used: dict[str, Any]) -> str:
+    """What a replay could not compare, so that a pass does not claim it."""
+    return ((f" {used['unlike']} of them went another way in the old app than when they were recorded." if used["unlike"] else "")
+            + (f" In {used['unsteady']} of them the old app does something differently each time; those places were not compared."
+               if used["unsteady"] else ""))
+
+
 def _real_use(result: dict[str, Any]) -> str:
-    """Counts and names of fields only: the agents read this card, and recordings hold real people's data."""
+    """Counts, names of fields and numbers that differ: the agents read this card, and recordings hold real people's data."""
     said = ""
     for used in result.get("recorded") or []:
         rows = used["database_row_differences"]
         if not used["different"] and not rows:
             held = used["held_for_rules"]
             said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
-                     + (f", and {held} are held for a rule." if held else "."))
+                     + (f", and {held} are held for a rule." if held else ".") + _not_proved(used))
             continue
         places = "; ".join(dict.fromkeys(
             (f"action {f['action']}, " if f["action"] else "") + f["part"] + (f" ({f['what']})" if f["what"] else "") for f in used["first"]))
         said += (f"\n\nReplay of real use, {used['name']}: {used['same']} of {used['actions']} recorded actions did the same"
                  + (f", and {rows} database rows differ" if rows else "") + f". First differences: {places}. "
-                 "The values are real data, so they are not shown here.")
+                 "Recordings hold real data, so of the values only plain numbers that differ are shown.")
+        blocks = []
+        for f in used["first"]:
+            gave = [f"{side} app gave:  {', '.join(pair[at] for pair in f['numbers'])}" for at, side in enumerate(("Old", "New"))] if f.get("numbers") else []
+            ran = what_ran.said(f.get("ran"))
+            if gave or ran:
+                where = f"action {f['action']}, {f.get('asked') or f['what']}" if f["action"] else f["what"]
+                blocks.append("\n".join([f"Different: {where}", *gave, *ran]))
+        if blocks:
+            said += "\n\n```\n" + "\n\n".join(blocks) + "\n```"
+            if "code ran:" in said:
+                said += "\n\nThe functions that ran are a hint where to look. Their names need not match."
     return said
 
 
 def _table(result: dict[str, Any]) -> str:
     """The report's counts for the card, as a Markdown table."""
     training, hidden, web = result["training"], result["hidden"], result.get("web")
-    rows = [("Engine cases the same", *(f"{part['matched']} of {part['cases']}" for part in (training, hidden)))]
+    rows = [("Engine cases the same", *(f"{part['matched']} of {part['cases']}" for part in (training, hidden)))] if training["cases"] else []
     if training["held_for_rules"] or hidden["held_for_rules"]:
         rows.append(("Engine cases held for a rule", training["held_for_rules"], hidden["held_for_rules"]))
-    rows.append(("Database rows that differ", training["database_row_differences"], hidden["database_row_differences"]))
+    if training["cases"]:
+        rows.append(("Database rows that differ", training["database_row_differences"], hidden["database_row_differences"]))
     if web and not web["error"]:
         rows += [(name, *(f"{web[part][split]['same']} of {web[part][split]['cases']}" for split in ("training", "hidden")))
                  for name, part in (("Server answers the same", "requests"), ("Page steps the same", "page"))]
@@ -195,7 +214,8 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
     web = result.get("web")
     if web and not web["error"]:
         asked, used = web["requests"], web["page"]
-        ran += (f" It also sent {asked['training']['cases'] + asked['hidden']['cases']} requests to both web servers"
+        ran = "EquivGate" if not training["cases"] else f"{ran} It also"  # an app that is only a web app has no cases
+        ran += (f" sent {asked['training']['cases'] + asked['hidden']['cases']} requests to both web servers"
                 f" and did {used['training']['cases'] + used['hidden']['cases']} steps on the old and the new page, side by side.")
     held = training["held_for_rules"] + hidden["held_for_rules"] + sum(r["held_for_rules"] for r in result.get("recorded") or [])
     rules = ", ".join(result["rules_to_approve"])
@@ -236,7 +256,7 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
         only_real = not (found or rows or fc.web_check.different(web))
         examples = "\n\n".join([_difference(d, "expected" if approved else "old") for d in result["differences"][:3]]
                                + [_web_difference(d) for d in (web or {}).get("differences", [])[:3]])
-        engine = f" {found} cases and {rows} database rows differ." if found or rows or not web else " The cases are the same."
+        engine = f" {found} cases and {rows} database rows differ." if found or rows or not web else " The cases are the same." if training["cases"] else ""
         return {"question": f"EquivGate: the new code does not do what the old code and {approved} ask for. Send it back?"
                             if approved else
                             "EquivGate: the new code behaves differently from the old code. Send it back?",

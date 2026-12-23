@@ -41,7 +41,7 @@ def reset_demo_state() -> dict[str, object]:
 
     # 3. The active project's baseline state and training fixture exist (its seed rebuilds them)
     project = load_project()
-    if not project.baseline_path.exists() or not project.inputs.train_path.exists():
+    if not project.baseline_path.exists() or (project.inputs and not project.inputs.train_path.exists()):
         project.seed()
     snapshot = project.state.snapshot(StateHandle(project.baseline_path))
 
@@ -52,7 +52,7 @@ def reset_demo_state() -> dict[str, object]:
         "control_db_cleared": True,
         "project": project.id,
         "baseline_rows": {table: len(rows) for table, rows in snapshot.items()},
-        "train_cases": len(project.inputs.cases("train")),
+        "train_cases": len(project.inputs.cases("train")) if project.inputs else 0,
     }
 
 

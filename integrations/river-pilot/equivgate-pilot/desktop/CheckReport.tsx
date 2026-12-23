@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Apps, Check, Counts, Difference, Part, Replay, Result, Rule, Ruling } from './check';
+import type { Apps, Check, Counts, Difference, Part, Ran, Replay, Result, Rule, Ruling } from './check';
 import { Few, Problem } from './parts';
 import { TryApps } from './TryApps';
 import { duration, secondsOf, when } from './words';
@@ -39,10 +39,11 @@ const rows = (count: number) => (count ? <span className="equivgate-bad">{differ
 function Compared({ result, hasApp }: { result: Result; hasApp: boolean }) {
   const { training, hidden } = result;
   const web = result.web?.error ? undefined : result.web;
-  const lines: [string, ReactNode, ReactNode][] = [
-    ['Results of the code', cases(training), cases(hidden)],
-    ['Database rows', rows(training.database_row_differences), rows(hidden.database_row_differences)],
-  ];
+  const lines: [string, ReactNode, ReactNode][] = [];
+  if (training.cases || !web) { // an app that is only a web app has no function to call
+    lines.push(['Results of the code', cases(training), cases(hidden)],
+      ['Database rows', rows(training.database_row_differences), rows(hidden.database_row_differences)]);
+  }
   if (web?.requests) lines.push(['Answers of the web server', part(web.requests.training), part(web.requests.hidden)]);
   if (web?.page) lines.push(['Steps on the page', part(web.page.training), part(web.page.hidden)]);
   const stopped = web?.page && web.page.training.different + web.page.hidden.different > 0;
@@ -130,6 +131,30 @@ function EngineDifference({ of: found, oldName }: { of: Difference; oldName: str
 }
 
 /** Real use of the old app, replayed on both: counts and places, no values. */
+/** Who called whom, to show where to look. */
+function WhatRan({ of }: { of?: Ran }) {
+  if (!of?.new.length && !of?.old.length) return null;
+  return (
+    <details>
+      <summary>Functions that ran</summary>
+      {([['New code', of.new], ['Old code', of.old]] as const).map(([name, lines]) => (
+        <div key={name}>
+          <p>{name}</p>
+          <ul>
+            {lines.map((line) => (
+              <li key={`${line.file}:${line.function}`}>
+                <code>{line.function}</code> <small>{line.file}</small>
+                {line.calls.length > 0 && ` → ${line.calls.join(', ')}`}
+                {line.more > 0 && ` and ${line.more} more`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 function RealUse({ replays }: { replays: Replay[] }) {
   if (!replays.length) return null;
   return (
@@ -142,6 +167,11 @@ function RealUse({ replays }: { replays: Replay[] }) {
             <p>
               <Same same={of.same} cases={of.actions} other={of.different} held={of.held_for_rules} />
             </p>
+            {(of.unsteady ?? 0) > 0 && (
+              <p>
+                In {of.unsteady} of them the old app does something differently each time. Those places were not compared.
+              </p>
+            )}
             {of.database_row_differences > 0 && (
               <p>Database rows: {rows(of.database_row_differences)}</p>
             )}
@@ -151,6 +181,18 @@ function RealUse({ replays }: { replays: Replay[] }) {
                   <li key={at}>
                     {found.action === null ? 'At the end' : `Action ${found.action}`}: {found.part}
                     {found.what && `, ${found.what}`}
+                    {found.asked && (
+                      <>
+                        {' '}
+                        <code>{found.asked}</code>
+                      </>
+                    )}
+                    {found.numbers?.map(([old, now], i) => (
+                      <p key={i}>
+                        Old {old}, new {now}
+                      </p>
+                    ))}
+                    <WhatRan of={found.ran} />
                   </li>
                 ))}
               </ul>
@@ -159,7 +201,7 @@ function RealUse({ replays }: { replays: Replay[] }) {
         ))}
       </ul>
       <p className="equivgate-quiet">
-        Recordings hold real data, so the values that differ are not shown here and agents do not get them.
+        Recordings hold real data, so of the values only plain numbers that differ are shown, here and to agents.
       </p>
     </section>
   );
@@ -191,6 +233,7 @@ function Differences({ result }: { result: Result }) {
             <pre>{show(found.sent)}</pre>
           </details>
         )}
+        <WhatRan of={found.ran} />
       </li>
     )),
     ...result.differences.map((found, at) => <EngineDifference key={at} of={found} oldName={oldName} />),

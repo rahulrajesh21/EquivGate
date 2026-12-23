@@ -22,6 +22,7 @@ still need a run.
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import json
 import os
@@ -43,11 +44,12 @@ from engine.plugins import PythonFunctionSystem, SystemRunError
 from engine.program import ProgramNotReady, ProgramSpec
 from engine.project import ROOT_DIR, CandidateContract, Project, load_project
 from engine.replay import run_replay
-from engine.sandbox_runner import run_candidate_sandbox
+from engine.sandbox_runner import BINARY_SUFFIXES, file_bytes, run_candidate_sandbox
 
 PASS, BUGS, NEEDS_APPROVAL, CANNOT_RUN = "PASS", "BUGS", "NEEDS_APPROVAL", "CANNOT_RUN"
 SKIP_DIRS = {"__pycache__", "node_modules", "venv", "site-packages"}
 MAX_DETAILS = 5
+MAX_UNLIKE = 0.1  # of a recording: when the old app itself does more than this in another way, the replay proves nothing
 
 SETTINGS = ".github/equivgate.json"  # in the checked repository; scripts/check_pr.py describes its keys
 
@@ -279,7 +281,8 @@ def _read_folder(folder: Path, project: Project, leave_out: Sequence[Path], lega
                 name_in_bundle = normalize_path(rel, program)
                 if large:
                     raise FolderError(f"{rel} is larger than {MAX_CANDIDATE_BYTES // 1024} KB, so the code cannot be checked")
-                files[name_in_bundle] = data.decode("utf-8-sig" if is_code(name) else "utf-8")
+                files[name_in_bundle] = data.decode("utf-8-sig" if is_code(name) else "utf-8",
+                                                    "surrogateescape" if path.suffix in BINARY_SUFFIXES else "strict")
             except (CandidateRejected, UnicodeDecodeError):
                 left_out["not_importable"].append(rel)
     return files, {k: v for k, v in left_out.items() if v}
@@ -396,13 +399,27 @@ def _counts(report: dict[str, Any], project: Project) -> dict[str, int]:
                                        and not project.comparison.differing_fields(h["expected"], h["actual"]))}
 
 
+def _find_server(files: dict[str, str], web: web_check.WebSpec, server: str | None) -> str:
+    try:
+        return web_check.find_server(files, web, server)
+    except web_check.NoServer as exc:
+        raise FolderError(f"{exc}\nSay which: {_SAY_SERVER}") from exc
+
+
+def _no_cases() -> dict[str, Any]:
+    """What a replay reports for an app that is only a web app: there was nothing to call."""
+    return {"status": "EQUIVALENT", "total": 0, "matched": 0, "migration_bug_count": 0, "regulatory_conflict_count": 0,
+            "db_row_mismatch_count": 0, "migration_bugs": [], "db_row_diffs": [], "regulatory_conflicts": [],
+            "awaiting_rules": {}, "coverage": None, "error": None}
+
+
 def load_code(root: Path, project: Project, leave_out: Sequence[Path] = (),
               entry: str | None = None) -> tuple[dict[str, str], dict[str, list[str]], CandidateContract]:
     """The folder's code as it is judged, what was left out of it, and the contract with the function to call."""
     files, left_out = read_folder(root, project, [Path(p).resolve() for p in leave_out])
     if not files:
         raise FolderError(f"No code to check in {root}" + (f" (left out: {left_out})" if left_out else ""))
-    path, function = find_entry(files, project, entry)
+    path, function = (_find_server(files, web_check.WebSpec.of(project), entry), "") if project.web_only else find_entry(files, project, entry)
     contract = replace(project.candidate, filename=path, entrypoint=function,
                        **({} if project.candidate.program else {"signature": f"{function}(case, state_path)"}))
     try:
@@ -412,13 +429,42 @@ def load_code(root: Path, project: Project, leave_out: Sequence[Path] = (),
 
 
 def code_sha256(bundle: dict[str, str]) -> str:
-    return hashlib.sha256("".join(f"{p}\0{t}\0" for p, t in bundle.items()).encode()).hexdigest()
+    return hashlib.sha256("".join(f"{p}\0{t}\0" for p, t in bundle.items()).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def _field(what: str) -> str:
     """Where a difference is, without what could be somebody's data: a key can be a name or an id."""
     parts = [part for part in what.split(" › ") if re.fullmatch(r"[A-Za-z_][A-Za-z_ ]{0,40}", part)]
     return " › ".join(dict.fromkeys((parts[0], parts[-1]))) if parts else ""
+
+
+# A count or an amount. Not what more likely is a phone number, an account, a date or a code: many digits, or a 0 in front.
+_PLAIN_NUMBER = re.compile(r"[-+]?(?:(?:0|[1-9]\d{0,6})(?:[.,]\d{1,4})?|[1-9]\d{0,2}(?:,\d{3}){1,2}(?:\.\d{1,4})?)")
+_AROUND = "()[]:;,.%€$£"
+
+
+def _numbers(old: Any, new: Any) -> list[list[str]]:
+    """[[old, new], ...]: the plain numbers in which two real values differ. Nothing else of them, not even that text differs."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return next((_numbers(old[k], new[k]) for k in old if k in new and old[k] != new[k]), [])
+    if any(isinstance(v, bool) or not isinstance(v, (int, float, str)) for v in (old, new)):
+        return []
+    texts = [str(v) for v in (old, new)]
+    words = [text.split() for text in texts]
+    if max(map(len, texts)) >= 200:  # the comparison cut it off there, perhaps inside a number
+        words = [part[:-1] for part in words]
+
+    def plain(side: list[str], at: int) -> str | None:
+        word = side[at].strip(_AROUND)
+        beside = [side[i] for i in (at - 1, at + 1) if 0 <= i < len(side)]
+        return word if _PLAIN_NUMBER.fullmatch(word) and not any(re.fullmatch(r"[-+()/.\d]*\d[-+()/.\d]*", w) for w in beside) else None
+
+    found = []
+    for kind, a, b, c, d in difflib.SequenceMatcher(None, *words, autojunk=False).get_opcodes():
+        if kind == "replace" and b - a == d - c:
+            pairs = [[plain(words[0], a + i), plain(words[1], c + i)] for i in range(b - a)]
+            found += [pair for pair in pairs if all(pair) and pair[0] != pair[1]]
+    return found[:3]  # type: ignore[return-value]
 
 
 def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Path, approved: Sequence[str]) -> dict[str, Any]:
@@ -448,12 +494,14 @@ def _replay_cases(project: Project, recorded: rec.Recording, code: Path, tmp: Pa
 
 def _recorded(recorded: rec.Recording, found: dict[str, Any], values: bool) -> dict[str, Any]:
     """What a check says about a replay. Real people's data is in the values, so they are only for the person who asks
-    for them on this computer; the report, the card and the agents get counts and names of fields."""
+    for them on this computer; the report, the card and the agents get counts, names of fields and numbers that differ."""
     out = {"name": recorded.name, "kind": recorded.kind, "recorded_at": recorded.recorded_at, "actions": 0, "same": 0, "different": 0,
-           "database_row_differences": 0, "held_for_rules": 0, "awaiting_rules": [], "not_replayed": 0, "as_recorded": None, "first": [], **found}
+           "database_row_differences": 0, "held_for_rules": 0, "awaiting_rules": [], "not_replayed": 0, "as_recorded": None, "unlike": 0, "unsteady": 0,
+           "first": [], **found}
     differences = out.pop("differences", [])
-    out["first"] = [{"action": d["action"], "part": d["part"], "what": d["what"] if d["part"] == "result" else _field(d["what"])}
-                    for d in differences]
+    out["first"] = [{"action": d["action"], "part": d["part"], "what": d["what"] if d["part"] == "result" else _field(d["what"]),
+                     **{key: d[key] for key in ("asked", "ran") if key in d},
+                     **({"numbers": numbers} if (numbers := _numbers(d["old"], d["new"])) else {})} for d in differences]
     if values:
         out["values"] = differences
     elif out["error"]:
@@ -481,15 +529,12 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     unknown = sorted(set(approved_rules) - set(project.rules))
     if unknown:
         raise FolderError(f"Unknown approved rules {unknown}; the project has {sorted(project.rules)}")
-    bundle, left_out, contract = load_code(root, project, leave_out, entry)
+    bundle, left_out, contract = load_code(root, project, leave_out, server or entry if project.web_only else entry)
     path, function, program = contract.filename, contract.entrypoint, contract.program
     judged = replace(project, candidate=contract if program else replace(contract, filename=CALLER, entrypoint="call"),
                      rules={rule_id: rule for rule_id, rule in project.rules.items() if rule_id not in rejected_rules})
     if web:
-        try:
-            server = web_check.find_server(bundle, web, server)
-        except web_check.NoServer as exc:
-            raise FolderError(f"{exc}\nSay which: {_SAY_SERVER}") from exc
+        server = contract.filename if project.web_only else _find_server(bundle, web, server)
     if CALLER in bundle:
         raise FolderError(f"{CALLER} is a name EquivGate uses; rename that file")
 
@@ -500,7 +545,7 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     replays: list[dict[str, Any]] = []
     seed = seed if seed is not None else secrets.randbits(64)
     boundaries = project.required_boundary_cases()
-    cases = {
+    cases: dict[str, list[Any]] = {"training": [], "hidden": []} if project.web_only else {
         "training": project.inputs.cases("train"),
         "hidden": project.inputs.cases("holdout", seed=seed,
                                        baseline=project.baseline_path, required_boundary_cases=boundaries),
@@ -511,10 +556,13 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
         for rel, text in bundle.items():
             target = code / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        if not program:
+            target.write_bytes(file_bytes(text))
+        if function:
             (code / CALLER).write_text(_CALLER_CODE % (module_name(path), function), encoding="utf-8")
         for name, split in (("training", "train"), ("hidden", "holdout")):
+            if project.web_only:
+                reports[name] = _no_cases()
+                continue
             try:
                 reports[name] = run_replay(judged, run_id="folder", iteration=0, cases=cases[name], candidate_code=code,
                                            clones_dir=Path(tmp) / "clones", split=split, approved_rules=approved_rules,
@@ -539,9 +587,9 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     training, hidden = reports["training"], reports["hidden"]
     inputs = {str(c[project.case_id_field]): {k: v for k, v in c.items() if k != "_case"} for c in cases["training"]}
     result: dict[str, Any] = {
-        "project": project.id, "folder": str(root), "entry": path if program else f"{path}:{function}",
+        "project": project.id, "folder": str(root), "entry": f"{path}:{function}" if function else path,
         "entry_module": None if program else module_name(path), "files": sorted(bundle), "left_out": left_out,
-        "unchanged_legacy_files": sorted(p for p, t in bundle.items() if _sha(t.encode()) in _legacy_hashes(project)[0]),
+        "unchanged_legacy_files": sorted(p for p, t in bundle.items() if _sha(file_bytes(t)) in _legacy_hashes(project)[0]),
         "code_sha256": code_sha256(bundle),
         "training": {**_counts(training, project), "legacy_code_run_percent":
                      (coverage_summary(training["coverage"]) or {}).get("legacy_lines_percent")},
@@ -560,6 +608,9 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     if web and all(r["status"] != "SANDBOX_ERROR" for r in reports.values()):
         try:
             result["web"] = web_check.check_web(project, web, bundle, str(server), seed)
+            if result["web"]["error"] and project.web_only:
+                with tempfile.TemporaryDirectory(prefix="equivgate_probe_") as probe:
+                    _require_sandbox(project, Path(probe))
             if not result["web"]["error"]:
                 replays += [_recorded(r, web_check.compare_recorded(project, web, bundle, str(server), r), show_recorded)
                             for r in used if r.kind == rec.REQUESTS]
@@ -577,6 +628,11 @@ def check_folder(folder: str | Path, entry: str | None = None, project: Project 
     elif any(r["migration_bug_count"] or r["db_row_mismatch_count"] for r in reports.values()) \
             or web_check.different(result["web"]) or any(r["different"] or r["database_row_differences"] for r in replays):
         result["verdict"] = BUGS
+    elif gone := next((r for r in replays if r["unlike"] > r["actions"] * MAX_UNLIKE), None):  # both apps refusing alike proves nothing
+        raise NotReady(f"The recording {gone['name']} cannot be replayed: the old app now answers {gone['unlike']} of its {gone['actions']} "
+                       "actions in another way than when they were recorded, for example because a sign-in is refused. People must sign in "
+                       "after the recorder has started, and the project file needs web.sign_in. Record again, or remove it: "
+                       f"python scripts/record_use.py remove {gone['name']}")
     elif any(r["regulatory_conflict_count"] for r in reports.values()) or any(r["held_for_rules"] for r in replays):
         result["verdict"] = NEEDS_APPROVAL
     elif all(r["status"] == "EQUIVALENT" for r in reports.values()):
