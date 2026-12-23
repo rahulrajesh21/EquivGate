@@ -369,6 +369,7 @@ class Recorder:
             http.client.HTTPConnection(*self._to, timeout=5).connect()
         except OSError as exc:
             raise RecordingError(f"The old web server does not answer at {server}: {exc}") from exc
+        self._simulated = simulated  # then every secret is made up, and a replay needs them
         self.signed_in = 0  # requests with a sign-in header, which is not kept: the old app may refuse them in a replay
         self.people, self.passwords = _People(), _Passwords(project)
         self.lost = 0  # requests that could not be written down
@@ -413,7 +414,7 @@ class Recorder:
             raise RecordingError(f"Port {port} is taken: {exc}") from exc
         self.url = f"http://localhost:{self._http.server_address[1]}"
         try:
-            self.recording = create(project, database, REQUESTS, name, self.passwords.prepare, at, simulated)
+            self.recording = create(project, database, REQUESTS, name, None if simulated else self.passwords.prepare, at, simulated)
         except BaseException:
             self._http.server_close()
             raise
@@ -457,11 +458,15 @@ class Recorder:
         if len(body) > MAX_BODY_BYTES or len(data) > MAX_BODY_BYTES or back.get("content-encoding"):
             self.lost += 1
             return
-        self.signed_in += "authorization" in sent
-        path, body = self.passwords.without(path, sent.get("content-type", ""), body, f"{status} {back.get('location') or ''}".strip())
-        data = self.passwords.without_echo(data)
+        kept_headers = KEPT_HEADERS
+        if self._simulated:
+            kept_headers = (*KEPT_HEADERS, "authorization")
+        else:
+            self.signed_in += "authorization" in sent
+            path, body = self.passwords.without(path, sent.get("content-type", ""), body, f"{status} {back.get('location') or ''}".strip())
+            data = self.passwords.without_echo(data)
         self._writer.add({"as": person, "method": method, "path": path, "type": sent.get("content-type"), "body": pack(body),
-                          "headers": {name: sent[name] for name in KEPT_HEADERS if name in sent},
+                          "headers": {name: sent[name] for name in kept_headers if name in sent},
                           "answer": {"status": status, "type": kind, "location": back.get("location"), "body": pack(data)}})
 
     @property

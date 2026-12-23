@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from control import folder_check as fc
 from control import recordings as rec
 from control import simulated_use as sim
 from control import web_check
@@ -21,7 +22,7 @@ from engine.plugins import _find_node
 from engine.project import load_project
 from scripts import record_use
 
-PASSWORD = "made-up-1"
+PASSWORD = "what-somebody-really-chose"
 OLD = r"""
 const http = require("node:http"), crypto = require("node:crypto"); const { DatabaseSync } = require("node:sqlite");
 const hash = (text) => crypto.createHash("md5").update(text).digest("hex"), inside = {};
@@ -70,7 +71,7 @@ def trips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         db.execute("CREATE TABLE trips (id INTEGER PRIMARY KEY, who TEXT, day TEXT, kind TEXT, note TEXT)")
         db.executemany("INSERT INTO people VALUES (?, ?)", [("ann@example.com", ""), ("ben@example.com", "")])
     set_passwords(tmp_path / "start.db", PASSWORD)
-    use = {"people": ["ann@example.com", "ben@example.com"], "password": PASSWORD, "days": ["2026-03-02T09:00:00Z", "2026-03-09T09:00:00Z"],
+    use = {"people": ["ann@example.com", "ben@example.com"], "days": ["2026-03-02T09:00:00Z", "2026-03-09T09:00:00Z"],
            "asks": [{"find": 'data-n="(\\d)"', "ask": "/count?n={}"}], "never": ["POST /wipe"]}
 
     def load(**changed: Any):
@@ -107,7 +108,7 @@ def test_simulated_people_leave_a_log_that_can_be_replayed(trips) -> None:
     assert {("POST", "/login"), ("POST", "/add"), ("GET", "/count"), ("GET", "/")} <= used
     assert not any("wipe" in path or "example.com" in path for _, path in used)  # never, and another site
     assert any(path == "/?by=kind%20of%20trip" for _, _, path, _, _ in everything)  # as a browser sends it
-    assert PASSWORD not in json.dumps([r.actions() for r in done.recordings])
+    assert any(a["body"]["text"].endswith(sim.PASSWORD) for a in first.actions() if a["path"] == "/login")  # it is nobody's: nothing to hide
     # the second day goes on from the first
     with sqlite3.connect(second.start) as db:
         added = sum(1 for _, method, path, _, _ in did(first) if (method, path) == ("POST", "/add"))
@@ -205,6 +206,70 @@ def test_rows_are_read_again_only_when_the_database_changed(trips) -> None:
         with sqlite3.connect(trips.start) as db:
             db.execute("INSERT INTO trips (day) VALUES (?)", (str(number),))
         assert len(reader.rows(trips.start)["trips"]) == number + 1
+
+
+@needs_node
+def test_the_log_is_enough_for_a_project_without_tests_of_its_own(trips) -> None:
+    project = trips.load(days=["2026-03-02T09:00:00Z"])
+    config = json.loads(trips.file.read_text())
+    for key in ("requests", "request_generator", "page"):
+        del config["web"][key]
+    trips.file.write_text(json.dumps(config))
+    project = load_project(trips.file)
+    spec = web_check.WebSpec.of(project)
+    assert (spec.requests, spec.steps, spec.random_steps, spec.generate(1, trips.start)) == ([], [], 0, [])
+    folder = trips.file.parent / "new"
+    folder.mkdir()
+    (folder / "app.py").write_text('import os\nos.environ["TRIPS_PORT"], os.environ["TRIPS_DB"]\nif __name__ == "__main__":\n    pass\n')
+    with pytest.raises(fc.NotReady, match="There is nothing to compare for trips yet"):  # never a pass for nothing
+        fc.check_folder(folder, project=project)
+    assert web_check.look_steps(project, rec.recordings(project)) is None
+    sim.simulate(project, 60, seed=2)
+    first, steps = web_check.look_steps(project, rec.recordings(project)) or (None, [])
+    assert first and first.name == "simulated-1"
+    assert steps[0] == {"open": "/login"} and steps[-1].keys() == {"open"}
+    typed = [step["type"] for step in steps if "type" in step]
+    assert typed[0].endswith("@example.com") and typed[1] == sim.PASSWORD
+    assert {"open": "/"} in steps and len({json.dumps(s) for s in steps if "open" in s}) == sum("open" in s for s in steps)
+
+
+def test_a_visitor_opens_the_link_in_a_message(tmp_path: Path) -> None:
+    with sqlite3.connect(tmp_path / "x.db") as db:
+        db.execute("CREATE TABLE sent (id INTEGER PRIMARY KEY, address TEXT, html TEXT)")
+        db.execute("INSERT INTO sent (address, html) VALUES ('old@example.com', 'http://my.app/set?t=0')")
+    use = sim.Use([], [], [], {}, [], [], [], mail={"table": "sent", "to": "address", "text": "html", "site": "my.app"})
+    office = sim._Office("http://localhost:1", use, "/login", random.Random(1), date(2026, 3, 2), Counter(), Counter())
+    office.open_messages(tmp_path / "x.db")
+    assert office._post == []  # it was there before anybody came
+    with sqlite3.connect(tmp_path / "x.db") as db:
+        db.executemany("INSERT INTO sent (address, html) VALUES (?, ?)", [
+            ("ann@example.com", '<a href="http://my.app/set?t=1&amp;u=2">Set</a>'), ("ben@example.com", "http://elsewhere.example/set?t=2")])
+    office.open_messages(tmp_path / "x.db")
+    office.open_messages(tmp_path / "x.db")
+    assert office._post == [("/set?t=1&u=2", "ann@example.com")]
+
+
+def test_what_nobody_chose_yet_is_chosen_soon_and_some_fields_never() -> None:
+    use = sim.Use([], [], ["x"], {}, [], [], [], keep=["danger"])
+    filler = sim._Filler(random.Random(5), use, date(2026, 3, 2))
+    ways = [(str(n), n == 0) for n in range(6)]
+    form = sim.Form("POST", "/", fields=[sim.Field("way", "select", options=ways), sim.Field("danger", "checkbox", "on")])
+    assert filler.untried(form) == 1
+    sent = [dict((filler.fill(form) or ([], {}))[0]) for _ in range(40)]
+    assert {one["way"] for one in sent} == {value for value, _ in ways} and filler.untried(form) == 0
+    assert not any("danger" in one for one in sent)
+
+
+@needs_node
+def test_only_simulated_people_keep_their_sign_in_header(trips) -> None:
+    project = trips.load()
+    spec = web_check.WebSpec.of(project)
+    for simulated in (True, False):
+        with web_check.OldServer(spec, trips.start) as old, \
+                rec.Recorder(project, old.url, old.db_path, name=f"with-{simulated}", simulated=simulated) as recorder:
+            sim._Session(recorder.url, None, 1).go("GET", "/login", more={"Authorization": "Bearer made-up"})
+        action, = recorder.recording.actions()
+        assert ("authorization" in action["headers"]) is simulated and recorder.signed_in == (not simulated)
 
 
 def test_the_end_of_something_is_mostly_after_its_start() -> None:

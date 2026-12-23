@@ -36,12 +36,13 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qsl, urlencode, urljoin
 
 from control.candidates import module_name
-from control.recordings import Recording, keep_cookie, unpack
+from control.recordings import PASSWORD_FIELD, Recording, keep_cookie, unpack
 from control.shown import shown
 from control.tested import GIVEN, HIDDEN, RECORDED, Seen
 from control.what_ran import address, what_ran
@@ -55,6 +56,7 @@ OLD_SERVER = PAGE_COMPARE.with_name("old_server.js")
 PAGE_SECONDS = 300
 SETTLE_MS, SETTLE_TIMEOUT_MS = 150, 8000
 MAX_DETAILS = 3
+MAX_LOOKS = 40  # addresses opened in the browser when the project has no steps of its own
 MAX_UNANSWERED = 3  # then the rest of the requests is not sent: each one costs the whole time limit
 
 
@@ -101,10 +103,10 @@ class WebSpec:
         if project.rules:  # an approved rule may change an answer, and nothing here could tell that from a bug
             raise ProjectConfigError(f"{project.id}: a project with rules cannot have a web section yet")
         try:
-            page = cfg["page"]
+            page = cfg.get("page") or {"steps": [], "random_steps": 0, "words": []}
             return cls(server=project.resolve(cfg["server"]), port_env=cfg["port_env"], db_env=cfg["db_env"],
-                       requests=json.loads(project.resolve(cfg["requests"]).read_text(encoding="utf-8")),
-                       generate=import_object(cfg["request_generator"]), generated_ids=list(cfg.get("generated_ids") or []),
+                       requests=json.loads(project.resolve(cfg["requests"]).read_text(encoding="utf-8")) if cfg.get("requests") else [],
+                       generate=import_object(cfg["request_generator"]) if cfg.get("request_generator") else lambda seed, database: [], generated_ids=list(cfg.get("generated_ids") or []),
                        steps=list(page["steps"]), random_steps=int(page["random_steps"]), words=list(page["words"]),
                        first_steps=list(page.get("first_steps") or []), leave_out=list(page.get("leave_out") or []),
                        now=fixed_now(project, cfg))
@@ -485,7 +487,7 @@ class _Replayer:
         body = action["body"]
         sent = self.reader.with_ids(body["text"], self._ids).encode() if "text" in body else unpack(body)
         headers = [("Content-Type", action["type"])] if action["type"] else []
-        headers += (action.get("headers") or {}).items()
+        headers += [(name, self.reader.with_ids(value, self._ids)) for name, value in (action.get("headers") or {}).items()]
         person = action.get("as")
         cookies = {} if person is None else self._cookies.setdefault(person, {})
         if cookies:
@@ -581,10 +583,42 @@ def compare_recorded(project: Project, spec: WebSpec, files: Mapping[str, str], 
             "unsteady": unsteady, "differences": first, "error": None}
 
 
+def look_steps(project: Project, used: Sequence[Recording]) -> tuple[Recording, list[dict[str, Any]]] | None:
+    """Steps for the browser when the project has none: somebody signs in and opens every kind of page they opened in the
+    simulated use, up to MAX_LOOKS. They begin with the database of the first recording. Real use has no passwords to do that."""
+    simulated = [one for one in used if one.simulated]
+    if not simulated:
+        return None
+    sign_in = (project.config["web"].get("sign_in") or {}).get("path")
+    entered: dict[str, list[dict[str, Any]]] = {}  # who signed in: how they did it the first time
+    opened: dict[str, dict[str, str]] = {}  # who: each kind of page, with its first address
+    for one in simulated:
+        who: dict[Any, str] = {}
+        for action in one.actions():
+            answer, path = action["answer"], action["path"]
+            if sign_in and action["method"] == "POST" and path.partition("?")[0].rstrip("/") == sign_in.rstrip("/"):
+                sent = [(name, value) for name, value in parse_qsl(action["body"].get("text", "")) if value]
+                account = next((value for name, value in sent if not PASSWORD_FIELD.search(name)), "")
+                if re.fullmatch(str(project.config["web"]["sign_in"]["refused"]), f"{answer['status']} {answer['location'] or ''}".strip()):
+                    continue
+                who[action["as"]] = account
+                if one is simulated[0]:
+                    entered.setdefault(account, [{"open": sign_in}, *(step for name, value in sent for step in (
+                        {"click": f'[name="{name}"]'}, {"type": value})), {"press": "Enter"}])
+            elif action["method"] == "GET" and answer["status"] == 200 and (answer["type"] or "").startswith("text/html") \
+                    and "x-requested-with" not in (action.get("headers") or {}):
+                opened.setdefault(who.get(action["as"], ""), {}).setdefault(_place(action), path)
+    able = [person for person in opened if person in entered or not sign_in]
+    if not able:
+        return None
+    most = max(able, key=lambda person: len(opened[person]))
+    return simulated[0], [*entered.get(most, []), *({"open": path} for path in list(opened[most].values())[:MAX_LOOKS])]
+
+
 def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[..., SandboxedServer], browser: str,
-                   what_to_do: dict[str, Any], by: str = GIVEN, seen: Seen | None = None) -> dict[str, Any]:
+                   what_to_do: dict[str, Any], by: str = GIVEN, seen: Seen | None = None, start: Path | None = None) -> dict[str, Any]:
     follow = {"follow": "lines"} if seen else {}
-    with OldServer(spec, project.baseline_path, **follow) as old, start_new(**follow) as new, Gateway(new) as gateway:
+    with OldServer(spec, start or project.baseline_path, **follow) as old, start_new(**follow) as new, Gateway(new) as gateway:
         asked = {"browser": browser, "old": old.url, "new": gateway.url, "generated_ids": spec.generated_ids,
                  "settle_ms": SETTLE_MS, "timeout_ms": SETTLE_TIMEOUT_MS,
                  "now": None if spec.now is None else round(spec.now * 1000), "leave_out": spec.leave_out,
@@ -616,14 +650,18 @@ def _compare_screens(project: Project, spec: WebSpec, start_new: Callable[..., S
 
 
 def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server: str, seed: int,
-              seen: Seen | None = None) -> dict[str, Any]:
-    """Counts for each part, and the differences found with the project's own requests and steps. ``seen`` learns which code ran."""
+              seen: Seen | None = None, used: Sequence[Recording] = ()) -> dict[str, Any]:
+    """Counts for each part, and the differences found with the project's own requests and steps. ``seen`` learns which code ran.
+    A project without steps for the page gets some from the simulated use among ``used``."""
     browser = find_browser()
     if browser is None:
         raise CannotCompare("The page was not compared: no Chromium-family browser was found (set EQUIVGATE_BROWSER)")
 
-    def start_new(follow: str = "") -> SandboxedServer:
-        return SandboxedServer(files, server, module_name(server), project.baseline_path, spec.port_env, spec.db_env, spec.now, follow)
+    def start_new(follow: str = "", start: Path = project.baseline_path, now: float | None = spec.now) -> SandboxedServer:
+        return SandboxedServer(files, server, module_name(server), start, spec.port_env, spec.db_env, now, follow)
+
+    look = None if spec.steps or spec.random_steps else look_steps(project, used)
+    at = replace(spec, now=datetime.fromisoformat(look[0].recorded_at).timestamp()) if look and spec.now is not None else spec
 
     draw = random.Random(seed)
     given, hidden = spec.requests, spec.generate(draw.getrandbits(48), project.baseline_path)
@@ -634,8 +672,13 @@ def check_web(project: Project, spec: WebSpec, files: Mapping[str, str], server:
         with ThreadPoolExecutor(max_workers=4) as pool:
             jobs = [pool.submit(_compare_requests, project, spec, start_new, requests, by, seen)
                     for by, requests in ((GIVEN, given), (HIDDEN, hidden))]
-            jobs += [pool.submit(_compare_screens, project, spec, start_new, browser, what, by, seen)
-                     for by, what in ((GIVEN, {"steps": spec.steps}), (HIDDEN, clicks))]
+            if look:
+                begin = partial(start_new, start=look[0].start, now=at.now)
+                jobs += [pool.submit(_compare_screens, project, at, begin, browser, {"steps": look[1]}, GIVEN, seen, look[0].start),
+                         pool.submit(lambda: {"cases": 0, "same": 0, "different": 0, "differences": []})]
+            else:
+                jobs += [pool.submit(_compare_screens, project, spec, start_new, browser, what, by, seen)
+                         for by, what in ((GIVEN, {"steps": spec.steps}), (HIDDEN, clicks))]
             parts = [job.result() for job in jobs]
     except ServerFailed as exc:
         return {**result, "error": str(exc)}
