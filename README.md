@@ -26,7 +26,61 @@ https://github.com/user-attachments/assets/8a221977-717a-48ea-8366-74ff7e66493f
 
 ## 2. System Architecture
 
-EquivGate enforces a **strict separation between Probabilistic Generation and Deterministic Verification/Control**. Agents only produce code bundles; the server owns state transitions, sandbox execution, replay verdicts, approvals, certification, and release.
+EquivGate enforces a **strict separation between Probabilistic Generation and Deterministic Verification/Control**. Agents only write code. EquivGate runs it, compares it and gives the verdict, and a person approves. There are two paths, and both use the same deterministic engine.
+
+### Path 1: Checking finished code
+
+Somebody else writes the code, and EquivGate only checks it. EquivGate Pilot uses this path.
+
+```mermaid
+flowchart TB
+    Writer["<b>New code</b><br/>from River Pilot agents, another tool or a person"]
+    Pilot["<b>EquivGate Pilot</b><br/>by itself, when the team is done"]
+    CLI["<b>Command line</b><br/>scripts/check_folder.py"]
+    PR["<b>Pull request</b><br/>scripts/check_pr.py"]
+    Server["<b>EquivGate server</b>, app.py :7777<br/>/api/checks, control/checks.py"]
+
+    Writer --> Pilot & CLI & PR
+    Pilot --> Server
+
+    Project["<b>Project file</b><br/>plugins/NAME/project.yaml"]
+    Log["<b>Activity log</b> of real or simulated people<br/>control/recordings.py, simulated_use.py"]
+
+    subgraph Check["The check, without AI: control/folder_check.py"]
+        Do["<b>Do the same in both apps</b><br/>cases: engine/replay.py<br/>requests, clicks, activity log: control/web_check.py"]
+        Old["<b>Old app</b><br/>no network: engine/offline.py"]
+        New["<b>New app</b><br/>sandbox: engine/sandbox_*.py"]
+        Compare["<b>Compare</b><br/>answers, screens and databases"]
+        Ran["<b>Which functions ran</b><br/>control/tested.py"]
+    end
+
+    Server & CLI & PR --> Do
+    Project & Log --> Do
+    Do --> Old & New
+    Old & New --> Compare
+    Old & New -.-> Ran
+
+    Report["<b>Report</b><br/>the verdict, with examples"]
+    Person["<b>A person decides</b><br/>ship it, send it back to the team, or approve a rule"]
+    Ledger[("<b>Ledger</b><br/>decisions about rules")]
+
+    Compare --> Report
+    Ran -. "shown, does not change the verdict" .-> Report
+    Report --> Person
+    Person -->|only a rule| Ledger
+```
+
+- **The two apps never meet.** Each has its own copy of the same database.
+- **The new code is not trusted.** It runs in a sandbox: no network, no other programs, and it cannot read the old code.
+- **The old app is trusted, but cut off.** It may read its files, and it cannot reach other services. What this does not cover yet is in [part C](#c-deterministic-verification-holdout--evidence-plane).
+- **Then it starts again.** Code that was sent back, or a decision about a rule, leads to a new check.
+- **EquivGate sends agents nothing.** What a check found reaches them only when a person chooses to send it back.
+
+What is compared, and how, is in [Checking Finished Code](#4-checking-finished-code).
+
+### Path 2: A full run
+
+EquivGate plans the work, has it written, judges it, and ends with approvals and a signed certificate. Here the new code is always Python. It is written by one agent, by the swarm or by an outside agent (`generator`: `agent`, `swarm` or `external`). All three go through the same checks and approvals.
 
 ```mermaid
 flowchart LR
@@ -62,6 +116,9 @@ flowchart LR
         Hooks["tool_hooks<br/>intercept privileged writes"]
     end
 
+    Swarm["Swarm (swarm/)<br/>workers and verifiers"]
+    Outside["Outside agent, such as River Pilot<br/>control/external.py"]
+
     subgraph Engine["Deterministic engine (engine/)"]
         Project["project.py<br/>loads EQUIVGATE_PROJECT"]
         Inputs["inputs.py<br/>pin train/holdout/baseline/code"]
@@ -82,8 +139,6 @@ flowchart LR
         Loan["loan_origination (Java)<br/>rules/FCAD-2026-09-S2.1"]
         Notion["notion_workspace (Node.js + web page)<br/>rules/POLICY-2026-11-S3"]
         Notes["quick_notes (Node.js + web page)<br/>no rule changes"]
-        Stock["stock_ledger (C++ to JavaScript)<br/>finished folders only"]
-        TimeOff["timeoff (Node.js web app to Python)<br/>finished folders only"]
     end
 
     DB[("Control DB<br/>SQLite dev / Postgres<br/>runs · jobs · ledger · certificates")]
@@ -94,7 +149,11 @@ flowchart LR
     Routes --> Runs & Gates & Release & Project
     Runs --> Queue --> Worker
     Worker -->|LOOP1 / LOOP2 handlers| AI
+    Worker -->|"generator: swarm"| Swarm
+    Worker -->|"generator: external"| Outside
     Mod -->|write_candidate| Cands --> Artifacts
+    Swarm -->|merged modules| Cands
+    Outside -->|final candidate| Cands
     AI -->|replay step: training only| Verif
     Worker -->|holdout replay, hidden| Verif
     Verif --> Replay
@@ -114,6 +173,8 @@ flowchart LR
     Runs --> DB
     Queue --> DB
 ```
+
+Two more plug-ins are for path 1 only: `stock_ledger` (C++ to JavaScript) and `timeoff` (a whole Node.js web app to Python).
 
 ### Layer-by-Layer Breakdown
 
