@@ -279,6 +279,7 @@ async function main() {
 }
 
 if (require.main === module) {
+  require("./offline.js")(); // http_recorder.js uses this file too, and asks the old server itself
   main().catch((err) => {
     console.error(err && err.stack ? err.stack : String(err));
     process.exit(1);

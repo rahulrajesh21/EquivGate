@@ -16,7 +16,7 @@ Recorded real use (``control.recordings``) is replayed like the requests, from t
 old server made up while recording is not the one either server makes up now, so each side gets its own put in.
 
 The new server is told its port and database in the environment variables that the old one reads. It runs in the
-sandbox; the browser can open nothing but the two apps. With ``today`` in the web section the clocks of both servers
+sandbox, and the old one without a network (engine/offline.py); the browser can open nothing but the two apps. With ``today`` in the web section the clocks of both servers
 always say that moment, and the clock of the browser starts at it, so a check gives the same result on any day.
 """
 
@@ -47,6 +47,7 @@ from control.shown import shown
 from control.tested import GIVEN, HIDDEN, RECORDED, Seen
 from control.what_ran import address, what_ran
 from engine.browser import find_browser
+from engine.offline import offline
 from engine.plugins import StateHandle, _find_node, import_object
 from engine.project import Project, ProjectConfigError
 from engine.sandbox_server import Gateway, SandboxDown, SandboxedServer, ServerFailed, free_port
@@ -158,7 +159,7 @@ class OldServer:
             env = {**(env or os.environ), "EQUIVGATE_FOLLOW": str(self._root / "ran"),
                    **({"EQUIVGATE_FOLLOW_LINES": "1"} if follow == "lines" else {})}
         with open(self._root / "log", "wb") as log:
-            self._process = subprocess.Popen([node, str(OLD_SERVER), str(spec.server), str(self.db_path), str(self._port), *clock],
+            self._process = subprocess.Popen(offline([node, str(OLD_SERVER), str(spec.server), str(self.db_path), str(self._port), *clock], self._port),
                                              stdin=subprocess.PIPE, stdout=log, stderr=log, env=env)
         until = time.monotonic() + 15
         while self.request("GET", "/", [], b"").get("error"):

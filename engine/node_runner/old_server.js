@@ -9,6 +9,7 @@ delete process.env.EQUIVGATE_FOLLOW;
 delete process.env.EQUIVGATE_FOLLOW_LINES;
 const [file, database, port, now] = process.argv.slice(2);
 process.argv.splice(2); // the app's own options are not ours
+require("./offline.js")(port);
 
 // Node took this name away in version 14. Old apps still call it, and would only show how old they are.
 const os = require("os");
