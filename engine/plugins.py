@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Protocol, Sequence
 
+from engine.offline import offline
 from engine.sandbox_runner import run_candidate_sandbox
 
 if TYPE_CHECKING:
@@ -307,7 +308,7 @@ class JavaMethodSystem:
                     str(out_path),
                 ]
             proc = subprocess.Popen(
-                cmd,
+                offline(cmd, local=trace_coverage),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -378,7 +379,7 @@ class JavaMethodSystem:
         }), encoding="utf-8")
         cmd = [java_bin, "-cp", str(classes_dir), "com.equivgate.runtime.JdiCallRecorder", str(classes_dir),
                str(in_path), str(out_path), str(calls_path), str(work_dir / "snapshots")]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        proc = subprocess.Popen(offline(cmd, local=True), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             stdout, stderr = proc.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
@@ -472,7 +473,7 @@ class NodeFunctionSystem:
             )
             cmd = [node_bin, str(self.runner_path), str(in_path), str(out_path), str(cov_path)]
             proc = subprocess.Popen(
-                cmd,
+                offline(cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -518,7 +519,7 @@ class NodeFunctionSystem:
             "db_path": str(state.location), "params": self.params, "cases": list(cases), "sources": sources,
             "trace_coverage": False, "record_calls_path": str(calls_path), "snapshot_dir": str(work_dir / "snapshots"),
         }), encoding="utf-8")
-        proc = subprocess.Popen([node_bin, str(self.runner_path), str(in_path), str(out_path)],
+        proc = subprocess.Popen(offline([node_bin, str(self.runner_path), str(in_path), str(out_path)]),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             stdout, stderr = proc.communicate(timeout=timeout_seconds)
