@@ -55,7 +55,7 @@ def _web(project: Project, args: argparse.Namespace) -> int:
     if recorder.passwords.replaced:
         print(f"{recorder.passwords.replaced} requests held a password. Made-up ones were recorded instead.")
         if not recorder.passwords.can_sign_in:
-            print("The project file has no web.sign_in, so people cannot sign in with them in a replay (see the README).")
+            print("The project file has no web.sign_in, so people cannot sign in with them in a replay (see guide/activity-log.md).")
     if not recorder.kept:
         rec.remove(project, recorder.recording.name)
         print("Nothing was recorded, so the recording was removed.")
