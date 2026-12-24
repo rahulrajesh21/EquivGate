@@ -249,14 +249,32 @@ cd frontend && npx tsc --noEmit && npx eslint .
 
 ## 4. Checking Finished Code
 
-Give EquivGate a folder with the new code. It runs the old and the new code on the project's training cases and on hidden cases made new for every check, then compares every output and every database row. No AI takes part in it.
+Give EquivGate a folder with the new code. It does the same things in the old and the new app and compares what happens. **What the old app does is the right answer**, unless a person has approved a rule that changes it. So nobody writes down what should happen, and no AI takes part in the check.
 
-If the project has a web app, both apps are also started and compared side by side (`control/web_check.py`):
+```mermaid
+flowchart LR
+    Same["The same action,<br/>data and time"] --> Old["Old app"]
+    Same --> New["New app"]
+    Old --> Compare["Compare the answer, the screen<br/>and the database"]
+    New --> Compare
+    Compare -->|all the same| Pass["Passed"]
+    Compare -->|a difference| Bugs["Not passed, with examples"]
+```
 
-- **The web server.** The same HTTP requests go to both. The status, content type, redirect address and answer must match, and so must the database after each request.
-- **The web page.** One browser opens both. Each click or key goes to the same spot of the old and the new page. After every step the text, the pixels, errors and what the page sends must match. So the new page may be written in any way, as long as it looks and works the same.
+For example, both apps get "add the department Bakery". If both show it but only the old app saves it, the screens match and the databases do not, so the check does not pass.
 
-Both parts have given requests and steps, and hidden ones: random requests and random clicks, new for every check. Of the hidden ones only the counts are shown.
+**What is done in both apps**
+
+| | How | Compared | Where it comes from |
+|---|---|---|---|
+| **Cases** | Calls the project's main function or program | Every output and database row | A list in the project, and random ones |
+| **Requests** | Sends the same HTTP request to both web servers | Status, content type, redirect address and answer, and the database after each request | A list in the project, and random ones |
+| **Clicks** | One browser opens both apps, and each click or key goes to the same spot of both | After each step the text, the pixels, errors and what was sent; the database at the end | A list in the project, and random ones |
+| **Activity log** | Sends what people did in the old app to both, in the same order | The same as for requests | [Real people, or simulated ones](#learn-from-real-use) |
+
+An app without a web server has only cases, and an app that is only a web app has no cases. The new page may be written in any way, as long as it looks and works the same. The activity log uses no browser, so it finds a wrong answer or wrong data, but not a button that does nothing. Clicks find that. The code is in `control/folder_check.py` and `control/web_check.py`.
+
+**What stays the same from check to check.** The rules, the project's lists and the activity log never change by themselves. The random cases, requests and clicks (called *hidden*) are new for every check, so that code cannot be written to pass only the known ones. Of these, reports show only how many differed. So a mistake that only a random one found may not show up in the next check, although it is still there.
 
 ```bash
 .venv/bin/python scripts/check_folder.py FOLDER --project plugins/quick_notes/project.yaml
@@ -271,7 +289,17 @@ Both parts have given requests and steps, and hidden ones: random requests and r
 
 EquivGate finds the function to call by its name; add `--entry file.py:function` if it cannot. The new web server is the file that can be started as a program and reads its port and database from the same environment variables as the old one; add `--server file.py` if there are several. The same check is on a screen at `http://localhost:3000/checks` (dev only, because it reads any folder you name).
 
-**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. It needs a Node.js server that exports `createServer(dbPath)`, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
+**What a new project needs.** A person, or an agent whose work a person reads, writes one `project.yaml` in `plugins/`:
+
+| | Needed? |
+|---|---|
+| How the old app starts, and which database tables to compare | Yes |
+| A database with sample data, or a copy with nothing private in it | Yes |
+| For a web app with a login: who can sign in, and a small function that sets their passwords | Yes |
+| Lists of requests and clicks | Not with an activity log |
+| Cases and a function that makes random ones | Only without `type: web_app` |
+
+**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. It needs an old Node.js server that exports `createServer(dbPath)`, a SQLite database, new code in Python, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
 
 **An app that is only a web app.** With `type: web_app` as the legacy system there is no function to call: only the server, its pages and the database are compared. `plugins/timeoff` is the example, the open-source app [TimeOff.Management](https://github.com/timeoff-management/timeoff-management-application) (MIT). Its `web` section uses what such an app needs:
 
@@ -354,7 +382,7 @@ Record what people really do with the old app. From then on, every check of that
 
 `web.use` in the project file says who they are, on which days they work, what they type, and what they never do. Some only visit, some open a link in a message the app sent, and what nobody has tried yet, such as another date format in the settings, is tried first. Each day starts with the data that the day before left. A longer log finds more; two logs with other seeds do not find the same.
 
-With such a log a web project needs no tests written by hand: leave out `requests`, `request_generator` and `page`. The check then replays the log, and opens up to 40 of its pages in the browser to compare how they look. A page that a script builds has no links or forms in its HTML, so what its scripts ask for is named in `asks`. Reports say "simulated use": it shows how the app can be used, not how your people use it. The code is in `control/simulated_use.py`.
+With such a log a web project needs no tests written by hand: leave out `requests`, `request_generator` and `page`. The check then replays the log, and opens up to 40 of its pages in the browser to compare how they look. It does not press buttons there. A page that a script builds has no links or forms in its HTML, so what its scripts ask for is named in `asks`. Reports say "simulated use": it shows how the app can be used, not how your people use it. The code is in `control/simulated_use.py`.
 
 `list`, `show NAME [NUMBER]` and `remove NAME` manage the recordings.
 
@@ -373,7 +401,7 @@ With such a log a web project needs no tests written by hand: leave out `request
 - **The old app runs twice.** What it does differently each time, such as a random number, is not compared, and the report says in how many actions that was so.
 - **Where to look.** When a request differs, both apps do the requests once more and EquivGate lists the functions that ran, for example `update_profile (app.py) → get_name, get_age, get_address`. The list starts with functions that few other requests use. It is only a hint: pass or fail comes from the answers and the database alone, and names are not matched between the apps. For the old app, who called whom is read from the text of the functions that ran. The project's own requests get the same lists, and the team reads them when you choose "Fix the differences".
 - **A replay that went another way is no pass.** If the old app now answers more than one in ten actions with another status or sends people elsewhere, for example because nobody could sign in, the check says that the recording cannot be replayed.
-- **Not recorded.** Cookies and sign-in headers are not kept, so an app that signs in with a token in a header cannot be replayed yet. Neither can streams, web sockets and uploads larger than 1 MB.
+- **Not recorded.** Of real people, cookies and sign-in headers are not kept, so an app that signs in with a token in a header cannot be replayed yet. Neither can streams, web sockets and uploads larger than 1 MB.
 - **Speed.** The recorder passes on one request at a time and keeps the first 2,000 actions. It is made for a test or pilot group, not for a busy live server.
 - **Web apps need a `web` section** in the project file, so the new code must be Python. Programs work in any language.
 
@@ -408,6 +436,8 @@ flowchart LR
 5. Send `/migrate` to its Chief of Staff, with the app's folder. It reads the old app, asks you up to five questions, and writes a plan that waits for **Build**. To write the prompt yourself instead, see the [plan](swarm/river-pilot-integration-plan.md#like-rivers-demo-one-prompt-a-team-one-decision).
 
 The skill is a prompt for River Pilot's agents. It says nothing about EquivGate, which still only checks the finished code.
+
+The report opens beside the thread. **Overview** has the verdict and the first differences, **Coverage** the functions that ran and those that did not, **Tests** what was compared, and **History** the earlier checks. It can also start the old and the new app side by side, for you to try.
 
 Only a person can approve or reject a rule: an agent can answer a card, but the decision is the button pressed in EquivGate's own window. "Ship it" is your answer to the team; it merges and releases nothing. River Pilot's agents can run commands as your user, so use one machine for both with demo projects only.
 
