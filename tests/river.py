@@ -6,9 +6,12 @@ import threading
 import time
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from auth.jwt_tokens import mint_persona_token
+from control import db
 from control.jobs import build_job_handlers
+from control.queue import ACTIVE_STATUSES
 from control.runs import RunStore
 from control.worker import Worker
 
@@ -29,8 +32,17 @@ def generator_headers(client: TestClient, run_id: str) -> dict[str, str]:
 
 
 def work_in_background() -> threading.Thread:
-    """One worker with the server's own job handlers takes the next job."""
-    thread = threading.Thread(target=Worker(build_job_handlers()).run_once, daemon=True)
+    """One worker with the server's own job handlers works until no job is left."""
+    def work() -> None:
+        worker, jobs = Worker(build_job_handlers()), db.jobs
+        while True:
+            worker.run_once()
+            with worker.store.engine.connect() as conn:
+                if conn.execute(select(jobs.c.id).where(jobs.c.status.in_(ACTIVE_STATUSES))).first() is None:
+                    return
+            time.sleep(0.05)
+
+    thread = threading.Thread(target=work, daemon=True)
     thread.start()
     return thread
 

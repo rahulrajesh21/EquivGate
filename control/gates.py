@@ -125,19 +125,23 @@ def apply_approval(
     rule_id: str,
     approver_sub: str,
     rationale: str,
-    job_payload: dict[str, Any],
     approver_role: str | None = None,
 ) -> dict[str, Any]:
     """Record the rule approval. Once every rule the evidence waits on is approved, move the run to
     APPROVED and queue Loop 2 in the same transaction."""
-    run = check_can_approve(store, run_id, rule_id, approver_sub, approver_role, rationale)
+    check_can_approve(store, run_id, rule_id, approver_sub, approver_role, rationale)
     rule = load_project().rules[rule_id]
-    still_pending = pending_rule_ids(store, run_id) - {rule_id}
+    needed = pending_rule_ids(store, run_id)
     latest = CandidateRegistry(store.engine).latest(run_id)
     runs, queue = rs.RunStore(store.engine), q.JobQueue(store.engine)
     job_id = None
     try:
         with ledger.transaction(store.engine) as conn:
+            # Read again here: another rule, or this one, may have been approved at the same moment.
+            approved = set(approved_rule_ids(store, run_id, conn=conn))
+            if rule_id in approved:
+                raise GateError(409, f"Rule {rule_id} is already approved for run '{run_id}'.")
+            still_pending = needed - approved - {rule_id}
             ruling_id = store.record_compliance_ruling(
                 run_id, rule_id, approver_sub, rationale, conn=conn, rule_sha256=rule.sha256,
                 candidate_sha256=latest["sha256"] if latest else None,
@@ -147,7 +151,7 @@ def apply_approval(
                     run_id, rs.APPROVED, approver_sub, f"rule {rule_id} approved", expected_from={rs.AWAITING_APPROVAL},
                     conn=conn, stage="Approved: queued Loop 2",
                 )
-                job_id = queue.enqueue(run_id, q.LOOP2, {**job_payload, "mode": run["mode"]}, conn=conn)
+                job_id = queue.enqueue(run_id, q.LOOP2, conn=conn)
     except (rs.IllegalTransition, rs.ConcurrentUpdate, q.DuplicateActiveJob) as exc:
         raise GateError(409, f"Run '{run_id}' changed while approving: {exc}") from exc
     return {"ruling_id": ruling_id, "job_id": job_id, "pending_rules": sorted(still_pending)}
@@ -230,7 +234,7 @@ def record_release(store: AuditStore, run_id: str, mode: str, actor_sub: str) ->
     runs = rs.RunStore(store.engine)
     target = rs.SHADOW_RELEASED if mode == "SHADOW" else rs.RELEASED
     run = runs.get(run_id)
-    if run is None or run["state"] == target:
+    if mode == "SHADOW" and run and run["state"] == target:
         return  # repeated shadow releases are allowed and change nothing
     try:
         runs.transition(run_id, target, actor_sub, f"{mode} release", stage=f"{mode.title()} release")

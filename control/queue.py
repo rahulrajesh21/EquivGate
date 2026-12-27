@@ -107,7 +107,8 @@ class JobQueue:
         """Take the oldest queued job, or a running job whose worker stopped renewing its lease."""
         t = db.jobs
         now = self.clock()
-        claimable = or_(t.c.status == QUEUED, and_(t.c.status == RUNNING, t.c.lease_until < now))
+        due = or_(t.c.lease_until.is_(None), t.c.lease_until <= now)  # a queued job that was put back has a time to wait for
+        claimable = or_(and_(t.c.status == QUEUED, due), and_(t.c.status == RUNNING, t.c.lease_until < now))
         with self.engine.connect() as conn:
             ids = [r.id for r in conn.execute(select(t.c.id).where(claimable).order_by(t.c.id).limit(10))]
         for job_id in ids:
@@ -116,12 +117,15 @@ class JobQueue:
                 if job is None:
                     continue
                 job = dict(job._mapping)
-                still_claimable = job["status"] == QUEUED or (
-                    job["status"] == RUNNING and (job["lease_until"] or 0) < now
-                )
+                until = job["lease_until"] or 0
+                still_claimable = (job["status"] == QUEUED and until <= now) or (job["status"] == RUNNING and until < now)
                 if not still_claimable:
                     continue
-                guard = and_(t.c.id == job_id, t.c.status == job["status"], t.c.attempts == job["attempts"])
+                guard = and_(t.c.id == job_id, t.c.status == job["status"], t.c.attempts == job["attempts"],
+                             t.c.lease_until.is_(None) if job["lease_until"] is None else t.c.lease_until == job["lease_until"])
+                # A job that was put back goes on: its time limit counts from its first start.
+                resumed = job["status"] == QUEUED and job["started_at"] is not None
+                started = job["started_at"] if resumed else now
                 if job["status"] == RUNNING and job["attempts"] >= job["max_attempts"]:
                     # Abandoned on its last attempt: give up rather than loop forever.
                     conn.execute(
@@ -145,7 +149,7 @@ class JobQueue:
                         worker_id=worker_id,
                         attempts=job["attempts"] + 1,
                         lease_until=now + lease_seconds,
-                        started_at=now,
+                        started_at=started,
                         updated_at=_iso(),
                     )
                 )
@@ -155,7 +159,8 @@ class JobQueue:
                         worker_id=worker_id,
                         attempts=job["attempts"] + 1,
                         lease_until=now + lease_seconds,
-                        started_at=now,
+                        started_at=started,
+                        resumed=resumed,
                         payload=json.loads(job["payload_json"] or "{}"),
                     )
                     return job
@@ -185,6 +190,22 @@ class JobQueue:
         with self.engine.begin() as own:
             return own.execute(stmt).rowcount == 1
 
+    def put_back(self, job_id: int, worker_id: str, seconds: float) -> bool:
+        """Queue our job again for later; this turn is not an attempt. False if it is no longer ours or is being cancelled."""
+        t = db.jobs
+        with self.engine.begin() as conn:
+            return conn.execute(
+                update(t)
+                .where(t.c.id == job_id, t.c.worker_id == worker_id, t.c.status == RUNNING, t.c.cancel_requested.is_(False))
+                .values(status=QUEUED, lease_until=self.clock() + seconds, attempts=t.c.attempts - 1, updated_at=_iso())
+            ).rowcount == 1
+
+    def wake(self, run_id: str) -> None:
+        """What the run's queued job waits for is here: it may start now."""
+        t = db.jobs
+        with self.engine.begin() as conn:
+            conn.execute(update(t).where(t.c.run_id == run_id, t.c.status == QUEUED).values(lease_until=None, updated_at=_iso()))
+
     def complete(self, job_id: int, worker_id: str, conn: Connection | None = None) -> bool:
         return self._finish(job_id, worker_id, {"status": SUCCEEDED, "finished_at": _iso(), "lease_until": None}, conn)
 
@@ -199,7 +220,7 @@ class JobQueue:
         if job is None:
             return FAILED
         if retry and job["attempts"] < job["max_attempts"] and not job["cancel_requested"]:
-            ok = self._finish(job_id, worker_id, {"status": QUEUED, "error": error, "lease_until": None}, conn)
+            ok = self._finish(job_id, worker_id, {"status": QUEUED, "error": error, "lease_until": None, "started_at": None}, conn)
             return QUEUED if ok else job["status"]
         self._finish(job_id, worker_id, {"status": FAILED, "error": error, "finished_at": _iso(), "lease_until": None}, conn)
         return FAILED

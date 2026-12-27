@@ -128,7 +128,7 @@ def _sbpl_quote(path: str) -> str:
 
 def _macos_profile(workdir: str, port: int | None = None) -> str:
     """Seatbelt profile: no network (with ``port``, only that one, on this machine), no forks, no other program than the
-    interpreter (a candidate could otherwise carry the legacy code along and run it), no writes outside workdir, no reading file contents in
+    interpreter (a candidate could otherwise carry the legacy code along and run it), no reaching other programs or macOS services, no writes outside workdir, no reading file contents in
     the home directory, project or temp dirs except the interpreter and workdir (metadata stays visible)."""
     interpreter_paths = {
         os.path.realpath(p)
@@ -146,6 +146,11 @@ def _macos_profile(workdir: str, port: int | None = None) -> str:
 (allow default)
 (deny network*){loopback}
 (deny process-fork)
+(deny signal)
+(allow signal (target self))
+(deny mach-lookup)
+(deny appleevent-send)
+(deny job-creation)
 (deny process-exec*)
 (allow process-exec* {allowed_reads})
 (deny file-write*)

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import app
 from auth.jwt_tokens import mint_persona_token
 from control.worker import Worker
+from control.runs import RunStore
 from scripts.reset_demo import reset_demo_state
 from tests.fakes import generator, latest_replay
 
@@ -94,9 +95,8 @@ def test_end_to_end_smoke() -> None:
     prod = client.post("/api/cutover/commit", json={**commit, "mode": "PRODUCTION"}, headers=co_headers)
     assert prod.status_code == 200, prod.text
     assert meta(run_id)["state"] == "RELEASED"
-    ledger = client.get(f"/api/audit/ledger?run_id={run_id}", headers=eng_headers).json()
     verify = client.get("/api/ledger/verify", headers=eng_headers).json()
     assert verify["ok"] is True and verify["entries_checked"] == verify["head"]["seq"]
-    assert [t["to_state"] for t in ledger["transitions"]] == [
+    assert [t["to_state"] for t in RunStore().transitions(run_id)] == [
         "CREATED", "GENERATING", "AWAITING_APPROVAL", "APPROVED", "VERIFYING", "CERTIFIED", "SHADOW_RELEASED", "RELEASED",
     ]

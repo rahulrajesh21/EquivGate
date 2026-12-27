@@ -86,10 +86,9 @@ def test_two_concurrent_runs_keep_their_own_candidates_state_and_outcome(client:
 
     store, registry = AuditStore(), CandidateRegistry()
     for run_id in (good, buggy):
-        cands = registry.history(run_id)
-        replays = store.get_replay_runs(run_id)
-        assert all(r["candidate_sha256"] in {c["sha256"] for c in cands} for r in replays)
-        assert (run_workspace(run_id) / "modern_claims_engine.py").read_text() == registry.code(cands[-1]["sha256"])
+        latest = registry.latest(run_id)["sha256"]
+        assert {r["candidate_sha256"] for r in store.get_replay_runs(run_id)} == {latest}
+        assert (run_workspace(run_id) / "modern_claims_engine.py").read_text() == registry.files(latest)["modern_claims_engine.py"]
     assert registry.latest(good)["sha256"] != registry.latest(buggy)["sha256"]
     assert latest_replay(store.get_replay_runs(good))["migration_bug_count"] == 0
     assert latest_replay(store.get_replay_runs(buggy))["migration_bug_count"] > 0
@@ -253,7 +252,7 @@ def test_candidates_must_parse_and_define_the_entrypoint(client: TestClient) -> 
         registry.submit(run_id, "def something_else(c, d):\n    return {}\n", source="test")
     with pytest.raises(CandidateRejected):
         registry.submit("no-such-run", ENGINE_15D, source="test")
-    assert registry.history(run_id) == []
+    assert registry.latest(run_id) is None
 
     first = registry.submit(run_id, ENGINE_15D, source="test")
     again = registry.submit(run_id, ENGINE_15D, source="test")

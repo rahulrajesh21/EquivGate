@@ -10,6 +10,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -20,6 +21,7 @@ from sqlalchemy.exc import DBAPIError
 from app import app
 from auth.jwt_tokens import mint_persona_token
 from control import db
+from control import gates
 from control import runs as rs
 from control.candidates import CandidateRegistry, CandidateRejected
 from control.release import verify_run_certificate
@@ -249,3 +251,33 @@ def test_ledger_export_for_worm_storage(client: TestClient, certified: str, tmp_
     assert json.loads(lines[-1])["entry_hash"] == summary["last_entry_hash"]
     manifest = json.loads((tmp_path / f"{Path(summary['file']).stem}.manifest.json").read_text())
     assert manifest["prev_hash_of_first"] == db.GENESIS_HASH
+
+
+# --- Two people at the same moment ------------------------------------------------------------------------
+
+
+def test_a_production_release_is_recorded_once(client: TestClient) -> None:
+    run_id = certify_run(client, ENGINEER, OFFICER)
+    store = AuditStore()
+    gates.record_release(store, run_id, "SHADOW", "a")
+    gates.record_release(store, run_id, "SHADOW", "a")  # allowed, and changes nothing
+    gates.record_release(store, run_id, "PRODUCTION", "a")
+    with pytest.raises(gates.GateError):  # it passed the checks at the same moment as the first
+        gates.record_release(store, run_id, "PRODUCTION", "b")
+
+
+def test_two_rules_approved_at_the_same_moment_queue_loop_2_once(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_id = client.post("/api/runs/start", json={"mode": "SHADOW"}, headers=ENGINEER).json()["run_id"]
+    RunStore().transition(run_id, rs.GENERATING, "test")
+    RunStore().transition(run_id, rs.AWAITING_APPROVAL, "test")
+    store, rules = AuditStore(), {"A": SimpleNamespace(sha256="a"), "B": SimpleNamespace(sha256="b")}
+    monkeypatch.setattr(gates, "load_project", lambda: SimpleNamespace(rules=rules))
+    monkeypatch.setattr(gates, "check_can_approve", lambda *_: None)
+    monkeypatch.setattr(gates, "pending_rule_ids", lambda *_: {"A", "B"})  # what each saw before the other's approval
+    with store.engine.begin() as conn:
+        conn.execute(db.jobs.update().values(status="succeeded"))
+    assert gates.apply_approval(store, run_id, "A", "x", "ok")["pending_rules"] == ["B"]
+    with pytest.raises(gates.GateError):
+        gates.apply_approval(store, run_id, "A", "y", "ok")
+    done = gates.apply_approval(store, run_id, "B", "y", "ok")
+    assert done["pending_rules"] == [] and done["job_id"] and RunStore().get(run_id)["state"] == rs.APPROVED

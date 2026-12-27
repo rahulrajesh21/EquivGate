@@ -20,9 +20,9 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
-from sqlalchemy import Engine, func, insert, select
+from sqlalchemy import Connection, Engine, func, insert, select
 
 from control import db
 from control.runs import APPROVED, CREATED, GENERATING, VERIFYING, valid_run_id
@@ -139,11 +139,6 @@ def check_bundle(files: Mapping[str, str], contract: CandidateContract | None = 
     return dict(sorted(out.items()))
 
 
-def check_candidate(code: str) -> None:
-    """A single-module candidate: the project's entry file alone."""
-    check_bundle({load_project().candidate.filename: code})
-
-
 def as_bundle(code: str | Mapping[str, str]) -> dict[str, str]:
     """A plain string is a one-file candidate: the project's entry file."""
     if isinstance(code, str):
@@ -162,10 +157,12 @@ class CandidateRegistry:
         self.artifacts = artifacts or ArtifactStore()
         self.workspace_root = workspace_root or WORKSPACE_ROOT
 
-    def submit(self, run_id: str, code: str | Mapping[str, str], source: str) -> dict[str, Any]:
+    def submit(self, run_id: str, code: str | Mapping[str, str], source: str,
+               allowed: Callable[[Connection], None] | None = None) -> dict[str, Any]:
         """Validate, store by hash, and register as the run's next candidate.
 
-        `code` is either the entry module's source or a bundle {relative_path: source}."""
+        `code` is either the entry module's source or a bundle {relative_path: source}.
+        `allowed` may refuse by raising; it is asked in the transaction that registers the candidate."""
         files = check_bundle(as_bundle(code))
         contract = load_project().candidate
         file_entries = []
@@ -190,6 +187,8 @@ class CandidateRegistry:
                 # Once a run is awaiting approval or certified its code is frozen: a new candidate
                 # would not be the code that was verified. Start a new run instead.
                 raise CandidateRejected(f"Run '{run_id}' is {state}; it no longer accepts candidates")
+            if allowed:
+                allowed(conn)
             seq = int(conn.execute(select(func.coalesce(func.max(t.c.seq), 0)).where(t.c.run_id == run_id)).scalar()) + 1
             conn.execute(
                 insert(t).values(
@@ -228,11 +227,6 @@ class CandidateRegistry:
             row = conn.execute(select(t).where(t.c.run_id == run_id).order_by(t.c.seq.desc()).limit(1)).first()
         return dict(row._mapping) if row else None
 
-    def history(self, run_id: str) -> list[dict[str, Any]]:
-        t = db.candidates
-        with self.engine.connect() as conn:
-            return [dict(r._mapping) for r in conn.execute(select(t).where(t.c.run_id == run_id).order_by(t.c.seq))]
-
     def manifest(self, digest: str) -> dict[str, Any]:
         """The candidate's manifest, read from the store (integrity-checked)."""
         manifest = json.loads(self.artifacts.read(digest).decode("utf-8"))
@@ -244,11 +238,6 @@ class CandidateRegistry:
         """Every file of the candidate, each read and hash-checked from the store."""
         return {path: self.artifacts.read(sha).decode("utf-8")
                 for path, sha in sorted(self.manifest(digest)["files"].items())}
-
-    def code(self, digest: str) -> str:
-        """The entry module's source."""
-        manifest = self.manifest(digest)
-        return self.artifacts.read(manifest["files"][manifest["entry"]["path"]]).decode("utf-8")
 
     def materialize(self, digest: str, into: Path) -> Path:
         """Write the candidate's files under `into` (replacing what is there) for a replay."""

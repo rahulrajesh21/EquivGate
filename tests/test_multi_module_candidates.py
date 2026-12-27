@@ -160,7 +160,7 @@ def test_candidate_identity_covers_every_module() -> None:
     assert first["sha256"] == same["sha256"]
     assert changed["sha256"] != first["sha256"]
     assert first["file_count"] == 2 and first["files"] == FILES
-    assert [r["file_count"] for r in registry.history(run_id)] == [2, 2, 2]
+    assert (registry.latest(run_id)["seq"], registry.latest(run_id)["file_count"]) == (3, 2)
 
 
 def test_single_file_candidates_still_work_as_one_module_bundles() -> None:
@@ -168,7 +168,6 @@ def test_single_file_candidates_still_work_as_one_module_bundles() -> None:
     registry = CandidateRegistry()
     info = registry.submit(run_id, ENGINE_15D, source="test")
     assert info["files"] == [ENTRY] and info["file_count"] == 1
-    assert registry.code(info["sha256"]) == ENGINE_15D
     assert registry.files(info["sha256"]) == {ENTRY: ENGINE_15D}
 
 

@@ -258,13 +258,13 @@ def test_notion_node_run_certifies_and_releases_through_loop1_and_loop2(monkeypa
         assert (workspace / "web" / "index.html").read_text(encoding="utf-8") == (
             Path("plugins/notion_workspace/legacy/web/index.html").read_text(encoding="utf-8"))
         app_info = client.get(f"/api/workspace/{run_id}/app", headers=ENGINEER).json()
-        assert app_info["available"] is True and app_info["launch"] is None
-        launch = client.post(f"/api/workspace/{run_id}/app/start", headers=ENGINEER).json()["launch"]
+        assert app_info["available"] is True and app_info["running"] is None
+        running = client.post(f"/api/workspace/{run_id}/app/start", headers=ENGINEER).json()["running"]
         try:
-            for side in ("modern", "legacy"):
-                with urllib.request.urlopen(launch[side]["url"] + "api/workspace", timeout=10) as res:
+            for side in ("modernized", "legacy"):
+                with urllib.request.urlopen(running[side] + "/api/workspace", timeout=10) as res:
                     assert json.loads(res.read())["pages"]
-            assert client.get(f"/api/workspace/{run_id}/app", headers=ENGINEER).json()["launch"]["running"] is True
+            assert client.get(f"/api/workspace/{run_id}/app", headers=ENGINEER).json()["running"] == running
         finally:
             assert client.post(f"/api/workspace/{run_id}/app/stop", headers=ENGINEER).json() == {"stopped": True}
 
@@ -272,6 +272,39 @@ def test_notion_node_run_certifies_and_releases_through_loop1_and_loop2(monkeypa
               "FREE_BLOCK_LIMIT", "POLICY-2026-11-S3",
               {"modern_notion_engine.py": ("TRASH_RETENTION_DAYS = 15", "TRASH_RETENTION_DAYS = 30")},
               the_migrated_app_runs_next_to_the_old_one)
+
+
+APP = "modern_notion_app.py"
+
+
+@pytest.mark.parametrize("change, says", [
+    ({APP: None}, "The code has no modern_notion_app.py"),
+    ({APP: ('".css": "text/css; charset=utf-8"', '".css": "text/css"')}, "text/css"),
+    ({APP: ("import json", "import json, no_such_module")}, "no_such_module"),
+    ({APP: ('if __name__ == "__main__":', 'if __name__ == "never":')}, "did not start"),
+    ({"web/index.html": "<p>another page</p>"}, "web/index.html is changed"),
+])
+def test_a_run_whose_web_server_is_wrong_is_not_certified(monkeypatch: pytest.MonkeyPatch, change, says: str) -> None:
+    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
+    reset_demo_state()
+    ext.reset_caches()
+    client = TestClient(app)
+    run_id = start(client)
+    gen, files = generator_headers(client, run_id), dict(NOTION_PORT)
+    for path, new in change.items():
+        if isinstance(new, tuple):
+            assert files[path].count(new[0]) == 1
+        files[path] = files[path].replace(*new) if isinstance(new, tuple) else new
+    files = {path: text for path, text in files.items() if text is not None}
+
+    job = work_in_background()
+    wait_for(run_id, rs.GENERATING)
+    check = client.post(f"/api/runs/{run_id}/check-candidate", json={"files": files}, headers=gen).json()["replay"]
+    assert check["migration_bug_count"] == 1 and says in json.dumps(check["web_server"]["problem"])
+    assert client.post(f"/api/runs/{run_id}/candidates", json={"files": files}, headers=gen).status_code == 200
+    job.join(timeout=120)
+    assert RunStore().get(run_id)["state"] == rs.FAILED
+    assert "The web server is wrong" in RunStore().get(run_id)["error"]
 
 
 def test_notion_holdout_catches_half_up_kb_trap_after_every_module_passes_training(monkeypatch: pytest.MonkeyPatch) -> None:

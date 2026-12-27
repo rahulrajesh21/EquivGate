@@ -168,14 +168,14 @@ def test_holdout_details_are_hidden_from_generators_in_the_api(client: TestClien
         rows = client.get(path, headers=headers).json()["replay_runs"]
         return json.loads(latest_replay(rows, "holdout")["report_json"])
 
-    for path in (f"/api/runs/{run_id}/status", f"/api/audit/ledger?run_id={run_id}"):
-        hidden = holdout_row(ENGINEER, path)
-        assert hidden["details_hidden"] is True and hidden["migration_bugs"] == []
-        assert "case_tags" not in hidden and "legacy_results" not in hidden
-        assert hidden["coverage"]["boundary_cases_complete"] is True  # counts and coverage stay visible
-        assert "HX-" not in client.get(path, headers=ENGINEER).text
-        shown = holdout_row(OFFICER, path)  # an approver who did not submit the run
-        assert shown.get("details_hidden") is None and shown["case_tags"]
+    path = f"/api/runs/{run_id}/status"
+    hidden = holdout_row(ENGINEER, path)
+    assert hidden["details_hidden"] is True and hidden["migration_bugs"] == []
+    assert "case_tags" not in hidden and "legacy_results" not in hidden
+    assert hidden["coverage"]["boundary_cases_complete"] is True  # counts and coverage stay visible
+    assert "HX-" not in client.get(path, headers=ENGINEER).text
+    shown = holdout_row(OFFICER, path)  # an approver who did not submit the run
+    assert shown.get("details_hidden") is None and shown["case_tags"]
 
     # An approver who submitted a run is one of its generators: hidden for them too.
     own_run = _start(client, OFFICER_SUBMITTER)

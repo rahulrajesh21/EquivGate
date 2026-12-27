@@ -151,7 +151,6 @@ class CallRecorder:
         self.targets = targets  # absolute filename -> (legacy rel path, function names)
         self.cap = cap
         self.probes: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        self.unencodable: dict[tuple[str, str], int] = {}
         self._seen: set[str] = set()
 
     @staticmethod
@@ -180,7 +179,6 @@ class CallRecorder:
             args, kwargs = self._arguments(frame)
             enc_args, enc_kwargs = encode(args), encode(kwargs)
         except Unencodable:
-            self.unencodable[key] = self.unencodable.get(key, 0) + 1
             return None
         raised: list[str | None] = [None]
 
@@ -196,7 +194,6 @@ class CallRecorder:
                     try:
                         outcome = {"result": encode(a)}
                     except Unencodable:
-                        self.unencodable[key] = self.unencodable.get(key, 0) + 1
                         return local
                 self._add(key, enc_args, enc_kwargs, outcome)
             return local
@@ -290,7 +287,6 @@ class ModuleVerifier:
         self.expected_results: list[dict[str, Any]] = []
         self.expected_snapshot: dict[str, list[dict[str, Any]]] = {}
         self.probes: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        self.unprobed: dict[tuple[str, str], int] = {}
         self.uncovered: dict[str, list[int]] = {}  # legacy file -> lines the training cases never ran
         self.bridge: pg.BridgeRecording | None = None  # a non-Python legacy system's recorded boundary
         self.codebase: pg.LegacyCodebase | None = None
@@ -326,7 +322,7 @@ class ModuleVerifier:
                 targets[str(self.code_dir / rel)] = (rel, fns)
             with CallRecorder(targets) as recorder:
                 self.expected_results = legacy.run_batch(self.cases, state)
-            self.probes, self.unprobed = recorder.probes, recorder.unencodable
+            self.probes = recorder.probes
             self._trace_uncovered()
         elif self.plan.mode == "module" and self.plan.language != "python":
             self._record_bridge(state)
@@ -426,7 +422,7 @@ class ModuleVerifier:
         missing = [f for f in required_files if f not in files]
         if missing:
             return fail("<module>", f"The task must deliver {list(required_files)}.", f"Missing: {missing}.",
-                        f"Submit {missing[0]} with write_module(path=..., python_code=...).")
+                        f"Send {missing[0]} with the module's other files.")
         allowed = set(task.contract.get("allowed_packages") or [])
         for path, code in files.items():
             try:
@@ -777,7 +773,7 @@ class ModuleVerifier:
         matched = 0
         for i, want in enumerate(rec.expected):
             got = got_all[i] if i < len(got_all) else None
-            problem = self._app_problem(want, got, rec.engine_calls.get(i, []))
+            problem = self._app_problem(want, got)
             if problem is None:
                 matched += 1
                 continue
@@ -788,7 +784,7 @@ class ModuleVerifier:
                       "assets": len(spec.assets())}
 
     @staticmethod
-    def _app_problem(want: dict[str, Any], got: dict[str, Any] | None, calls: list[dict[str, Any]]) -> str | None:
+    def _app_problem(want: dict[str, Any], got: dict[str, Any] | None) -> str | None:
         if got is None:
             return "not_reached"
         if "stub_miss" in got:

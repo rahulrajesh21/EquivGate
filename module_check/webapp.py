@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
-from control.candidates import ASSET_SUFFIXES, is_asset  # noqa: F401 - is_asset is re-exported
+from control.candidates import ASSET_SUFFIXES
 from engine.offline import offline
 from engine.plugins import _find_node
 from module_check import polyglot as pg
@@ -48,6 +48,8 @@ class AppSpec:
     requests: list[dict[str, Any]]
     generated_ids: list[str]
     port: int
+    port_env: str  # the environment variables that tell both servers their port and database
+    db_env: str
 
     @property
     def legacy_key(self) -> str:
@@ -62,7 +64,7 @@ class AppSpec:
         return cls(server=project.resolve(cfg["server"]), web_dir=project.resolve(cfg["web_dir"]),
                    modern=str(cfg["modern"]), static=str(cfg.get("static", "web")).strip("/"),
                    requests=list(requests), generated_ids=list(cfg.get("generated_ids") or []),
-                   port=int(cfg.get("port", 8080)))
+                   port=int(cfg.get("port", 8080)), port_env=str(cfg["port_env"]), db_env=str(cfg["db_env"]))
 
     def assets(self) -> dict[str, str]:
         """The frontend files as candidate files: {static/rel: text}."""

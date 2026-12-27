@@ -25,7 +25,9 @@ from engine.plugins import NodeFunctionSystem, StateHandle, SystemRunError
 from engine.project import ProjectConfigError, ROOT_DIR, load_project
 from scripts.reset_demo import reset_demo_state
 from module_check.planner import plan_migration
+from module_check.webapp import AppSpec
 from tests.fakes import generator, latest_replay
+from tests.polyglot_ports import NOTION_PORT
 
 NOTION_PROJECT = "plugins/notion_workspace/project.yaml"
 RULE_ID = "POLICY-2026-11-S3"
@@ -434,9 +436,11 @@ def _make_bundle(retention_days: int, rounding_mode: str = "ROUND_HALF_EVEN") ->
     }
 
 
-BUNDLE_15D = _make_bundle(15, "ROUND_HALF_EVEN")
-BUNDLE_30D = _make_bundle(30, "ROUND_HALF_EVEN")
-BUNDLE_HALF_UP_15D = _make_bundle(15, "ROUND_HALF_UP")
+WEB_SERVER = {"modern_notion_app.py": NOTION_PORT["modern_notion_app.py"],
+              **AppSpec.from_project(load_project(ROOT_DIR / NOTION_PROJECT)).assets()}
+BUNDLE_15D = {**_make_bundle(15, "ROUND_HALF_EVEN"), **WEB_SERVER}
+BUNDLE_30D = {**_make_bundle(30, "ROUND_HALF_EVEN"), **WEB_SERVER}
+BUNDLE_HALF_UP_15D = {**_make_bundle(15, "ROUND_HALF_UP"), **WEB_SERVER}
 
 
 @pytest.fixture()

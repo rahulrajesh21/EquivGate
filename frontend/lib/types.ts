@@ -254,27 +254,13 @@ export interface RunSummary {
   error: string | null;
 }
 
-export interface WorkspaceAppServer {
-  url: string;
-  port: number;
-  alive: boolean;
-  pid: number;
-}
-
-export interface WorkspaceAppLaunch {
-  run_id: string;
-  running: boolean;
-  started_at: number;
-  modern: WorkspaceAppServer;
-  legacy: WorkspaceAppServer;
-}
-
 export interface WorkspaceAppInfo {
   available: boolean;
   reason?: string;
   modern_module?: string;
   dev: boolean;
-  launch: WorkspaceAppLaunch | null;
+  /** The addresses of the two apps while they run. */
+  running?: { legacy: string; modernized: string } | null;
 }
 
 /** A project a finished folder can be checked against. */

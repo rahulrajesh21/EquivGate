@@ -14,7 +14,7 @@ Each old app has a folder in `plugins/` with a `project.yaml`. It says how the o
 - `today: 2026-12-15T10:00:00Z` tells both apps that it is this moment, so a check gives the same result on any day. SQLite's own clock (`datetime('now')`) cannot be told.
 - Of a page that the server writes for each request, the words, links and forms must match, not the HTML. The browser compares its look.
 - A request can also have `headers`, and `files` for a form with an upload: `{field: {name, type, text}}`.
-- `any_order: true` on a table is for rows the old app adds at the same moment; `html: [column]` is for columns that hold HTML.
+- `any_order: true` on a table is for rows the old app adds at the same moment: their order does not count, nor does a key that the database counts up; `html: [column]` is for columns that hold HTML.
 - Page steps can also `open` an address, `hover`, `wait`, and `choose` in a list. `first_steps` run before the random clicks, which stay away from `leave_out`.
 
 Install the old app's packages once: `(cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)`. Every page is compared. Two things are not, because both need another server: signing in through a company's LDAP server, and sending messages (they are compared as the app records them).
