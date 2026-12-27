@@ -1,5 +1,6 @@
 """Whether a candidate's web server works as a whole: it answers the recorded browser requests as the old server did,
-carries the old frontend unchanged, and starts in the sandbox with the candidate's own engine.
+first with the old engine's recorded answers and then with the candidate's own engine and database, carries the old
+frontend unchanged, and starts in the sandbox.
 
 ``control.verification`` asks this for every candidate of a project with a web app (``app:`` in project.yaml), so a run
 cannot be certified with a server that is missing or broken.
@@ -48,10 +49,15 @@ def check_web_server(project: Project, files: Mapping[str, str], baseline: Path,
         checker.prepare()
         assert checker.app is not None
         task = next(t for t in plan.tasks if spec.modern in t.owned_files)
-        critique, stats = checker.app_check(task, dict(files), 0)
-        matched, requests = int(stats.get("matched") or 0), int(stats["requests"])
-        if critique:
-            return result(critique.to_payload(), matched, requests)
+        for whole in (False, True):  # the server on its own first: then it is clear which side a difference comes from
+            critique, stats = checker.app_check(task, dict(files), 0, whole=whole)
+            matched, requests = int(stats.get("matched") or 0), int(stats["requests"])
+            if critique and whole:
+                critique.required_fix = (f"{spec.modern} on its own passes this request, so the difference comes from "
+                                         f"{project.candidate.filename} or a module it uses. An option that the server passes "
+                                         f"(evidence.request) must be followed, whatever the default is.")
+            if critique:
+                return result(critique.to_payload(), matched, requests)
         return result(_start_problem(spec, checker.app, files, baseline), matched, requests)
     finally:
         shutil.rmtree(work, ignore_errors=True)

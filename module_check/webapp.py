@@ -298,6 +298,8 @@ def check_app(item, db_path):
         engine_missing = len(_APP["expected"].get(i, [])) - _APP["made"]
         out.append({"view": _APP["ids"].canon(shown, True), "rows": _APP["ids"].rows(dump_rows(db_path)),
                     "engine_calls_missing": engine_missing})
+        if int(status) >= 500:  # not compared, but it says what to fix
+            out[-1]["error_message"] = bytes(payload or b"").decode("utf-8", "replace")[:300]
     return {"requests": out}
 '''
 

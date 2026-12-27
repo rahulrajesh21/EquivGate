@@ -83,7 +83,7 @@ EquivGate splits the old code into one task per module, so agents can work at th
 
 - **Python**: the names and parameters must be there. Then calls recorded from the old code are repeated on the new module, with exact `Decimal` scale, and the module takes the old one's place in a copy of the old system for a replay.
 - **Java and Node.js**: the calls between files, the constants and the database rows before and after are recorded once. The new Python module is then run alone, and every other module answers from that recording.
-- **Web apps** (`app:` in `project.yaml`): one more task is the web server (`handle_request` plus a standard-library `serve()`). It must answer a script of browser requests with the same status, Content-Type, JSON and rows as the old server. The frontend files are carried over unchanged, under `web/`. The final code is checked for this too, and its server must start in the sandbox: a run with a missing or broken web server fails.
+- **Web apps** (`app:` in `project.yaml`): one more task is the web server (`handle_request` plus a standard-library `serve()`). It must answer a script of browser requests with the same status, Content-Type, JSON and rows as the old server. The frontend files are carried over unchanged, under `web/`. The final code is checked for this too, once more with its own engine and database, and its server must start in the sandbox: a run with a missing or broken web server fails.
 - **Loop 2**: the old code is recorded again with the approved rule's values, so only the modules that the rule changes fail until they are updated.
 
 ## Deterministic Verification, Holdout & Evidence Plane

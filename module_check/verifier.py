@@ -737,8 +737,10 @@ class ModuleVerifier:
 
     # -- the legacy web server -------------------------------------------------------------------------
 
-    def app_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
-        """The browser's requests through the modern server, the engine answering as the legacy one did."""
+    def app_check(self, task: p.Task, files: dict[str, str], attempt: int,
+                  whole: bool = False) -> tuple[p.Critique | None, dict[str, Any]]:
+        """The browser's requests through the modern server. The engine answers as the legacy one did; with ``whole``,
+        ``files`` is the complete program and its own engine answers."""
         if self.app is None or self.app_spec is None:
             return None, {"requests": 0}
         spec, rec = self.app_spec, self.app
@@ -747,17 +749,21 @@ class ModuleVerifier:
         try:
             for path, code in files.items():
                 self._write(root, path, code)
-            engine = module_name(contract.filename)
-            params = ", ".join(task.contract["app"]["engine_signature"].split("(", 1)[1].rstrip(")").split(", ")[:2])
-            self._write(root, contract.filename, (
-                f'"""Verification stub for {engine}: answers as the legacy engine did for this request."""\n'
-                f"from {webapp.APP_MODULE} import engine_call as _engine_call\n\n\n"
-                f"def {contract.entrypoint}({params}, **kwargs):\n"
-                f"    return _engine_call({params}, kwargs)\n"))
+            if not whole:
+                engine = module_name(contract.filename)
+                params = ", ".join(task.contract["app"]["engine_signature"].split("(", 1)[1].rstrip(")").split(", ")[:2])
+                self._write(root, contract.filename, (
+                    f'"""Verification stub for {engine}: answers as the legacy engine did for this request."""\n'
+                    f"from {webapp.APP_MODULE} import engine_call as _engine_call\n\n\n"
+                    f"def {contract.entrypoint}({params}, **kwargs):\n"
+                    f"    return _engine_call({params}, kwargs)\n"))
             self._write(root, f"{webapp.APP_MODULE}.py", webapp.APP_HARNESS)
             self._write(root, "check_app_assets.py", webapp.assets_module(spec))
             state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
-            out = run_candidate_sandbox([rec.item(spec, module_name(task.owned_files[0]))], state.location, root,
+            item = rec.item(spec, module_name(task.owned_files[0]))
+            if whole:
+                item["engine_calls"] = {}  # they are made to the program's own engine, where nothing counts them
+            out = run_candidate_sandbox([item], state.location, root,
                                         "check_app", SANDBOX_TIMEOUT, entry_module=webapp.APP_MODULE)
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -845,7 +851,8 @@ class ModuleVerifier:
             else:
                 observed = (f"Yours answers {gv['status']} {gv['content_type'] or '(no Content-Type)'}"
                             + (f" with a different body ({_brief_body(gv.get('body'))} instead of {_brief_body(wv.get('body'))})"
-                               if problem == "body" else "") + ".")
+                               if problem == "body" else "") + "."
+                            + (f" It says: {got['error_message']}" if got.get("error_message") else ""))
         return p.Critique(task.id, attempt, "handle_request", legacy, observed, fix, "replay", evidence)
 
     def _suspects(self, task: p.Task) -> str:
