@@ -7,6 +7,7 @@ engine is a stand-in as well: it passes on nothing, so these tests are about the
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import threading
 import time
@@ -272,6 +273,30 @@ def test_numbers_and_made_up_ids_do_not_count_but_true_is_not_one(project) -> No
     assert not web_check._same(read({"a": 1}), read({"a": True}))
     assert not web_check._same(read({"id": "NT-101"}), read({"id": "NT-102"}))
     assert web_check._same(read({"error": "x is undefined"}, 500), read({"error": "KeyError"}, 500))
+
+
+def test_rows_in_any_order_lose_only_a_key_the_database_counts_up(project, tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("CREATE TABLE people (id INTEGER PRIMARY KEY); CREATE TABLE mail (id INTEGER PRIMARY KEY, to_whom TEXT);"
+                           "CREATE TABLE supervisors (department INTEGER, person INTEGER REFERENCES people (id), PRIMARY KEY (department, person));")
+
+    def rows(name: str, *inserts: str):
+        side = tmp_path / name
+        side.write_bytes(path.read_bytes())
+        with sqlite3.connect(side) as conn:
+            for insert in inserts:
+                conn.execute(insert)
+        return web_check._Reader(judged, web_check.WebSpec.of(project)).rows(side)
+
+    tables = {"mail": {"key": "id", "columns": ["id", "to_whom"], "any_order": True},
+              "supervisors": {"key": "person", "columns": ["department", "person"], "any_order": True}}
+    judged = replace(project, state=replace(project.state, tables=tables), baseline_path=path)
+    first, second = "INSERT INTO supervisors VALUES (1, 1)", "INSERT INTO supervisors VALUES (1, 2)"
+    assert rows("a", first) != rows("b", second)  # another supervisor
+    assert rows("c", first, second) == rows("d", second, first)
+    ann, bob = "INSERT INTO mail (to_whom) VALUES ('ann')", "INSERT INTO mail (to_whom) VALUES ('bob')"
+    assert rows("e", ann, bob) == rows("f", bob, ann) != rows("g", ann, ann)
 
 
 def test_what_cannot_be_compared_here_is_never_a_pass(project, files, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

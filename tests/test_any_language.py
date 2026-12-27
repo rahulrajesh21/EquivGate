@@ -19,6 +19,7 @@ from control import checks
 from control import folder_check as fc
 from engine import program as pg
 from engine.project import ROOT_DIR, ProjectConfigError, _build, load_project
+from engine.sandbox_runner import run_candidate_sandbox
 from scripts import check_folder
 
 PROJECT = ROOT_DIR / "plugins/stock_ledger/project.yaml"
@@ -168,6 +169,25 @@ def test_a_native_program_cannot_reach_other_programs(tmp_path: Path, state: Pat
             'printf("[%d, %d, %d, %d]\\n", killed, forked, asked, ran); return 0; }\n', encoding="utf-8")
         spec = pg.ProgramSpec(sources=(".c",), build=("cc", "-o", "{out}/app", "{entry}"), run=("{out}/app",), db_env="DB")
         assert pg.run_program(spec, tmp_path, ["main.c"], "main.c", [{}], state) == [[0, 0, 0, 0]]
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+@macos_only
+def test_python_code_cannot_reach_other_programs_either(tmp_path: Path, state: Path) -> None:
+    other = subprocess.Popen(["/bin/sleep", "60"])
+    try:
+        (tmp_path / "new.py").write_text(
+            "import ctypes, os\n\ndef run(case, db):\n"
+            "    libc, port = ctypes.CDLL(None), ctypes.c_uint(0)\n"
+            "    ours = ctypes.c_uint.in_dll(libc, 'bootstrap_port')\n"
+            "    asked = [libc.bootstrap_look_up(ours, name, ctypes.byref(port)) == 0\n"
+            "             for name in (b'com.apple.pasteboard.1', b'com.apple.coreservices.launchservicesd')]\n"
+            f"    try:\n        os.kill({other.pid}, 15)\n    except PermissionError:\n        return asked\n    return 'killed'\n",
+            encoding="utf-8")
+        assert run_candidate_sandbox([{}], state, tmp_path, "run", backend="local", entry_module="new")["results"] == [[False, False]]
         assert other.poll() is None
     finally:
         other.kill()

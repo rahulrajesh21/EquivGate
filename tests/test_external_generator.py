@@ -12,6 +12,8 @@ Done when:
 from __future__ import annotations
 
 import json
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -22,23 +24,25 @@ from auth.jwt_tokens import mint_persona_token
 from control import external as ext
 from control import queue as q
 from control import runs as rs
+from control.candidates import CandidateRegistry
+from control.jobs import build_job_handlers
 from control.runs import RunStore
+from control.worker import Worker
 from engine import ledger
 from engine.audit_store import AuditStore
 from scripts.reset_demo import reset_demo_state
 from tests.fakes import RULE_ID
 from tests.reference_port import merged, reference_port
-from tests.river import ENGINEER, OFFICER, generator_headers, start, wait_for, work_in_background
+from tests.river import ENGINEER, OFFICER, approve, generator_headers, start, submit, wait_for, work_in_background
 
 OTHER_ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='someone-else')}"}
 ROUNDING_BUG = {"modern_claims/money.py": ("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")')}
 
 
 @pytest.fixture()
-def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client() -> TestClient:
     reset_demo_state()
     ext.reset_caches()
-    monkeypatch.setattr(ext, "POLL_SECONDS", 0.1)
     return TestClient(app)
 
 
@@ -144,6 +148,71 @@ def test_a_wrong_final_candidate_fails_the_run_without_showing_holdout_cases(cli
     assert progress["state"] == rs.FAILED and "Training replay" in progress["error"]
     assert progress["latest_training_replay"]["migration_bug_count"] > 0  # training evidence: the generator's to see
     assert progress["holdout_replays"] == 0
+
+
+def test_runs_that_wait_for_code_keep_no_worker(client) -> None:
+    waiting = [start(client) for _ in range(3)]
+    worker = Worker(build_job_handlers())  # one worker for all three
+    for run_id in waiting:
+        assert worker.run_once() and RunStore().get(run_id)["state"] == rs.GENERATING
+    assert worker.run_once() is False  # each looks again later, and none counts as a failed attempt
+    assert {(j["status"], j["attempts"]) for run_id in waiting for j in q.JobQueue().for_run(run_id)} == {("queued", 0)}
+
+    # The code of one of them starts its job at once.
+    code = {"files": merged(reference_port())}
+    gen = generator_headers(client, waiting[2])
+    assert client.post(f"/api/runs/{waiting[2]}/candidates", json=code, headers=gen).status_code == 200
+    assert worker.run_once() and RunStore().get(waiting[2])["state"] == rs.AWAITING_APPROVAL
+    assert "Retrying" not in RunStore().get(waiting[2])["stage_history"]
+
+    # A waiting run can be cancelled, and one that waits too long fails.
+    assert client.post(f"/api/runs/{waiting[0]}/cancel", headers=ENGINEER).status_code == 200
+    assert RunStore().get(waiting[0])["state"] == rs.CANCELLED
+    later = Worker(build_job_handlers())
+    later.queue.clock = lambda: time.time() + ext.loop1_timeout() + 60
+    assert later.run_once() and RunStore().get(waiting[1])["state"] == rs.FAILED
+    assert "exceeded" in RunStore().get(waiting[1])["error"]
+
+
+def test_a_cancel_that_comes_while_the_job_looks_for_code_is_kept(client) -> None:
+    run_id = start(client)
+    worker = Worker(build_job_handlers())
+    put_back = worker.queue.put_back
+
+    def cancelled_first(*args: Any) -> bool:
+        worker.queue.request_cancel(run_id)
+        return put_back(*args)
+
+    worker.queue.put_back = cancelled_first
+    assert worker.run_once() and RunStore().get(run_id)["state"] == rs.CANCELLED
+
+
+def test_the_approved_code_sent_again_unchanged_is_judged(client) -> None:
+    run_id = start(client)
+    gen, code = generator_headers(client, run_id), merged(reference_port())
+    assert submit(client, run_id, gen, code, rs.GENERATING) == rs.AWAITING_APPROVAL
+    approve(client, run_id, RULE_ID)
+    assert submit(client, run_id, gen, code, rs.VERIFYING) == rs.FAILED  # it does not follow the approved rule
+    assert "Training replay DIVERGENT" in RunStore().get(run_id)["error"]
+
+
+def test_of_two_final_candidates_at_the_same_moment_one_is_taken(client) -> None:
+    run_id = start(client)
+    assert Worker(build_job_handlers()).run_once()
+    gen, code, both = generator_headers(client, run_id), merged(reference_port()), threading.Barrier(2)
+    answers = []
+
+    def send(comment: str) -> None:
+        files = {**code, "modern_claims/money.py": code["modern_claims/money.py"] + comment}
+        both.wait()
+        answers.append(client.post(f"/api/runs/{run_id}/candidates", json={"files": files}, headers=gen).status_code)
+
+    threads = [threading.Thread(target=send, args=(f"\n# {n}\n",)) for n in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(answers) == [200, 409] and CandidateRegistry().latest(run_id)["seq"] == 1
 
 
 # --- the generator's split of the work --------------------------------------------------------------------------

@@ -207,7 +207,7 @@ flowchart TB
 - **The old app is trusted, but cut off.** It may read its files, and it cannot reach other services, so a check sends no real message and charges no card. [Limits](#limits) says where this does not hold yet.
 - **EquivGate sends agents nothing.** What a check found reaches them only when a person chooses to send it back.
 
-**The full run.** EquivGate can also run a whole migration: it plans the work, has its own agents or an outside agent write the code, asks for approvals, and ends with a signed certificate. It uses the same engine, and has its own page: [A full run](guide/full-run.md).
+**The full run.** EquivGate can also run a whole migration: it plans the work, River Pilot writes the code, and EquivGate judges it, asks for approvals, and ends with a signed certificate. It uses the same engine, and has its own page: [A full run](guide/full-run.md).
 
 | Folder | What is in it |
 |---|---|

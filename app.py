@@ -24,6 +24,7 @@ from auth.route_guard import LocalNamesMiddleware, RouteGuardMiddleware
 from control import queue as q
 from control import runs as rs
 from control import external as ext
+from control import run_app
 from control import settings
 from control.candidates import CandidateRegistry
 from control.checks import CheckStore, projects as check_projects
@@ -42,7 +43,6 @@ from engine import ledger, signing
 from engine.project import ProjectConfigError, load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
-from module_check.launcher import LAUNCHER, LaunchError
 
 # Fail at startup (not on first request) when the JWT secret or the signing key is missing or too weak.
 get_jwt_verification_key()
@@ -162,11 +162,6 @@ def _require_dev(feature: str) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{feature} is only available in dev")
 
 
-def _job_payload(claims: dict[str, Any]) -> dict[str, Any]:
-    """Identity the worker passes to the generator (kept with the job)."""
-    return {"sub": claims.get("sub"), "role": claims.get("role"), "scopes": claims.get("scopes", [])}
-
-
 def _visible_replays(store: AuditStore, run_id: str, claims: dict[str, Any]) -> list[dict[str, Any]]:
     """Replay rows with holdout details removed unless the caller may see them."""
     run = rs.RunStore(store.engine).get(run_id)
@@ -234,8 +229,7 @@ def start_run(
         )
         if not created:
             raise HTTPException(status_code=409, detail=f"Run '{run_id}' already exists; start a new run.")
-        job_payload = {**_job_payload(claims), "mode": mode, "generator": payload.generator}
-        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn,
+        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, {"generator": payload.generator}, conn=conn,
                                                  timeout_seconds=ext.loop1_timeout())
     return {"ok": True, "run_id": run_id, "status": "RUNNING", "state": rs.CREATED, "mode": mode, "job_id": job_id,
             "generator": payload.generator}
@@ -398,7 +392,7 @@ def submit_compliance_ruling(
     officer_sub = str(claims.get("sub"))
     result = _gate(
         apply_approval, AuditStore(), payload.run_id, payload.rule_id, officer_sub, payload.rationale,
-        _job_payload(claims), approver_role=claims.get("role"),
+        approver_role=claims.get("role"),
     )
     return {
         "ok": True,
@@ -533,24 +527,6 @@ def commit_cutover(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
-@app.get("/api/audit/ledger")
-def get_audit_ledger(
-    run_id: str | None = None,
-    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
-) -> dict[str, Any]:
-    """Return virtual_write_ledger, compliance_rulings, replay_runs and state transitions."""
-    store = AuditStore()
-    if run_id:
-        return {
-            "run_id": run_id,
-            "replay_runs": _visible_replays(store, run_id, claims),
-            "virtual_write_ledger": store.get_virtual_writes(run_id),
-            "compliance_rulings": store.get_compliance_rulings(run_id),
-            "transitions": rs.RunStore(store.engine).transitions(run_id),
-        }
-    return {"ok": True, "message": "Provide ?run_id=<id> to filter audit records."}
-
-
 @app.get("/api/certificate/{run_id}")
 def get_certificate(
     run_id: str,
@@ -642,9 +618,9 @@ def get_workspace_app(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
 ) -> dict[str, Any]:
-    """Whether the run's workspace holds a web app that can run side by side with the legacy one, and if it runs."""
+    """Whether the run's code has a web app that can run side by side with the legacy one, and if it runs."""
     _known_run(run_id)
-    return {**LAUNCHER.available(load_project(), run_id), "dev": settings.is_dev(), "launch": LAUNCHER.status(run_id)}
+    return {**run_app.status(run_id), "dev": settings.is_dev()}
 
 
 @app.post("/api/workspace/{run_id}/app/start")
@@ -652,13 +628,10 @@ def start_workspace_app(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
 ) -> dict[str, Any]:
-    """Start the migrated app from the run workspace and the legacy app, each on a copy of the baseline DB (dev only)."""
+    """Start the run's migrated app in the sandbox and the legacy app, each on a copy of the baseline DB (dev only)."""
     _require_dev("Running the workspace app")
     _known_run(run_id)
-    try:
-        return {"launch": LAUNCHER.start(load_project(), run_id)}
-    except LaunchError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {**_gate(run_app.start, run_id), "dev": True}
 
 
 @app.post("/api/workspace/{run_id}/app/stop")
@@ -667,7 +640,8 @@ def stop_workspace_app(
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
 ) -> dict[str, Any]:
     _require_dev("Running the workspace app")
-    return {"stopped": LAUNCHER.stop(run_id)}
+    run_app.stop(run_id)
+    return {"stopped": True}
 
 
 @app.post("/api/runs/reset")

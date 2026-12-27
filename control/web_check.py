@@ -29,11 +29,13 @@ import os
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -224,6 +226,19 @@ def _stat(path: Any) -> os.stat_result | None:
         return None
 
 
+def _counters(project: Project) -> dict[str, str | None]:
+    """For each table whose rows come in any order, the key that only says which row came first: a number the database
+    counts up. None if the key says more, as the id of a person does: then it is compared."""
+    out: dict[str, str | None] = {}
+    with closing(sqlite3.connect(f"{project.baseline_path.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        for name, table in project.state.tables.items():
+            if table.get("any_order"):
+                keys = [(column, kind.upper()) for _, column, kind, _, _, pk in conn.execute("SELECT * FROM pragma_table_info(?)", (name,)) if pk]
+                points = {row[3] for row in conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (name,))}
+                out[name] = table["key"] if keys == [(table["key"], "INTEGER")] and table["key"] not in points else None
+    return out
+
+
 class _Reader:
     """One side's answers and rows, with ids the server made up from the clock numbered by first appearance."""
 
@@ -233,7 +248,7 @@ class _Reader:
         self._seen: dict[str, str] = {}
         self._read: tuple[Any, Any] = None, None  # what the database's files were like when it was last read, and its rows
         self._html = {name: table["html"] for name, table in project.state.tables.items() if table.get("html")}
-        self._any_order = {name: table["key"] for name, table in project.state.tables.items() if table.get("any_order")}
+        self._any_order = _counters(project)
         self._page_files = {path.read_bytes() for path in spec.server.parent.rglob("*.html")
                             if "node_modules" not in path.parts}
 
@@ -305,8 +320,8 @@ class _Reader:
             tables = self._project.state.snapshot(StateHandle(db_path))
             for name, columns in self._html.items():
                 tables[name] = [{**row, **{c: shown(row[c]) for c in columns if isinstance(row[c], str)}} for row in tables[name]]
-            for name, key in self._any_order.items():  # their numbers only say which came first
-                rows = [{c: v for c, v in row.items() if c != key} for row in tables[name]]
+            for name, counter in self._any_order.items():
+                rows = [{c: v for c, v in row.items() if c != counter} for row in tables[name]]
                 tables[name] = sorted(rows, key=lambda row: self._ids.sub("", json.dumps(row, sort_keys=True)))
             return self._masked(tables)
         except Exception as exc:  # the new code left something that is not the database

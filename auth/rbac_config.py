@@ -16,7 +16,6 @@ EQUIVGATE_SCOPE_MAPPINGS: dict[str, list[str]] = {
     "POST /api/runs/*/cancel": ["workflows:run"],
     "GET /api/runs/*/status": ["replay:read"],
     "GET /api/runs/*/stream": ["replay:read"],
-    "GET /api/audit/ledger": ["replay:read"],
     "GET /api/certificate/*": ["replay:read"],
     "GET /api/workspace/modern-code": ["replay:read"],
     "POST /api/compliance/ruling": ["compliance:approve"],

@@ -24,7 +24,6 @@
 
   --color-accent: #7079e0;
   --color-accent-hover: #828af0;
-  --color-accent-soft: rgb(112 121 224 / 0.14);
 
   /* Status palette */
   --color-st-todo: #9a9ea6;
@@ -32,7 +31,6 @@
   --color-st-review: #52b788;
   --color-st-done: #7079e0;
   --color-st-urgent: #ef5f5f;
-  --color-st-warn: #ef9a4a;
 }
 
 html {

@@ -57,8 +57,6 @@ class SystemRunError(RuntimeError):
 class SystemAdapter(Protocol):
     """How to run one version of the system (legacy or candidate)."""
 
-    def run(self, case: Case, state: StateHandle) -> Observation: ...
-
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]: ...
 
 
@@ -83,7 +81,9 @@ class Oracle(Protocol):
     Takes the whole batch, not one case: state carries from case to case, so a rule that changes
     one output can change every later one."""
 
-    def expected(self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle) -> list[Observation]: ...
+    def expected_with_coverage(
+        self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle
+    ) -> tuple[list[Observation], set[Any], set[Any]]: ...
 
 
 # --- generic implementations --------------------------------------------------------------------
@@ -118,9 +118,6 @@ class PythonFunctionSystem:
 
     def with_params(self, extra: dict[str, Any]) -> "PythonFunctionSystem":
         return PythonFunctionSystem(self.module, self.function, {**self.params, **extra}, self.code_dir)
-
-    def run(self, case: Case, state: StateHandle) -> Observation:
-        return self.callable(case, str(state.location), **self.params)
 
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
         fn = self.callable
@@ -346,9 +343,6 @@ class JavaMethodSystem:
                 return results, {label(x) for x in total}, {label(x) for x in covered}
             return results, total, covered
 
-    def run(self, case: Case, state: StateHandle) -> Observation:
-        return self.run_batch([case], state)[0]
-
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
         return self._invoke(cases, state, trace_coverage=False)[0]
 
@@ -534,9 +528,6 @@ class NodeFunctionSystem:
         recorded = json.loads(calls_path.read_text(encoding="utf-8"))
         return {"results": json.loads(out_path.read_text(encoding="utf-8")), **recorded}
 
-    def run(self, case: Case, state: StateHandle) -> Observation:
-        return self.run_batch([case], state)[0]
-
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
         return self._invoke(cases, state, trace_coverage=False)[0]
 
@@ -554,9 +545,6 @@ class SandboxedPythonSystem:
     entrypoint: str
     timeout_seconds: int = 8
     entry_module: str | None = None  # dotted module defining `entrypoint`, when code_path is a directory
-
-    def run(self, case: Case, state: StateHandle) -> Observation:
-        return self.run_batch([case], state)[0]
 
     def run_batch(self, cases: Sequence[Case], state: StateHandle) -> list[Observation]:
         out = run_candidate_sandbox(list(cases), state.location, self.code_path, self.entrypoint, self.timeout_seconds,
@@ -612,9 +600,6 @@ class LegacyWithParamsOracle:
     """Expected outputs under approved rules: the legacy system re-run with the rules' parameters."""
 
     legacy: Any  # a system with `with_params` and `run_batch_with_coverage`
-
-    def expected(self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle) -> list[Observation]:
-        return self.expected_with_coverage(cases, rules, state)[0]
 
     def expected_with_coverage(
         self, cases: Sequence[Case], rules: Sequence["Rule"], state: StateHandle

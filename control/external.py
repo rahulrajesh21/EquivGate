@@ -1,11 +1,10 @@
 """An outside generator (a River Pilot lead agent and its workers) writes the code; EquivGate stays the judge.
 
-Starting a run queues Loop 1. Its job does not generate anything: it
-waits until the outside generator submits its candidate through the API, replays it on the training cases and
-hands it to the worker's holdout stage, outcome decision and certificate. Loop 2 (after a rule is
-approved) works the same way.
+Starting a run queues Loop 1. Its job does not generate anything: it is put back in the queue until the outside
+generator submits its candidate through the API, then replays it on the training cases and hands it to the worker's
+holdout stage, outcome decision and certificate. Loop 2 (after a rule is approved) works the same way.
 
-While the job waits, the outside generator holds a run-scoped ``generator`` token and may only:
+While the run waits, the outside generator holds a run-scoped ``generator`` token and may only:
 
 * read the module inventory (``tasks``): one entry per legacy module, the unit EquivGate checks, with its brief;
 * propose how to split the work (``propose_split``): packages of modules, and extra files for a module worth
@@ -28,18 +27,18 @@ import re
 import shutil
 import tempfile
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Connection, select
 
 from control import db
 from control import runs as rs
+from control import queue as q
 from control.candidates import CandidateRegistry, CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from control.gates import approved_rule_ids
-from control.verification import CLONES_ROOT, replay_latest_candidate
+from control.verification import CLONES_ROOT, add_web_server
 from engine import ledger
 from engine.audit_store import AuditStore
 from engine.inputs import baseline_path, load_cases, pinned_inputs
@@ -55,7 +54,6 @@ log = logging.getLogger(__name__)
 GENERATOR = "external"
 SOURCE = "river-pilot"  # the candidates table's source for an outside generator's submissions
 WAITING_STATES = {rs.GENERATING: "loop1", rs.VERIFYING: "loop2"}
-POLL_SECONDS = 2.0
 MAX_CHECK_FILES_BYTES = 512 * 1024
 SPLIT_KIND = "SPLIT_PROPOSED"  # ledger entry: the generator's accepted split of the work
 PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
@@ -107,26 +105,30 @@ def _params(store: AuditStore, run_id: str) -> tuple[list[str], dict[str, Any]]:
     return rules, params
 
 
-def _marker_seq(store: AuditStore, run_id: str, loop: str) -> int:
+def _marker_seq(store: AuditStore, run_id: str, loop: str, conn: Connection) -> int:
     """Candidates after this sequence number belong to the current loop (Loop 2: after the approval)."""
     if loop == "loop1":
         return 0
-    rulings = store.get_compliance_rulings(run_id)
+    rulings = store.get_compliance_rulings(run_id, conn=conn)
     shas = {r["candidate_sha256"] for r in rulings if r.get("candidate_sha256")}
     t = db.candidates
-    with store.engine.connect() as conn:
-        seqs = [row.seq for row in conn.execute(select(t.c.seq, t.c.sha256).where(t.c.run_id == run_id))
-                if row.sha256 in shas]
-    return max(seqs, default=0)
+    first: dict[str, int] = {}  # the approved code may be sent again, unchanged: that is Loop 2's candidate
+    for row in conn.execute(select(t.c.seq, t.c.sha256).where(t.c.run_id == run_id).order_by(t.c.seq)):
+        if row.sha256 in shas:
+            first.setdefault(row.sha256, row.seq)
+    return max(first.values(), default=0)
 
 
-def _final_for_loop(store: AuditStore, run_id: str, loop: str) -> dict[str, Any] | None:
-    marker = _marker_seq(store, run_id, loop)
+def final_for_loop(store: AuditStore, run_id: str, loop: str, conn: Connection | None = None) -> dict[str, Any] | None:
+    """The outside generator's final candidate for this loop, once it has sent one."""
+    if conn is None:
+        with store.engine.connect() as own:
+            return final_for_loop(store, run_id, loop, own)
+    marker = _marker_seq(store, run_id, loop, conn)
     t = db.candidates
-    with store.engine.connect() as conn:
-        row = conn.execute(
-            select(t).where(t.c.run_id == run_id, t.c.source == SOURCE, t.c.seq > marker).order_by(t.c.seq.desc())
-        ).first()
+    row = conn.execute(
+        select(t).where(t.c.run_id == run_id, t.c.source == SOURCE, t.c.seq > marker).order_by(t.c.seq.desc())
+    ).first()
     return dict(row._mapping) if row else None
 
 
@@ -224,7 +226,7 @@ def propose_split(run_id: str, packages: list[dict[str, Any]], store: AuditStore
     """
     store = store or AuditStore()
     loop = _loop(store, run_id)
-    if loop != "loop1" or _final_for_loop(store, run_id, loop) is not None:
+    if loop != "loop1" or final_for_loop(store, run_id, loop) is not None:
         raise ExternalError(409, "The split is fixed once Loop 1's candidate is submitted; keep the packages you have.")
     plan = _plan(run_id)
     known = {t.id: t for t in plan.tasks}
@@ -355,7 +357,7 @@ def _with_assets(files: dict[str, str]) -> dict[str, str]:
 
 
 REPORT_KEYS = ("status", "matched", "total", "migration_bug_count", "db_row_mismatch_count",
-               "regulatory_conflict_count", "awaiting_rules", "approved_rules", "error")
+               "regulatory_conflict_count", "awaiting_rules", "approved_rules", "error", "web_server")
 
 
 def _summary(report: dict[str, Any], details: int = 5) -> dict[str, Any]:
@@ -388,6 +390,7 @@ def check_candidate(run_id: str, files: dict[str, str], store: AuditStore | None
         report = run_replay(load_project(), run_id=run_id, iteration=0, cases=load_cases(pinned, "train"),
                             candidate_code=code, clones_dir=scratch, approved_rules=rules,
                             baseline=baseline_path(pinned), split="train")
+        add_web_server(report, load_project(), bundle, baseline_path(pinned), scratch, rules)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return {"loop": loop, "recorded": False, "replay": _summary(report)}
@@ -402,12 +405,20 @@ def submit_final(run_id: str, files: dict[str, str], store: AuditStore | None = 
     """The outside generator's final candidate for this loop. The waiting job takes it through the gates."""
     store = store or AuditStore()
     loop = _loop(store, run_id)
-    if _final_for_loop(store, run_id, loop) is not None:
-        raise ExternalError(409, f"A final candidate was already submitted for {loop}; poll progress.")
+
+    def still_open(conn: Connection) -> None:
+        """Asked while the candidate is written, so of two submissions at the same moment only one is taken."""
+        run = rs.RunStore(store.engine).get(run_id, conn=conn)
+        if final_for_loop(store, run_id, loop, conn) is not None:
+            raise ExternalError(409, f"A final candidate was already submitted for {loop}; poll progress.")
+        if run is None or WAITING_STATES.get(run["state"]) != loop:
+            raise ExternalError(409, f"Run '{run_id}' no longer waits for {loop}; poll progress.")
+
     try:
-        info = CandidateRegistry(store.engine).submit(run_id, _with_assets(files), source=SOURCE)
+        info = CandidateRegistry(store.engine).submit(run_id, _with_assets(files), source=SOURCE, allowed=still_open)
     except CandidateRejected as exc:
         raise ExternalError(422, str(exc)) from exc
+    q.JobQueue(store.engine).wake(run_id)
     return {"loop": loop, "candidate": {k: info.get(k) for k in ("seq", "sha256", "file_count", "line_count")},
             "next": "EquivGate now replays it on the training cases, then on the hidden holdout. Poll progress."}
 
@@ -422,30 +433,11 @@ def progress(run_id: str, store: AuditStore | None = None) -> dict[str, Any]:
     loop = WAITING_STATES.get(run["state"])
     return {
         "run_id": run_id, "state": run["state"], "stage": run["current_stage"], "error": run["error"],
-        "waiting_for_code": loop is not None and _final_for_loop(store, run_id, loop) is None,
+        "waiting_for_code": loop is not None and final_for_loop(store, run_id, loop) is None,
         "loop": loop, "approved_rules": approved_rule_ids(store, run_id),
         "latest_training_replay": _summary(train[-1]) if train else None,
         "holdout_replays": len(holdouts),  # how many ran; their cases and outputs stay hidden
     }
-
-
-# --- the jobs that wait -------------------------------------------------------------------------------------
-
-
-def wait_and_replay(run_id: str, loop: str, check: Callable[[], None], progress_cb: Callable[[str], None],
-                    store: AuditStore | None = None, poll: float = POLL_SECONDS) -> dict[str, Any]:
-    """Block (checking for cancel and timeout) until the generator's final candidate for this loop arrives,
-    then record its training replay. The worker's holdout stage and outcome decision follow as usual."""
-    store = store or AuditStore()
-    progress_cb("Waiting for the external generator's candidate" + (" (approved rules)" if loop == "loop2" else ""))
-    while True:
-        check()
-        final = _final_for_loop(store, run_id, loop)
-        if final is not None:
-            break
-        time.sleep(poll)
-    progress_cb("Forked Replay Verification" if loop == "loop1" else "Post-Approval Replay")
-    return replay_latest_candidate(run_id, loop == "loop2", store=store)
 
 
 def reset_caches() -> None:
@@ -457,4 +449,4 @@ def reset_caches() -> None:
 
 
 __all__ = ["ExternalError", "GENERATOR", "SOURCE", "tasks", "propose_split", "check_module", "check_candidate", "submit_final",
-           "progress", "wait_and_replay", "reset_caches"]
+           "progress", "final_for_loop", "reset_caches"]

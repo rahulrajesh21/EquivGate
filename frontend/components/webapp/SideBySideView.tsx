@@ -3,24 +3,23 @@
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { errorText, fetchDemoTokens, fetchWorkspaceApp, startWorkspaceApp, stopWorkspaceApp } from "@/lib/api";
-import type { WorkspaceAppInfo, WorkspaceAppServer } from "@/lib/types";
+import type { WorkspaceAppInfo } from "@/lib/types";
 import { Button, cx } from "../ui";
 
-function Frame({ label, server, tone }: { label: string; server: WorkspaceAppServer; tone: string }) {
+function Frame({ label, url, tone }: { label: string; url: string; tone: string }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col border-line first:border-r">
       <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-3 py-1.5 text-[12px]">
         <span className="flex items-center gap-2">
-          <span className={cx("h-1.5 w-1.5 rounded-full", server.alive ? tone : "bg-st-urgent")} />
+          <span className={cx("h-1.5 w-1.5 rounded-full", tone)} />
           <span className="font-medium text-fg">{label}</span>
-          <span className="font-mono text-fg-3">:{server.port}</span>
-          {!server.alive && <span className="text-st-urgent">stopped</span>}
+          <span className="font-mono text-fg-3">:{new URL(url).port}</span>
         </span>
-        <a href={server.url} target="_blank" rel="noreferrer" className="text-fg-3 hover:text-fg">
+        <a href={url} target="_blank" rel="noreferrer" className="text-fg-3 hover:text-fg">
           Open in a tab ↗
         </a>
       </div>
-      <iframe title={label} src={server.url} className="min-h-0 w-full flex-1 bg-white" />
+      <iframe title={label} src={url} className="min-h-0 w-full flex-1 bg-white" />
     </div>
   );
 }
@@ -64,10 +63,10 @@ export function SideBySideView() {
   }, [runId, token]);
 
   useEffect(() => {
-    if (!info?.launch) return;
+    if (!info?.running) return;
     const timer = setInterval(refresh, 5000); // notice a server that exits
     return () => clearInterval(timer);
-  }, [info?.launch, refresh]);
+  }, [info?.running, refresh]);
 
   const act = async (fn: (run: string, auth: string) => Promise<unknown>) => {
     if (!runId || !token) return;
@@ -82,11 +81,11 @@ export function SideBySideView() {
     setBusy(false);
   };
 
-  const launch = info?.launch ?? null;
+  const running = info?.running ?? null;
   let notice: string | null = null;
   if (!runId) notice = "No run given. Open this page from a run's Web app bar in the console.";
   else if (info && !info.available) notice = info.reason ?? "This run has no web app to run.";
-  else if (info && !info.dev && !launch) notice = "Running the app from the console is available in dev only.";
+  else if (info && !info.dev && !running) notice = "Running the app from the console is available in dev only.";
 
   return (
     <div className="flex h-screen flex-col bg-surface">
@@ -99,23 +98,23 @@ export function SideBySideView() {
               Back to the console
             </a>
           )}
-          {launch?.running ? (
+          {running ? (
             <Button size="xs" disabled={busy} onClick={() => act(stopWorkspaceApp)}>
               {busy ? "Stopping…" : "Stop"}
             </Button>
           ) : info?.available && info.dev ? (
             <Button size="xs" variant="primary" disabled={busy} onClick={() => act(startWorkspaceApp)}
-                    title="Starts the migrated app from this run's workspace and the legacy app, each on its own copy of the database">
+                    title="Starts the migrated app of this run and the legacy app, each on its own copy of the database">
               {busy ? "Starting…" : "Run side by side"}
             </Button>
           ) : null}
         </span>
       </header>
       {error && <div className="border-b border-line px-4 py-2 text-[12px] whitespace-pre-wrap text-st-urgent">{error}</div>}
-      {launch ? (
+      {running ? (
         <div className="flex min-h-0 flex-1">
-          <Frame label="Legacy" server={launch.legacy} tone="bg-fg-3" />
-          <Frame label={`Migrated · ${info?.modern_module ?? "Python"}`} server={launch.modern} tone="bg-st-done" />
+          <Frame label="Legacy" url={running.legacy} tone="bg-fg-3" />
+          <Frame label={`Migrated · ${info?.modern_module ?? "Python"}`} url={running.modernized} tone="bg-st-done" />
         </div>
       ) : (
         <p className="p-6 text-[13px] text-fg-3">

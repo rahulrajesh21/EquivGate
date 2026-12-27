@@ -498,7 +498,6 @@ class BridgeRecording:
     """The legacy recording keyed by modern names: probes per function and one entry check per case."""
 
     probes: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)  # (legacy rel, py fn) -> items
-    unprobed: dict[tuple[str, str], int] = field(default_factory=dict)
     entries: list[dict[str, Any]] = field(default_factory=list)
     constants: dict[str, dict[str, Any]] = field(default_factory=dict)  # legacy rel -> {py name: canonical value}
     stateful: int = 0
@@ -546,7 +545,6 @@ class BridgeRecording:
             key = (rel, fn)
             args = normalize(c["args"])
             if "__opaque__" in canon(args):
-                rec.unprobed[key] = rec.unprobed.get(key, 0) + 1
                 continue
             sig = canon([rel, fn, args, c["case"] if c.get("state") else None])
             bucket = rec.probes.setdefault(key, [])

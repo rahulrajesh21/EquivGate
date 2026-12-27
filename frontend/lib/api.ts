@@ -11,7 +11,6 @@ import type {
   RunSummary,
   RuntimeMode,
   WorkspaceAppInfo,
-  WorkspaceAppLaunch,
 } from "./types";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:7777";
@@ -71,7 +70,7 @@ export async function fetchWorkspaceApp(runId: string, token: string): Promise<W
   return requestJson<WorkspaceAppInfo>(`/api/workspace/${encodeURIComponent(runId)}/app`, token);
 }
 
-export async function startWorkspaceApp(runId: string, token: string): Promise<{ launch: WorkspaceAppLaunch }> {
+export async function startWorkspaceApp(runId: string, token: string): Promise<WorkspaceAppInfo> {
   return requestJson(`/api/workspace/${encodeURIComponent(runId)}/app/start`, token, { method: "POST" });
 }
 

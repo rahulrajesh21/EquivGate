@@ -12,7 +12,6 @@ import logging
 import os
 import socket
 import threading
-import time
 import uuid
 from typing import Any, Callable
 
@@ -41,6 +40,14 @@ class JobTimedOut(Exception):
     pass
 
 
+class NotYet(Exception):
+    """The job has nothing to do for now. It goes back in the queue, so a run that waits for hours keeps no worker."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"Nothing to do for {seconds}s")
+        self.seconds = seconds
+
+
 class LeaseLost(Exception):
     """Another worker reclaimed this job; stop without touching state."""
 
@@ -53,7 +60,6 @@ class JobContext:
         self.job = job
         self.run_id: str = job["run_id"]
         self.payload: dict[str, Any] = job.get("payload") or {}
-        self.started = time.monotonic()
         self.cancel_requested = False
         self.lease_lost = False
 
@@ -62,12 +68,17 @@ class JobContext:
             raise LeaseLost()
         if self.cancel_requested:
             raise JobCancelled()
-        if time.monotonic() - self.started > int(self.job["timeout_seconds"]):
+        if self.worker.queue.clock() - self.job["started_at"] > int(self.job["timeout_seconds"]):
             raise JobTimedOut(f"Job exceeded {self.job['timeout_seconds']}s")
 
     def progress(self, stage: str, agent: str | None = None) -> None:
         self.check()
         self.worker.runs.record_progress(self.run_id, stage, agent)
+
+    def wait(self, seconds: float) -> None:
+        """End this turn; the job starts again after that time, or as soon as it is woken (``JobQueue.wake``)."""
+        self.check()
+        raise NotYet(seconds)
 
 
 Handler = Callable[[JobContext], None]
@@ -135,7 +146,7 @@ class Worker:
         elif run["state"] != working:
             self.queue.fail(job["id"], self.worker_id, f"Run is {run['state']}, expected {start_from}", retry=False)
             return
-        else:
+        elif not job["resumed"]:
             self.runs.record_progress(run_id, f"Retrying ({kind}, attempt {job['attempts']})")
 
         ctx = JobContext(self, job)
@@ -149,10 +160,14 @@ class Worker:
         except LeaseLost:
             log.warning("job %s: lease lost, leaving it to the new owner", job["id"])
             return
+        except NotYet as exc:
+            if not self.queue.put_back(job["id"], self.worker_id, exc.seconds):  # cancelled just now, or another worker's
+                status = self.queue.heartbeat(job["id"], self.worker_id, self.lease_seconds)
+                if status["owned"] and status["cancel_requested"]:
+                    self._cancel(job)
+            return
         except JobCancelled:
-            with ledger.transaction(self.store.engine) as conn:
-                self.queue.cancel(job["id"], self.worker_id, conn=conn)
-                self._transition_quiet(run_id, rs.CANCELLED, "cancelled on request", conn=conn)
+            self._cancel(job)
             return
         except JobTimedOut as exc:
             self.queue.fail(job["id"], self.worker_id, str(exc), retry=False)
@@ -168,6 +183,11 @@ class Worker:
             beat.join(timeout=5)
 
         self._settle(job)
+
+    def _cancel(self, job: dict[str, Any]) -> None:
+        with ledger.transaction(self.store.engine) as conn:
+            self.queue.cancel(job["id"], self.worker_id, conn=conn)
+            self._transition_quiet(job["run_id"], rs.CANCELLED, "cancelled on request", conn=conn)
 
     def _heartbeat(self, ctx: JobContext, stop: threading.Event) -> None:
         interval = max(self.lease_seconds / 3.0, 0.05)
@@ -224,7 +244,8 @@ class Worker:
         if train is None:
             return rs.FAILED, "No training replay was recorded"
         if not self._train_passed(kind, train):
-            return rs.FAILED, (
+            web = json.loads(train["report_json"]).get("web_server") or {"ok": True}
+            return rs.FAILED, ("" if web["ok"] else f"The web server is wrong: {web['problem']['observed_divergence'][:500]} ") + (
                 f"Training replay {train['status']}: {train['migration_bug_count']} migration bugs, "
                 f"{train['db_row_mismatch_count']} DB row diffs, {train['regulatory_conflict_count']} regulatory conflicts"
             )
