@@ -17,7 +17,8 @@ token. Never edit EquivGate's own files, install packages, or use the network fo
 1. `python3 <skill>/scripts/equivgate.py tasks --out tasks` — writes one folder per task:
    `tasks/<id>/BRIEF.md` (the exact brief, interface and module map) and `tasks/<id>/_legacy/...`.
    Read the printed summary. If `loop` is `loop2`, rules were approved: read `rule_note`; only change what the
-   rules change, and start from the files you submitted before (in `candidate/`).
+   rules change, and start from the files you submitted before (in `candidate/`). Check every task unchanged first:
+   one that passes stays as it is. A rule changes a default; a value that a caller passes is still followed.
 2. Plan: one child thread per task. Task ownership is disjoint by construction, so children never touch the
    same file. Write the plan with `create_plan` only if the user asked to review it first.
 3. Spawn each child with `warp` `op: spawn`, `cwd: <absolute path of tasks/<id>>`, and a prompt that is

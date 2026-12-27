@@ -36,16 +36,15 @@ OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', s
 SECOND = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='release-approver')}"}
 
 _MOD_STORAGE = """
-from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_EVEN
 
 CENT = Decimal("0.01")
 KIB_DIV = Decimal("1000")
-__ROUND_CONST__ = __ROUND_MODE__
 
 
 def round_kb(content_bytes: int) -> Decimal:
     safe = max(0, int(content_bytes))
-    return (Decimal(safe) / KIB_DIV).quantize(CENT, rounding=__ROUND_CONST__)
+    return (Decimal(safe) / KIB_DIV).quantize(CENT, rounding=ROUND_HALF_EVEN)
 
 
 def format_kb(val: Decimal) -> str:
@@ -267,7 +266,7 @@ def _reject(conn, event: dict, workspace_id: str, page_id: str, role: str, reaso
     return outcome
 
 
-def execute_modern_notion_action(event: dict, db_path: str) -> dict:
+def execute_modern_notion_action(event: dict, db_path: str, trash_retention_days: int = TRASH_RETENTION_DAYS) -> dict:
     event_id = str(event["event_id"])
     page_id = str(event["page_id"])
     action = str(event["action"])
@@ -304,7 +303,7 @@ def execute_modern_notion_action(event: dict, db_path: str) -> dict:
             return outcome
 
         if action == "RESTORE_PAGE":
-            ok, reason = evaluate_restore(page, TRASH_RETENTION_DAYS)
+            ok, reason = evaluate_restore(page, trash_retention_days)
             if not ok:
                 return _reject(conn, event, workspace_id, page_id, eff_role, reason)
             update_page_state(
@@ -341,7 +340,7 @@ def execute_modern_notion_action(event: dict, db_path: str) -> dict:
             new_guests = int(workspace["guest_count"]) + (1 if existing is None and is_guest == 1 else 0)
             next_public = (
                 (1 if event["public_access"] else 0)
-                if "public_access" in event and event["public_access"] is not None
+                if "public_access" in event
                 else page["public_access"]
             )
             update_page_state(
@@ -394,7 +393,7 @@ def execute_modern_notion_action(event: dict, db_path: str) -> dict:
         kb_str = format_kb(kb_delta)
         next_locked = (
             (1 if event["lock_page"] else 0)
-            if "lock_page" in event and event["lock_page"] is not None
+            if "lock_page" in event  # the web server always sends it, so there a missing one unlocks the page
             else page["is_locked"]
         )
         update_page_state(
@@ -418,16 +417,11 @@ def execute_modern_notion_action(event: dict, db_path: str) -> dict:
 """
 
 
-def _make_bundle(retention_days: int, rounding_mode: str = "ROUND_HALF_EVEN") -> dict[str, str]:
-    storage = (
-        _MOD_STORAGE
-        .replace("__ROUND_CONST__", "ROUND_MODE")
-        .replace("__ROUND_MODE__", rounding_mode)
-    )
+def _make_bundle(retention_days: int) -> dict[str, str]:
     entry = _MOD_ENTRY.replace("__RETENTION_DAYS__", str(retention_days))
     return {
         "modern_notion/__init__.py": "",
-        "modern_notion/storage_math.py": storage,
+        "modern_notion/storage_math.py": _MOD_STORAGE,
         "modern_notion/permissions.py": _MOD_PERMISSIONS,
         "modern_notion/retention.py": _MOD_RETENTION,
         "modern_notion/quota.py": _MOD_QUOTA,
@@ -438,9 +432,10 @@ def _make_bundle(retention_days: int, rounding_mode: str = "ROUND_HALF_EVEN") ->
 
 WEB_SERVER = {"modern_notion_app.py": NOTION_PORT["modern_notion_app.py"],
               **AppSpec.from_project(load_project(ROOT_DIR / NOTION_PROJECT)).assets()}
-BUNDLE_15D = {**_make_bundle(15, "ROUND_HALF_EVEN"), **WEB_SERVER}
-BUNDLE_30D = {**_make_bundle(30, "ROUND_HALF_EVEN"), **WEB_SERVER}
-BUNDLE_HALF_UP_15D = {**_make_bundle(15, "ROUND_HALF_UP"), **WEB_SERVER}
+BUNDLE_15D = {**_make_bundle(15), **WEB_SERVER}
+BUNDLE_30D = {**_make_bundle(30), **WEB_SERVER}
+# Refuses the block that reaches the limit exactly, which no known case or browser request does.
+BUNDLE_QUOTA_BUG_15D = {**BUNDLE_15D, "modern_notion/quota.py": _MOD_QUOTA.replace("> FREE_BLOCK_LIMIT", ">= FREE_BLOCK_LIMIT")}
 
 
 @pytest.fixture()
@@ -530,9 +525,9 @@ def test_notion_plugin_passes_end_to_end_node_legacy_to_python_bundle(client: Te
     assert client.get("/api/ledger/verify", headers=ENGINEER).json()["ok"] is True
 
 
-def test_notion_holdout_catches_half_up_storage_rounding_bug_training_missed(client: TestClient) -> None:
+def test_notion_holdout_catches_a_quota_bug_training_missed(client: TestClient) -> None:
     run_id = client.post("/api/runs/start", json={"mode": "SHADOW"}, headers=ENGINEER).json()["run_id"]
-    assert Worker(generator(BUNDLE_HALF_UP_15D, BUNDLE_30D)).run_once()
+    assert Worker(generator(BUNDLE_QUOTA_BUG_15D, BUNDLE_30D)).run_once()
     status = client.get(f"/api/runs/{run_id}/status", headers=ENGINEER).json()
     train = latest_replay(status["replay_runs"], "train")
     assert train["migration_bug_count"] == 0

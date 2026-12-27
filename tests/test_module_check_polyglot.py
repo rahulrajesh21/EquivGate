@@ -279,6 +279,11 @@ APP = "modern_notion_app.py"
 
 @pytest.mark.parametrize("change, says", [
     ({APP: None}, "The code has no modern_notion_app.py"),
+    # Each side is right on its own: the known cases never choose another retention than the default.
+    ({"modern_notion_engine.py": ("retention_days = int(trash_retention_days)", "retention_days = 15")}, "comes from modern_notion_engine.py"),
+    ({"modern_notion/storage_math.py": ("if rem > 5 or (rem == 5 and hundredths % 2 != 0):", "if rem >= 5:")}, "2.05"),
+    ({"modern_notion_engine.py": ("db_path, trash_retention_days=TRASH_RETENTION_DAYS):", "db_path):\n    trash_retention_days = 15")},
+     "unexpected keyword argument"),
     ({APP: ('".css": "text/css; charset=utf-8"', '".css": "text/css"')}, "text/css"),
     ({APP: ("import json", "import json, no_such_module")}, "no_such_module"),
     ({APP: ('if __name__ == "__main__":', 'if __name__ == "never":')}, "did not start"),
@@ -307,14 +312,15 @@ def test_a_run_whose_web_server_is_wrong_is_not_certified(monkeypatch: pytest.Mo
     assert "The web server is wrong" in RunStore().get(run_id)["error"]
 
 
-def test_notion_holdout_catches_half_up_kb_trap_after_every_module_passes_training(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_notion_holdout_catches_a_quota_bug_after_every_module_passes_training(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
     reset_demo_state()
     ext.reset_caches()
     client = TestClient(app)
     run_id = start(client)
-    buggy = planted(NOTION_PORT, {"modern_notion/storage_math.py": (
-        "if rem > 5 or (rem == 5 and hundredths % 2 != 0):", "if rem >= 5:")})
+    # Refuses the block that reaches the limit exactly, which no known case or browser request does.
+    buggy = planted(NOTION_PORT, {"modern_notion/quota.py": (
+        "int(block_delta) > FREE_BLOCK_LIMIT", "int(block_delta) >= FREE_BLOCK_LIMIT")})
     assert submit(client, run_id, generator_headers(client, run_id), buggy, rs.GENERATING) == rs.FAILED
     assert "Holdout replay failed" in RunStore().get(run_id)["error"]
 
