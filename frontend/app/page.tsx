@@ -7,8 +7,8 @@ import { DiffInspector } from "@/components/DiffInspector";
 import { EquivalenceMeter } from "@/components/EquivalenceMeter";
 import { Sidebar, TopBar } from "@/components/Shell";
 import { Notice } from "@/components/ui";
-import { SwarmPanel } from "@/components/swarm/SwarmPanel";
 import { VirtualLedgerPanel } from "@/components/VirtualLedgerPanel";
+import { WebAppBar } from "@/components/webapp/WebAppBar";
 import {
   ApiError,
   commitCutover,
@@ -21,7 +21,6 @@ import {
   startRun,
   submitRuleApproval,
   fetchProject,
-  fetchSwarmBoard,
 } from "@/lib/api";
 import type {
   CutoverCertificateResponse,
@@ -30,7 +29,6 @@ import type {
   ProjectInfo,
   ReplayReport,
   RoleKey,
-  RunGenerator,
   RunStatusResponse,
   RunSummary,
   RuntimeMode,
@@ -40,9 +38,6 @@ export default function HomePage() {
   const [tokens, setTokens] = useState<DemoTokensResponse | null>(null);
   const [activeRole, setActiveRole] = useState<RoleKey>("engineer");
   const [mode, setMode] = useState<RuntimeMode>("SHADOW");
-  const [generator, setGenerator] = useState<RunGenerator>("agent");
-  const [maxWorkers, setMaxWorkers] = useState(4);
-  const [runGenerator, setRunGenerator] = useState<RunGenerator | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [runStatus, setRunStatus] = useState<RunStatusResponse | null>(null);
   const [modernFiles, setModernFiles] = useState<ModernCodeResponse | null>(null);
@@ -78,16 +73,15 @@ export default function HomePage() {
       });
   }, []);
 
-  // Open a run from the address bar (?run=<id>), so a swarm board can be shared, reopened and replayed.
+  // Open a run from the address bar (?run=<id>), so it can be shared and reopened.
   useEffect(() => {
     if (!activeToken || runId) return;
     const linked = new URLSearchParams(window.location.search).get("run");
     if (!linked) return;
-    Promise.all([fetchRunStatus(linked, activeToken), fetchSwarmBoard(linked, activeToken, 0)])
-      .then(([status, board]) => {
+    fetchRunStatus(linked, activeToken)
+      .then((status) => {
         setRunId(linked);
         setRunStatus(status);
-        setRunGenerator(board.messages.length > 0 ? "swarm" : "agent");
       })
       .catch((err) => setBackendError(`Could not open run ${linked}: ${err instanceof Error ? err.message : String(err)}`));
   }, [activeToken, runId]);
@@ -122,9 +116,8 @@ export default function HomePage() {
     setCommitFeedback(null);
     setBackendError(null);
     try {
-      const res = await startRun(activeToken, mode, { generator, maxWorkers });
+      const res = await startRun(activeToken, mode);
       setRunId(res.run_id);
-      setRunGenerator(res.generator ?? generator);
       window.history.replaceState(null, "", `?run=${encodeURIComponent(res.run_id)}`);
       const status = await fetchRunStatus(res.run_id, activeToken);
       setRunStatus(status);
@@ -144,7 +137,6 @@ export default function HomePage() {
     try {
       await resetDemo(activeToken);
       setRunId(null);
-      setRunGenerator(null);
       window.history.replaceState(null, "", window.location.pathname);
       setRunStatus(null);
       setModernFiles(null);
@@ -240,7 +232,6 @@ export default function HomePage() {
       stopped = true;
     };
   }, [activeToken, runId, runState]);
-  const showSwarm = Boolean(runId) && runGenerator === "swarm";
 
   return (
     <div className="flex min-h-screen flex-col bg-app text-fg lg:flex-row">
@@ -253,7 +244,6 @@ export default function HomePage() {
         }}
         project={project}
         approvedRules={approvedRules}
-        hasSwarm={showSwarm}
         runs={pastRuns}
         runsError={pastRunsError}
         currentRunId={runId}
@@ -267,10 +257,6 @@ export default function HomePage() {
           runState={runState}
           mode={mode}
           onModeChange={setMode}
-          generator={generator}
-          onGeneratorChange={setGenerator}
-          maxWorkers={maxWorkers}
-          onMaxWorkersChange={setMaxWorkers}
           isRunning={isRunning}
           canStart={Boolean(tokens)}
           onStartRun={handleStartRun}
@@ -284,16 +270,8 @@ export default function HomePage() {
 
         <main className="grid flex-1 grid-cols-1 gap-3 p-3 xl:grid-cols-[minmax(0,1fr)_340px]">
           <div className="flex min-w-0 flex-col gap-3">
-            {showSwarm && runId && (
-              <div id="swarm" className="scroll-mt-14">
-                <SwarmPanel
-                  key={runId}
-                  runId={runId}
-                  token={activeToken}
-                  // Loop 1 (generating) and Loop 2 (approved, verifying): the swarm posts in both.
-                  live={!runStatus || ["CREATED", "GENERATING", "APPROVED", "VERIFYING"].includes(runStatus.meta?.state ?? "CREATED")}
-                />
-              </div>
+            {runId && activeToken && modernFiles?.exists && (
+              <WebAppBar key={`${runId}:${modernFiles.sha256}`} runId={runId} token={activeToken} />
             )}
             <div id="approvals" className="scroll-mt-14">
               <ComplianceGateCard

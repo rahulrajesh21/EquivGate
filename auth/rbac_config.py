@@ -41,10 +41,7 @@ EQUIVGATE_SCOPE_MAPPINGS: dict[str, list[str]] = {
 }
 
 EQUIVGATE_EXCLUDED_PATHS: list[str] = [
-    "/",
     "/health",
-    "/info",
-    "/config",
     "/docs",
     "/redoc",
     "/openapi.json",

@@ -7,11 +7,9 @@ import type {
   ModernCodeResponse,
   ProjectInfo,
   RuleDecision,
-  RunGenerator,
   RunStatusResponse,
   RunSummary,
   RuntimeMode,
-  SwarmBoardResponse,
   WorkspaceAppInfo,
   WorkspaceAppLaunch,
 } from "./types";
@@ -27,6 +25,18 @@ export class ApiError extends Error {
     this.status = status;
     this.body = body;
   }
+}
+
+/** What went wrong, in the server's own words where it gave any. */
+export function errorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    try {
+      return String(JSON.parse(err.body).detail ?? err.body);
+    } catch {
+      return err.body;
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 async function requestJson<T>(path: string, token?: string, init?: RequestInit): Promise<T> {
@@ -52,29 +62,9 @@ export async function fetchDemoTokens(): Promise<DemoTokensResponse> {
   return requestJson<DemoTokensResponse>("/api/auth/demo-tokens");
 }
 
-export async function startRun(
-  token: string,
-  mode: RuntimeMode,
-  options: { runId?: string; generator?: RunGenerator; maxWorkers?: number } = {}
-): Promise<{ ok: boolean; run_id: string; status: string; mode: string; generator: RunGenerator }> {
-  const { runId, generator = "agent", maxWorkers } = options;
-  return requestJson("/api/runs/start", token, {
-    method: "POST",
-    body: JSON.stringify({
-      mode,
-      generator,
-      ...(runId ? { run_id: runId } : {}),
-      ...(generator === "swarm" && maxWorkers ? { max_workers: maxWorkers } : {}),
-    }),
-  });
-}
-
-/** The swarm's activity board, for humans: posts after `after` plus the current task cards. */
-export async function fetchSwarmBoard(runId: string, token: string, after = 0): Promise<SwarmBoardResponse> {
-  return requestJson<SwarmBoardResponse>(
-    `/api/swarm/${encodeURIComponent(runId)}/board?after=${after}`,
-    token
-  );
+/** Starts a run; its code then comes from River Pilot, through the generator endpoints. */
+export async function startRun(token: string, mode: RuntimeMode): Promise<{ run_id: string }> {
+  return requestJson("/api/runs/start", token, { method: "POST", body: JSON.stringify({ mode }) });
 }
 
 export async function fetchWorkspaceApp(runId: string, token: string): Promise<WorkspaceAppInfo> {

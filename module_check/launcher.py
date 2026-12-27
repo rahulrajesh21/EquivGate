@@ -1,7 +1,6 @@
 """Run a migrated web app from its run workspace, next to the legacy app, each on its own copy of the database.
 
-The console's "Run side by side" button uses this (dev only), and so does the browser smoke check after
-integration. The modern server is started through the contract every web-app task must keep,
+The console's "Run side by side" button uses this (dev only). The modern server is started through the contract every web-app task must keep,
 ``serve(port, db_path, web_dir)``; the legacy one through ``createServer(dbPath)``, as the recorder does.
 Environment variables the legacy server reads (its port and database path) are left out of both children,
 so the ports and databases chosen here always win.
@@ -26,7 +25,7 @@ from typing import Any
 
 from control.candidates import WORKSPACE_ROOT
 from engine.plugins import _find_node as find_node
-from swarm.webapp import AppSpec
+from module_check.webapp import AppSpec
 
 START_TIMEOUT = 15.0
 MAX_RUNNING = 3  # side-by-side launches at once; the oldest is stopped first

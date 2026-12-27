@@ -2,12 +2,30 @@
 
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { fetchDemoTokens, fetchWorkspaceApp, startWorkspaceApp, stopWorkspaceApp } from "@/lib/api";
-import type { WorkspaceAppInfo } from "@/lib/types";
-import { Button } from "../ui";
-import { errorText, Frame } from "./LiveAppBar";
+import { errorText, fetchDemoTokens, fetchWorkspaceApp, startWorkspaceApp, stopWorkspaceApp } from "@/lib/api";
+import type { WorkspaceAppInfo, WorkspaceAppServer } from "@/lib/types";
+import { Button, cx } from "../ui";
 
-/** Full-tab view of a run's legacy and migrated apps, opened from the console's "Open in new tab". */
+function Frame({ label, server, tone }: { label: string; server: WorkspaceAppServer; tone: string }) {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-line first:border-r">
+      <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-3 py-1.5 text-[12px]">
+        <span className="flex items-center gap-2">
+          <span className={cx("h-1.5 w-1.5 rounded-full", server.alive ? tone : "bg-st-urgent")} />
+          <span className="font-medium text-fg">{label}</span>
+          <span className="font-mono text-fg-3">:{server.port}</span>
+          {!server.alive && <span className="text-st-urgent">stopped</span>}
+        </span>
+        <a href={server.url} target="_blank" rel="noreferrer" className="text-fg-3 hover:text-fg">
+          Open in a tab ↗
+        </a>
+      </div>
+      <iframe title={label} src={server.url} className="min-h-0 w-full flex-1 bg-white" />
+    </div>
+  );
+}
+
+/** Full-tab view of a run's legacy and migrated apps, opened from the console's Web app bar. */
 export function SideBySideView() {
   const runId = useSearchParams().get("run");
   const [token, setToken] = useState<string | null>(null);
@@ -96,8 +114,8 @@ export function SideBySideView() {
       {error && <div className="border-b border-line px-4 py-2 text-[12px] whitespace-pre-wrap text-st-urgent">{error}</div>}
       {launch ? (
         <div className="flex min-h-0 flex-1">
-          <Frame label="Legacy" server={launch.legacy} tone="bg-fg-3" fill />
-          <Frame label={`Migrated · ${info?.modern_module ?? "Python"}`} server={launch.modern} tone="bg-st-done" fill />
+          <Frame label="Legacy" server={launch.legacy} tone="bg-fg-3" />
+          <Frame label={`Migrated · ${info?.modern_module ?? "Python"}`} server={launch.modern} tone="bg-st-done" />
         </div>
       ) : (
         <p className="p-6 text-[13px] text-fg-3">

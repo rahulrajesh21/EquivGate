@@ -45,10 +45,6 @@ class LeaseLost(Exception):
     """Another worker reclaimed this job; stop without touching state."""
 
 
-class GeneratorStopped(Exception):
-    """The generator gave up for a reason a retry would not change (e.g. tasks escalated for human review)."""
-
-
 class JobContext:
     """What a handler can see and do: its run, its payload, progress reports and stop checks."""
 
@@ -158,7 +154,7 @@ class Worker:
                 self.queue.cancel(job["id"], self.worker_id, conn=conn)
                 self._transition_quiet(run_id, rs.CANCELLED, "cancelled on request", conn=conn)
             return
-        except (JobTimedOut, GeneratorStopped) as exc:
+        except JobTimedOut as exc:
             self.queue.fail(job["id"], self.worker_id, str(exc), retry=False)
             self._fail_run(run_id, str(exc))
             return
@@ -301,7 +297,7 @@ def main() -> None:
 
     load_dotenv(override=True)
     logging.basicConfig(level=logging.INFO)
-    from agno_core.jobs import build_job_handlers
+    from control.jobs import build_job_handlers
 
     count = int(os.getenv("EQUIVGATE_WORKER_CONCURRENCY") or "2")
     stop = threading.Event()

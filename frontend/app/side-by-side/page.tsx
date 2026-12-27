@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { SideBySideView } from "@/components/swarm/SideBySideView";
+import { SideBySideView } from "@/components/webapp/SideBySideView";
 
 export const metadata: Metadata = {
   title: "Side by side | EquivGate",

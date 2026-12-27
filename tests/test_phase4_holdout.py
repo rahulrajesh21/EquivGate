@@ -10,16 +10,15 @@ import os
 import shutil
 import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from agno_core.workflow import run_replay_step
 from app import app
 from auth.jwt_tokens import mint_persona_token
 from control import db
+from control import external as ext
 from control import runs as rs
 from control.candidates import CandidateRegistry
 from control.runs import RunStore
@@ -137,12 +136,17 @@ def test_honest_candidate_passes_both_and_is_certified(client: TestClient) -> No
 
 def test_generator_feedback_contains_training_cases_only(client: TestClient) -> None:
     run_id = _start(client)
-    CandidateRegistry().submit(run_id, ENGINE_15D.replace('"LATE_FILING_15D"', '"LATE"'), source="test")
+    wrong = ENGINE_15D.replace('"LATE_FILING_15D"', '"LATE"')
+    RunStore().transition(run_id, rs.GENERATING, "test", "waiting for code")
+    CandidateRegistry().submit(run_id, wrong, source="test")
     replay_latest_candidate(run_id, False, split="holdout")  # a holdout result exists for this candidate...
-    ctx = SimpleNamespace(session_state={"run_id": run_id, "apply_approved_rules": False})
-    feedback = run_replay_step(None, run_context=ctx).content  # ...but feedback replays training only
-    data = json.loads(feedback)
-    assert data["split"] == "train" and data["migration_bug_count"] > 0
+    replay_latest_candidate(run_id, False)
+    # ...but both things the generator can ask for show training only
+    check = ext.check_candidate(run_id, {load_project().candidate.filename: wrong})
+    progress = ext.progress(run_id)
+    assert check["replay"]["migration_bug_count"] > 0 and progress["latest_training_replay"]["migration_bug_count"] > 0
+    assert progress["holdout_replays"] == 1
+    feedback = json.dumps([check, progress])
     holdout_ids = {c["claim_id"] for c in load_cases(pinned_inputs(db.get_engine(), run_id), "holdout")}
     assert not any(cid in feedback for cid in holdout_ids)
     assert "HX-" not in feedback and "_case" not in feedback

@@ -21,10 +21,9 @@ MIN_KEY_BYTES = 32
 _CACHED_JWT_KEY: str | None = None
 
 PERSONA_SCOPES: dict[str, list[str]] = {
-    "engineer": ["workflows:run", "agents:run", "replay:read"],
+    "engineer": ["workflows:run", "replay:read"],
     "compliance_officer": [
         "workflows:run",
-        "agents:run",
         "replay:read",
         "compliance:approve",
         "cutover:commit",

@@ -1,27 +1,24 @@
-"""The Coordinator's analysis: split the migration into independent, non-overlapping tasks.
+"""Split a migration into independent, non-overlapping tasks: one per legacy module.
 
 For a Python legacy system each legacy module becomes one task (its modern path comes from the
 project's ``systems.candidate.layout``, when given). A task's contract is the legacy module's
 interface: the public functions and constants it defines plus every name another legacy module
 imports from it. Because each modern module must keep that interface, any one of them can be
-verified on its own by swapping it into the legacy system (swarm/verifier.py), so tasks never wait
-on each other and never share a file.
+verified on its own by swapping it into the legacy system (module_check/verifier.py), so tasks never
+wait on each other and never share a file.
 
 A Java or JavaScript legacy system is split the same way, one task per source file, with the interface
-read from the source (swarm/polyglot.py) under Python names. Those modules are verified against recorded
-legacy calls instead of by swapping them in. Any other legacy system becomes a single task that writes
-the whole candidate and is verified as a whole.
+read from the source (module_check/polyglot.py) under Python names. Those modules are verified against
+recorded legacy calls instead of by swapping them in. Any other legacy system becomes a single task that
+writes the whole candidate and is verified as a whole.
 
-The number of workers is the number of tasks, capped at ``max_workers``; tasks are spread over the
-workers by legacy size (largest first, to the least-loaded worker). There is one Verifier per two
-Workers.
+Who ports which task is the generator's decision (control/external.py, ``propose_split``).
 """
 
 from __future__ import annotations
 
 import ast
 import importlib.util
-import math
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -29,9 +26,9 @@ from typing import Any
 from control.candidates import CandidateRejected, module_name, normalize_path
 from engine.plugins import PythonFunctionSystem
 from engine.project import Project
-from swarm import protocol as p
-from swarm import webapp
-from swarm.polyglot import LegacyCodebase, describe, language_of, module_file_name, python_name
+from module_check import tasks as p
+from module_check import webapp
+from module_check.polyglot import LegacyCodebase, describe, language_of, module_file_name, python_name
 
 
 class PlanError(ValueError):
@@ -41,31 +38,13 @@ class PlanError(ValueError):
 @dataclass
 class Plan:
     tasks: list[p.Task]
-    workers: list[str]
-    verifiers: list[str]
     mode: str  # module | whole
-    max_workers: int
     module_map: list[dict[str, Any]] = field(default_factory=list)
-    rationale: str = ""
     language: str = "python"  # the legacy system's language
-
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "mode": self.mode,
-            "language": self.language,
-            "max_workers": self.max_workers,
-            "workers": self.workers,
-            "verifiers": self.verifiers,
-            "pairing": {t.worker: t.verifier for t in self.tasks},
-            "tasks": [{"id": t.id, "title": t.title, "worker": t.worker, "verifier": t.verifier,
-                       "legacy_files": list(t.legacy_files), "owned_files": list(t.owned_files)} for t in self.tasks],
-            "module_map": self.module_map,
-            "rationale": self.rationale,
-        }
 
 
 def assert_disjoint(tasks: list[p.Task]) -> None:
-    """Parallel workers must never write the same file."""
+    """Two tasks must never write the same file."""
     owner: dict[str, str] = {}
     for task in tasks:
         for path in task.owned_files:
@@ -137,17 +116,6 @@ def _entry_rel(project: Project, code_dir: Path) -> str:
     return Path(spec.origin).resolve().relative_to(code_dir.resolve()).as_posix()
 
 
-def _assign_workers(sizes: list[tuple[str, int]], n_workers: int) -> dict[str, int]:
-    """Largest task first, each to the least-loaded worker (ties to the lowest number)."""
-    load = [0] * n_workers
-    owner: dict[str, int] = {}
-    for task_id, size in sorted(sizes, key=lambda s: (-s[1], s[0])):
-        k = min(range(n_workers), key=lambda i: (load[i], i))
-        owner[task_id] = k + 1
-        load[k] += max(size, 1)
-    return owner
-
-
 def _check_path(path: str) -> str:
     try:
         return normalize_path(path)
@@ -155,20 +123,19 @@ def _check_path(path: str) -> str:
         raise PlanError(str(exc)) from exc
 
 
-def plan_migration(project: Project, max_workers: int = p.DEFAULT_MAX_WORKERS) -> Plan:
-    max_workers = max(1, min(int(max_workers), p.HARD_MAX_WORKERS))
+def plan_migration(project: Project) -> Plan:
     contract = project.candidate
     layout = {str(item["legacy"]): str(item["modern"]) for item in contract.layout
               if item.get("legacy") and item.get("modern")}
     code_dir = getattr(project.legacy, "code_dir", None)
     if isinstance(project.legacy, PythonFunctionSystem) and code_dir:
-        return _plan_modules(project, Path(code_dir), layout, max_workers)
+        return _plan_modules(project, Path(code_dir), layout)
     if language_of(project.legacy) != "python" and code_dir:
-        return _plan_bridged(project, describe(project.legacy), layout, max_workers)
-    return _plan_whole(project, layout, max_workers)
+        return _plan_bridged(project, describe(project.legacy), layout)
+    return _plan_whole(project, layout)
 
 
-def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_workers: int) -> Plan:
+def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str]) -> Plan:
     contract = project.candidate
     legacy = project.legacy
     assert isinstance(legacy, PythonFunctionSystem)
@@ -211,15 +178,11 @@ def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_
 
     ordered = [rel for rel in layout if rel in sources] + sorted(r for r in sources if r not in layout)
     ordered = [r for r in ordered if r != entry_rel] + [entry_rel]  # the entry module last: it ties the rest together
-    n_workers = max(1, min(max_workers, len(ordered)))
     ids = {rel: f"T{i}" for i, rel in enumerate(ordered, 1)}
-    sizes = [(ids[rel], len(sources[rel].splitlines())) for rel in ordered]
-    owner = _assign_workers(sizes, n_workers)
 
     tasks = []
     for rel in ordered:
         tid = ids[rel]
-        worker_n = owner[tid]
         iface = interfaces[rel]
         is_entry = rel == entry_rel
         task_contract: dict[str, Any] = {
@@ -247,24 +210,13 @@ def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_
             kind="module",
             is_entry=is_entry,
             contract=task_contract,
-            worker=p.worker_name(worker_n),
-            verifier=p.verifier_name(p.paired_verifier(worker_n)),
             legacy_lines=len(sources[rel].splitlines()),
         ))
     assert_disjoint(tasks)
-    workers = [p.worker_name(i) for i in range(1, n_workers + 1)]
-    verifiers = [p.verifier_name(i) for i in range(1, math.ceil(n_workers / 2) + 1)]
-    total_lines = sum(t.legacy_lines for t in tasks)
-    rationale = (
-        f"{len(tasks)} independent module tasks ({total_lines} legacy lines). Each modern module keeps its legacy "
-        f"module's interface, so each is verified alone by swapping it into the legacy system. "
-        f"{n_workers} worker(s) (cap {max_workers}), balanced by legacy size; {len(verifiers)} verifier(s), "
-        f"one per two workers."
-    )
-    return Plan(tasks, workers, verifiers, "module", max_workers, module_map, rationale)
+    return Plan(tasks, "module", module_map)
 
 
-def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str], max_workers: int) -> Plan:
+def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]) -> Plan:
     """One task per legacy source file of a non-Python system; each keeps its file's interface under Python names."""
     contract = project.candidate
     legacy = project.legacy
@@ -313,12 +265,10 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
 
     ordered = [rel for rel in layout if rel in code.sources] + sorted(r for r in code.sources if r not in layout)
     ordered = [r for r in ordered if r != code.entry_rel] + [code.entry_rel]
-    n_workers = max(1, min(max_workers, len(ordered)))
     ids = {rel: f"T{i}" for i, rel in enumerate(ordered, 1)}
-    owner = _assign_workers([(ids[rel], len(code.sources[rel].splitlines())) for rel in ordered], n_workers)
     tasks = []
     for rel in ordered:
-        iface, worker_n, is_entry = interfaces[rel], owner[ids[rel]], rel == code.entry_rel
+        iface, is_entry = interfaces[rel], rel == code.entry_rel
         task_contract: dict[str, Any] = {
             "language": code.language,
             "required_names": iface["required_names"],
@@ -340,49 +290,30 @@ def _plan_bridged(project: Project, code: LegacyCodebase, layout: dict[str, str]
                       + (" (the legacy options become keyword arguments with those defaults; callers such as the "
                          "web server pass them explicitly, and the verifier checks both ways)" if params else "")
                       + ". Open the database at "
-                      f"the state path with sqlite3 (using sqlite3.Row for dict-like rows, or call the store module's "
-                      f"opener if the legacy code does) and pass the connection where the legacy code passes its "
-                      f"database handle."),
+                      "the state path with sqlite3 (using sqlite3.Row for dict-like rows, or call the store module's "
+                      "opener if the legacy code does) and pass the connection where the legacy code passes its "
+                      "database handle."),
             )
         tasks.append(p.Task(
             id=ids[rel], title=f"Port {rel} -> {modern_of[rel]}", legacy_files=(rel,), owned_files=(modern_of[rel],),
-            kind="module", is_entry=is_entry, contract=task_contract, worker=p.worker_name(worker_n),
-            verifier=p.verifier_name(p.paired_verifier(worker_n)), legacy_lines=len(code.sources[rel].splitlines()),
+            kind="module", is_entry=is_entry, contract=task_contract,
+            legacy_lines=len(code.sources[rel].splitlines()),
         ))
     if app is not None:
         server_lines = len(app.server.read_text(encoding="utf-8").splitlines())
-        load = {w: 0 for w in range(1, n_workers + 1)}
-        for t in tasks:
-            load[int(t.worker.rsplit("-", 1)[1])] += t.legacy_lines
-        worker_n = min(load, key=lambda w: (load[w], w))
         tasks.append(p.Task(
             id=f"T{len(tasks) + 1}", title=f"Port {app.legacy_key} -> {app.modern} (serves the frontend)",
             legacy_files=(app.legacy_key,), owned_files=(app.modern,), kind="module", is_entry=False,
             contract={"language": code.language, "module_map": module_map, "name_map": {},
                       **webapp.task_contract(app, module_name(contract.filename), contract.entrypoint,
                                              entry_signature, code.entry_function)},
-            worker=p.worker_name(worker_n), verifier=p.verifier_name(p.paired_verifier(worker_n)),
             legacy_lines=server_lines,
         ))
     assert_disjoint(tasks)
-    workers = [p.worker_name(i) for i in range(1, n_workers + 1)]
-    verifiers = [p.verifier_name(i) for i in range(1, math.ceil(n_workers / 2) + 1)]
-    total_lines = sum(t.legacy_lines for t in tasks)
-    rationale = (
-        f"{len(tasks)} independent module tasks ({code.language} -> Python, {total_lines} legacy lines), one per "
-        f"legacy source file. Each Python module keeps its file's interface under Python names. It is verified "
-        f"alone against the calls the legacy system made into that file, with every other module stubbed by its "
-        f"recorded answers. {n_workers} worker(s) (cap {max_workers}), balanced by legacy size; "
-        f"{len(verifiers)} verifier(s), one per two workers."
-        + (f" The web server {app.legacy_key} is ported too ({app.modern}); it is checked on "
-           f"{len(app.requests)} browser requests against the legacy server, and the frontend "
-           f"({len(app.assets())} files) is carried into the workspace under {app.static}/ unchanged."
-           if app is not None else "")
-    )
-    return Plan(tasks, workers, verifiers, "module", max_workers, module_map, rationale, code.language)
+    return Plan(tasks, "module", module_map, code.language)
 
 
-def _plan_whole(project: Project, layout: dict[str, str], max_workers: int) -> Plan:
+def _plan_whole(project: Project, layout: dict[str, str]) -> Plan:
     contract = project.candidate
     legacy = project.legacy
     code_dir = Path(getattr(legacy, "code_dir", "") or ".")
@@ -409,12 +340,17 @@ def _plan_whole(project: Project, layout: dict[str, str], max_workers: int) -> P
             "note": "The legacy system cannot have single modules swapped out, so this task writes the whole "
                     "candidate and is verified against the legacy system as a whole.",
         },
-        worker=p.worker_name(1),
-        verifier=p.verifier_name(1),
         legacy_lines=lines,
     )
-    rationale = (
-        f"The legacy system ({type(legacy).__name__}, {len(legacy_files)} files, {lines} lines) cannot have single "
-        f"modules swapped out for verification, so it is one task for one worker (cap {max_workers}) and one verifier."
-    )
-    return Plan([task], [p.worker_name(1)], [p.verifier_name(1)], "whole", max_workers, module_map, rationale)
+    return Plan([task], "whole", module_map)
+
+
+def legacy_sources(project: Any) -> dict[str, str]:
+    """Every legacy file a task may port, by its path in the plan."""
+    code_dir = getattr(project.legacy, "code_dir", None)
+    sources = ({path.relative_to(code_dir).as_posix(): path.read_text(encoding="utf-8")
+                for path in project.legacy.source_files()} if code_dir else {})
+    app = webapp.AppSpec.from_project(project)
+    if app is not None:
+        sources[app.legacy_key] = app.server.read_text(encoding="utf-8")
+    return sources

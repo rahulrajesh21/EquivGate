@@ -361,7 +361,7 @@ class JavaMethodSystem:
         self, cases: Sequence[Case], state: StateHandle, work_dir: Path, timeout_seconds: int = 300
     ) -> dict[str, Any]:
         """Run the cases under JdiCallRecorder: the results plus every call one legacy file makes into another
-        (see swarm/polyglot.py), with database snapshots (in ``work_dir``) around calls given the state handle."""
+        (see module_check/polyglot.py), with database snapshots (in ``work_dir``) around calls given the state handle."""
         java_bin = shutil.which("java")
         if java_bin is None:
             raise SystemRunError("Java runtime (java) is required to run Java legacy systems")
@@ -505,7 +505,7 @@ class NodeFunctionSystem:
         self, cases: Sequence[Case], state: StateHandle, work_dir: Path, timeout_seconds: int = 300
     ) -> dict[str, Any]:
         """Run the cases with every legacy module's exports wrapped: the results plus every call one module makes
-        into another (see swarm/polyglot.py), with database snapshots (in ``work_dir``) around calls given the
+        into another (see module_check/polyglot.py), with database snapshots (in ``work_dir``) around calls given the
         database handle."""
         node_bin = _find_node()
         if node_bin is None:
@@ -587,18 +587,6 @@ class SqliteFileState:
                 rows = conn.execute(f'SELECT {cols} FROM "{name}" ORDER BY "{spec["key"]}"').fetchall()
                 snap[name] = [dict(r) for r in rows]
             return snap
-        finally:
-            conn.close()
-
-    def describe(self, handle: StateHandle, sample_rows: int = 3) -> str:
-        """Schema and a few rows, for generators that need to see the state's shape."""
-        conn = sqlite3.connect(str(handle.location))
-        try:
-            parts = []
-            for (name, sql) in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name"):
-                rows = conn.execute(f'SELECT * FROM "{name}" LIMIT {int(sample_rows)}').fetchall()
-                parts.append(f"{sql};\n-- sample rows: {json.dumps(rows)}")
-            return "\n\n".join(parts)
         finally:
             conn.close()
 

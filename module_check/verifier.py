@@ -1,28 +1,28 @@
 """Module verification against the legacy system's behaviour. Deterministic: no LLM decides a verdict.
 
-A submission passes three checks, in order; the first that fails becomes the Worker's critique.
+A submission passes three checks, in order; the first that fails becomes the generator's critique.
 
 1. static   the owned files parse, import only the standard library and the modern package, and
             define every name the task's contract requires (the legacy module's interface).
 2. probe    function by function: every call the legacy system made into the legacy module while
             running the training cases is recorded (arguments and result, with Decimal scale and
-            types kept). The same calls are made to the Worker's functions in the sandbox and the
+            types kept). The same calls are made to the ported functions in the sandbox and the
             results must be identical (or raise the same exception type).
-3. replay   the Worker's module is swapped into the legacy system (every other module stays the
+3. replay   the ported module is swapped into the legacy system (every other module stays the
             legacy one, re-exported under its modern name), the whole system runs the training cases
             in the sandbox, and every output field and state row must equal the legacy run's.
 
 The entry module's task runs its own entry point with every other module legacy-backed.
 
 A Java or JavaScript legacy system cannot have a Python module swapped in, so its modules are checked
-against a recording instead (swarm/polyglot.py): static, then probe with every other module stubbed by
+against a recording instead (module_check/polyglot.py): static, then probe with every other module stubbed by
 the legacy answers recorded at that point (stateful calls also compare the database rows after the call),
 then for the entry module a replay of each training case with every other module stubbed. The whole
-system is first run end to end at integration. Any other legacy system has one "whole" task: check 3
+system is first run end to end by the candidate check. Any other legacy system has one "whole" task: check 3
 on the whole candidate.
 
-Only training cases are used: critiques go back to Workers, and the holdout must stay hidden from
-every generator. The integrated candidate still goes through the normal replay and holdout gates.
+Only training cases are used: critiques go back to the generator, and the holdout must stay hidden from
+it. The whole candidate still goes through the normal replay and holdout gates.
 """
 
 from __future__ import annotations
@@ -45,19 +45,17 @@ from engine.plugins import PythonFunctionSystem, SandboxedPythonSystem, StateHan
 from engine.project import Project
 from engine.replay import strip_tags
 from engine.sandbox_runner import run_candidate_sandbox
-from swarm import polyglot as pg
-from swarm import protocol as p
-from swarm import webapp
-from swarm.planner import Plan, _dotted
-from swarm.reviewer import MAX_CALLS_PER_PROPOSAL, MAX_PROPOSALS, Proposal, ReviewerBrain, ReviewRequest, parse_value
+from module_check import polyglot as pg
+from module_check import tasks as p
+from module_check import webapp
+from module_check.planner import Plan, _dotted
 
 
 LEGACY_PKG = "eg_legacy_ref"  # the legacy package's name inside a verification bundle (never importable by workers)
-PROBE_MODULE = "swarm_probe_harness"
-TRANSPLANT_MODULE = "swarm_transplant_harness"
+PROBE_MODULE = "check_probe_harness"
+TRANSPLANT_MODULE = "check_transplant_harness"
 MAX_PROBES_PER_FUNCTION = 40
 SANDBOX_TIMEOUT = 30
-SAMPLES_PER_FUNCTION = 3  # recorded legacy calls per function on the board, for the side-by-side view
 
 # One codec, used both here and inside the sandbox, so recorded and replayed values compare exactly.
 CODEC_SOURCE = '''
@@ -109,7 +107,7 @@ PROBE_HARNESS = CODEC_SOURCE + '''
 import importlib
 
 
-def swarm_probe(case, db_path):
+def check_probe(case, db_path):
     try:
         fn = getattr(importlib.import_module(case["module"]), case["function"])
     except Exception as exc:
@@ -125,7 +123,7 @@ def swarm_probe(case, db_path):
 '''
 
 _codec: dict[str, Any] = {}
-exec(compile(CODEC_SOURCE, "<swarm-codec>", "exec"), _codec)  # noqa: S102 - our own constant source
+exec(compile(CODEC_SOURCE, "<check-codec>", "exec"), _codec)  # noqa: S102 - our own constant source
 encode: Callable[[Any], Any] = _codec["encode"]
 decode: Callable[[Any], Any] = _codec["decode"]
 Unencodable: type[Exception] = _codec["Unencodable"]
@@ -273,9 +271,9 @@ def _defined_names(tree: ast.Module) -> tuple[set[str], bool]:
 
 
 class ModuleVerifier:
-    """Shared by every Verifier of one swarm: the legacy reference is computed once, up front.
+    """Checks a run's modules one at a time; the legacy reference is computed once, up front.
 
-    With ``params`` (the parameters of approved rules, in a rule round) the reference is the legacy
+    With ``params`` (the parameters of approved rules, in Loop 2) the reference is the legacy
     system run with those parameters: the same oracle the replay uses once rules are approved."""
 
     def __init__(self, project: Project, plan: Plan, cases: Sequence[dict[str, Any]], baseline: Path,
@@ -342,7 +340,7 @@ class ModuleVerifier:
                 "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.bridge.probes),
                 "stateful_probes": self.bridge.stateful,
                 "entry_cases": sum(1 for e in self.bridge.entries if e.get("case_index") is not None),
-                "uncovered_lines": None, "params": self.params, "samples": self.recorded_samples(),
+                "uncovered_lines": None, "params": self.params,
                 **({"web_requests": len(self.app.expected),
                     "web_engine_calls": sum(len(v) for v in self.app.engine_calls.values())} if self.app else {}),
             }
@@ -352,11 +350,10 @@ class ModuleVerifier:
             "functions_probed": sorted(f"{rel}:{fn}" for rel, fn in self.probes),
             "uncovered_lines": sum(len(v) for v in self.uncovered.values()),
             "params": self.params,
-            "samples": self.recorded_samples(),
         }
 
     def _record_bridge(self, state: StateHandle) -> None:
-        """Run the non-Python legacy system once under its call recorder (see swarm/polyglot.py)."""
+        """Run the non-Python legacy system once under its call recorder (see module_check/polyglot.py)."""
         legacy = self.legacy
         self.codebase = pg.describe(legacy)
         self.legacy_sources = dict(self.codebase.sources)
@@ -545,10 +542,10 @@ class ModuleVerifier:
                     self._write(root, f"{TRANSPLANT_MODULE}.py", (
                         f"from {LEGACY_PKG}.{_dotted(entry_rel)} import {legacy.function} as _legacy_entry\n\n"
                         f"_PARAMS = {dict(legacy.params)!r}\n\n\n"
-                        "def swarm_entry(case, db_path):\n"
+                        "def check_entry(case, db_path):\n"
                         "    return _legacy_entry(case, db_path, **_PARAMS)\n"
                     ))
-                    entry_module, entrypoint = TRANSPLANT_MODULE, "swarm_entry"
+                    entry_module, entrypoint = TRANSPLANT_MODULE, "check_entry"
             else:
                 for path, code in files.items():
                     self._write(root, path, code)
@@ -616,7 +613,7 @@ class ModuleVerifier:
             state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
             sendable = [{k: v for k, v in item.items() if k not in ("legacy", "rows_after", "legacy_call")}
                         for item in items]
-            return run_candidate_sandbox(sendable, state.location, root, "swarm_bridge", SANDBOX_TIMEOUT,
+            return run_candidate_sandbox(sendable, state.location, root, "check_bridge", SANDBOX_TIMEOUT,
                                          entry_module=pg.BRIDGE_MODULE)
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -762,10 +759,10 @@ class ModuleVerifier:
                 f"def {contract.entrypoint}({params}, **kwargs):\n"
                 f"    return _engine_call({params}, kwargs)\n"))
             self._write(root, f"{webapp.APP_MODULE}.py", webapp.APP_HARNESS)
-            self._write(root, "swarm_app_assets.py", webapp.assets_module(spec))
+            self._write(root, "check_app_assets.py", webapp.assets_module(spec))
             state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
             out = run_candidate_sandbox([rec.item(spec, module_name(task.owned_files[0]))], state.location, root,
-                                        "swarm_app", SANDBOX_TIMEOUT, entry_module=webapp.APP_MODULE)
+                                        "check_app", SANDBOX_TIMEOUT, entry_module=webapp.APP_MODULE)
         finally:
             shutil.rmtree(root, ignore_errors=True)
             (root.parent / f"{root.name}.db").unlink(missing_ok=True)
@@ -887,150 +884,11 @@ class ModuleVerifier:
             self._module_bundle(task, files, root, swap_in=False)
             self._write(root, f"{PROBE_MODULE}.py", PROBE_HARNESS)
             state = self.project.state.fork(self.baseline, root.parent / f"{root.name}.db")
-            return run_candidate_sandbox(calls, state.location, root, "swarm_probe", SANDBOX_TIMEOUT,
+            return run_candidate_sandbox(calls, state.location, root, "check_probe", SANDBOX_TIMEOUT,
                                          entry_module=PROBE_MODULE)
         finally:
             shutil.rmtree(root, ignore_errors=True)
             (root.parent / f"{root.name}.db").unlink(missing_ok=True)
-
-    # -- the reviewer's proposals ---------------------------------------------------------------------
-
-    def recorded_samples(self, per_function: int = SAMPLES_PER_FUNCTION) -> dict[str, list[dict[str, Any]]]:
-        """A few recorded legacy calls per function, as Python would print them: {legacy file: [...]}.
-
-        Shown next to the legacy and modern code in the console's side-by-side view."""
-        bridged = self.bridge is not None
-        probes = self.bridge.probes if self.bridge is not None else self.probes
-        out: dict[str, list[dict[str, Any]]] = {}
-        for (rel, fn), batch in sorted(probes.items()):
-            for probe in batch[:per_function]:
-                outcome = probe["legacy"]
-                try:
-                    if bridged:
-                        call = ", ".join(pg.show(a) for a in probe["args"])
-                        result = pg.show(outcome["result"]) if "result" in outcome else None
-                    else:
-                        call = _render_args(probe["args"], probe["kwargs"])
-                        result = show(outcome["result"]) if "result" in outcome else None
-                except Exception:  # a value the console cannot print: leave the sample out
-                    continue
-                out.setdefault(rel, []).append({
-                    "function": fn, "call": _clip(f"{fn}({call})"),
-                    "result": _clip(result) if result is not None else f"raises {outcome.get('raised')}",
-                    "state": bool(probe.get("compare_rows")),
-                })
-        return out
-
-    def review_request(self, task: p.Task, files: dict[str, str], attempt: int) -> ReviewRequest | None:
-        """What the reviewer is shown: both versions, the uncovered legacy lines and recorded training calls."""
-        if task.kind != "module" or task.is_entry or self.bridge is not None:
-            # an entry point or a whole candidate cannot be called with literal arguments, and a non-Python
-            # legacy function cannot be called from the sandbox
-            return None
-        rel, path = task.legacy_files[0], task.owned_files[0]
-        functions = {f["name"]: f["signature"] for f in task.contract.get("functions", [])}
-        if rel not in self.legacy_sources or path not in files or not functions:
-            return None
-        source_lines = self.legacy_sources[rel].splitlines()
-        uncovered = [(ln, source_lines[ln - 1].rstrip()) for ln in self.uncovered.get(rel, [])
-                     if 0 < ln <= len(source_lines)]
-        samples = []
-        for (r, fn), batch in sorted(self.probes.items()):
-            if r != rel:
-                continue
-            for pr in batch[:2]:
-                outcome = pr["legacy"]
-                result = show(outcome["result"]) if "result" in outcome else f"raises {outcome.get('raised')}"
-                samples.append(f"{fn}({_render_args(pr['args'], pr['kwargs'])}) -> {result}")
-        return ReviewRequest(task, attempt, rel, self.legacy_sources[rel], path, files[path], functions,
-                             uncovered, samples[:10])
-
-    def review_check(self, task: p.Task, files: dict[str, str], attempt: int, reviewer: ReviewerBrain,
-                     mode: str) -> "ReviewOutcome":
-        """Ask the reviewer for suspected differences, then make every proposed call on both versions.
-
-        Only a call whose legacy and modern results differ can become a critique (in "probe" mode).
-        Everything else is a note for humans."""
-        request = self.review_request(task, files, attempt)
-        if request is None:
-            return ReviewOutcome(None, [], {"skipped": True})
-        try:
-            proposals = list(reviewer.review(request))[:MAX_PROPOSALS]
-        except Exception as exc:  # a failing reviewer never blocks a task that passed the checks
-            return ReviewOutcome(None, [{"outcome": "reviewer_error", "concern": f"{type(exc).__name__}: {exc}"[:500]}],
-                                 {"error": True})
-
-        notes: list[dict[str, Any]] = []
-        runnable: list[tuple[int, str, dict[str, Any]]] = []  # (proposal index, rendered call, encoded call)
-        for i, prop in enumerate(proposals):
-            note = {"function": prop.function, "concern": prop.concern, "calls": [], "outcome": "concern"}
-            notes.append(note)
-            if prop.function not in request.functions:
-                note["outcome"] = "not_callable"
-                continue
-            for call in prop.calls[:MAX_CALLS_PER_PROPOSAL]:
-                rendered = call.render(prop.function)
-                try:
-                    args = encode([parse_value(a) for a in call.args])
-                    kwargs = encode({k: parse_value(v) for k, v in call.kwargs})
-                except (ValueError, Unencodable) as exc:
-                    note["calls"].append({"call": rendered, "error": str(exc)})
-                    continue
-                runnable.append((i, rendered, {"function": prop.function, "args": args, "kwargs": kwargs}))
-
-        critique: p.Critique | None = None
-        if runnable:
-            legacy_module = f"{LEGACY_PKG}.{_dotted(task.legacy_files[0])}"
-            modern_module = module_name(task.owned_files[0])
-            calls = [{**c, "module": m} for _, _, c in runnable for m in (legacy_module, modern_module)]
-            out = self._call_in_sandbox(task, files, attempt, "review", calls)
-            if not out.get("ok"):
-                for i, rendered, _ in runnable:
-                    notes[i]["calls"].append({"call": rendered, "error": str(out.get("error"))[-300:]})
-            else:
-                results = out["results"]
-                for k, (i, rendered, _) in enumerate(runnable):
-                    want, got = results[2 * k], results[2 * k + 1]
-                    entry = {"call": rendered, "legacy": _describe(want), "modern": _describe(got)}
-                    if not ("result" in want or "raised" in want):
-                        entry["same"] = None  # the legacy function itself could not be called this way
-                    else:
-                        entry["same"] = _same(want, got)
-                    notes[i]["calls"].append(entry)
-                    if entry["same"] is False and critique is None and mode == "probe":
-                        critique = self._review_critique(task, attempt, proposals[i], rendered, want, got)
-        for note in notes:
-            outcomes = [c.get("same") for c in note["calls"]]
-            if False in outcomes:
-                note["outcome"] = "diverges"
-            elif outcomes and all(o is True for o in outcomes):
-                note["outcome"] = "equal"
-            elif note["calls"]:
-                note["outcome"] = "inconclusive"
-        stats = {
-            "proposals": len(proposals), "calls": len(runnable),
-            "diverging": sum(1 for n in notes for c in n["calls"] if c.get("same") is False),
-            "equal": sum(1 for n in notes for c in n["calls"] if c.get("same") is True),
-        }
-        return ReviewOutcome(critique, notes, stats)
-
-    def _review_critique(self, task: p.Task, attempt: int, prop: Proposal, call: str, want: dict[str, Any],
-                         got: dict[str, Any]) -> p.Critique:
-        rel, path = task.legacy_files[0], task.owned_files[0]
-        modern = module_name(path)
-        legacy_text = f"legacy {call} {_describe(want)}"
-        observed = f"{modern}.{call} {_describe(got)}"
-        fix = (f"Change {prop.function} in {path} so this call gives exactly the legacy result (same type, value, "
-               f"Decimal scale and exception). The reviewer's concern: {prop.concern} The training cases never "
-               f"reach this input; the legacy lines they never ran are in evidence.uncovered_legacy_lines.")
-        source_lines = self.legacy_sources.get(rel, "").splitlines()
-        uncovered = [f"{ln}: {source_lines[ln - 1].strip()}" for ln in self.uncovered.get(rel, [])
-                     if 0 < ln <= len(source_lines)]
-        return p.Critique(task.id, attempt, prop.function, legacy_text, observed, fix, "review", {
-            "proposed_by": "reviewer", "concern": prop.concern, "call": call,
-            "legacy_source": _function_source(self.legacy_sources.get(rel, ""), prop.function),
-            "uncovered_legacy_lines": uncovered[:40],
-        })
 
     def verify(self, task: p.Task, files: dict[str, str], attempt: int) -> Verdict:
         critique = self.static_check(task, files, attempt)
@@ -1045,30 +903,10 @@ class ModuleVerifier:
         return Verdict(True, None, {"probe": probe_stats, "replay": replay_stats})
 
 
-@dataclass
-class ReviewOutcome:
-    critique: p.Critique | None
-    notes: list[dict[str, Any]]
-    stats: dict[str, Any]
-
-
 def _same(want: dict[str, Any], got: dict[str, Any]) -> bool:
     """Same result (canonical encoding, so Decimal scale and types count) or the same exception type."""
     return (("raised" in want and got.get("raised") == want["raised"])
             or ("result" in want and "result" in got and _canon(got["result"]) == _canon(want["result"])))
-
-
-def _describe(outcome: dict[str, Any]) -> str:
-    if "result" in outcome:
-        return f"returns {show(outcome['result'])}"
-    if "raised" in outcome:
-        message = outcome.get("message")
-        return f"raises {outcome['raised']}" + (f": {message}" if message else "")
-    return f"could not be called: {outcome.get('import_error') or outcome.get('unencodable')}"
-
-
-def _clip(text: str, limit: int = 240) -> str:
-    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _render_args(args: Any, kwargs: Any) -> str:

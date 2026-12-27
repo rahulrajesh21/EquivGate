@@ -1,10 +1,4 @@
-"""Deny-by-default guard for state-changing routes.
-
-AgentOS mounts its own run endpoints (POST /workflows/*/runs, /agents/*/runs, ...).
-Calling them directly would skip every EquivGate gate: an engineer could start the
-post-approval workflow or run the compliance agent without a ruling. Only the
-EquivGate API under /api/ may change state; AgentOS stays readable for inspection.
-"""
+"""Only the EquivGate API under /api/ may change state; anything else is refused before it reaches a route."""
 
 from __future__ import annotations
 
@@ -21,11 +15,7 @@ API_PREFIX = "/api/"
 def is_write_allowed(method: str, path: str) -> bool:
     if method.upper() in READ_METHODS:
         return True
-    if path.startswith(API_PREFIX):
-        return True  # EquivGate routes: each one is scope-checked and gated in code
-    if method.upper() == "POST" and path.rstrip("/").endswith("/search"):
-        return True  # read-only search endpoints, still scope-checked by AuthMiddleware
-    return settings.agentos_writes_exposed()
+    return path.startswith(API_PREFIX)  # each of these routes is scope-checked and gated in code
 
 
 def is_this_machine(host: str) -> bool:
@@ -70,5 +60,4 @@ class RouteGuardMiddleware:
         if scope["type"] != "http" or is_write_allowed(scope.get("method", "GET"), scope.get("path", "")):
             await self.app(scope, receive, send)
             return
-        await _refuse(send, 403, "AgentOS run and write endpoints are internal-only. "
-                                 "Use the EquivGate API under /api/, which enforces the approval and release gates.")
+        await _refuse(send, 403, "Only the EquivGate API under /api/ may change state: it enforces the approval and release gates.")

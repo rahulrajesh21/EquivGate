@@ -63,15 +63,6 @@ body {
   outline-offset: 1px;
 }
 
-/* Swarm graph: "waiting on" edges crawl toward the agent being waited on. */
-@keyframes swarm-dash {
-  to {
-    stroke-dashoffset: -20;
-  }
-}
-.swarm-dash {
-  animation: swarm-dash 1.2s linear infinite;
-}
 @keyframes soft-pulse {
   50% {
     opacity: 0.35;
@@ -81,7 +72,6 @@ body {
   animation: soft-pulse 1.6s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .swarm-dash,
   .soft-pulse {
     animation: none;
   }

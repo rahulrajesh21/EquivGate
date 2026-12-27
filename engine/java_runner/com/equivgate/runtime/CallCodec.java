@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Encodes a legacy value as the swarm's tagged JSON, so a recorded Java call can be compared with a
+ * Encodes a legacy value as the module checks' tagged JSON, so a recorded Java call can be compared with a
  * Python one: BigDecimal keeps its scale ({"__decimal__": "1.50"}), maps become {"__dict__": [[k, v], ...]},
  * a state handle becomes {"__state__": "SqliteClient"} and anything else {"__opaque__": "TypeName"}.
  * JdiCallRecorder invokes {@link #encode(Object)} inside the legacy JVM while a call is suspended.

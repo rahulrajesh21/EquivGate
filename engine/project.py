@@ -2,7 +2,7 @@
 
 The active project is the YAML file named by EQUIVGATE_PROJECT, or the only plugins/*/project.yaml
 when exactly one plug-in is installed. It names the legacy system, the candidate contract, the state adapter, the input
-sets, the comparison spec, coverage partitions, the rule registry and the generator's briefs.
+sets, the comparison spec, coverage partitions and the rule registry.
 Its hash (config plus every rule file) is pinned into each run, so evidence always says which
 configuration it was produced under.
 """
@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +81,6 @@ class Project:
     oracle: LegacyWithParamsOracle | None
     comparison: ComparisonSpec
     baseline_path: Path
-    generator: dict[str, Any] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -109,7 +108,7 @@ class Project:
 
     @property
     def folder_only(self) -> bool:
-        """Runs, with their swarm and certificates, know Python candidates and three kinds of legacy system. A program in
+        """Runs, with their module checks and certificates, know Python candidates and three kinds of legacy system. A program in
         any other language, and an app that is only a web app, is checked as a finished folder (control/folder_check.py)."""
         return self.candidate.program is not None or isinstance(self.legacy, (ProgramSystem, WebApp))
 
@@ -299,7 +298,6 @@ def _build(path: Path) -> Project:
         oracle=LegacyWithParamsOracle(legacy),
         comparison=ComparisonSpec.from_config(config["comparison"]),
         baseline_path=ROOT_DIR / config["state"]["baseline"],
-        generator=dict(config.get("generator") or {}),
     )
 
 

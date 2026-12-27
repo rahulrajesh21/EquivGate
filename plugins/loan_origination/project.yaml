@@ -70,28 +70,5 @@ coverage:
 
 rules_dir: plugins/loan_origination/rules
 
-generator:
-  # legacy_files: omitted, so the generator reads every class in systems.legacy.code_dir
-  documents: [plugins/loan_origination/docs/fair_credit_directive_2026_09.md]
-  discovery_brief: >-
-    Document every underwriting and amortization rule across the legacy classes: invalid application
-    checks (requested_principal <= 0, term_months <= 0 or > 120, annual_revenue <= 0) and the 680
-    credit score floor, BELOW_FLOOR_680 (ApplicationScreen), the 40% annual revenue debt-capacity cap
-    (ROUND_DOWN) and credit line carry-over across loans (DebtCapacity), risk-based APR bps bands
-    (760+ 650, 720+ 775, 680+ 925, else 1150, +75 if term_months > 36, -50 if SECURED, min 500) and
-    the HALF_EVEN origination fee, 1.5% SECURED / 2.25% UNSECURED (RiskPricing), monthly compounding
-    (scale 10 rate / scale 12 factor per step HALF_EVEN) and HALF_UP monthly_payment and
-    total_interest (Amortization), and exact updates to borrower_accounts and loan_ledger (LoanLedger).
-  audit_brief: >-
-    Compare Fair Credit Access Directive 2026-09 Section 2.1 (minimum credit score floor 640) with
-    the legacy 680 floor (ApplicationScreen.java), and list which loan applications it changes.
-  build_brief: >-
-    Translate the legacy Java classes into self-contained Python using sqlite3 and decimal.Decimal.
-    Preserve each rounding mode and scale: ROUND_DOWN (2 dp) for revenue cap and approved_principal,
-    ROUND_HALF_EVEN (2 dp) for origination_fee, scale-10 ROUND_HALF_EVEN for monthly_rate and
-    iterative scale-12 ROUND_HALF_EVEN for the compounding factor, and ROUND_HALF_UP (2 dp) for
-    monthly_payment and total_interest. Keep the 680 floor (BELOW_FLOOR_680) unless a rule approval
-    says otherwise.
-
 approvals:
   approver_label: Lending Compliance

@@ -3,10 +3,9 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { decideRule, fetchCheck, fetchCheckProjects, fetchChecks, fetchDemoTokens, startCheck } from "@/lib/api";
+import { decideRule, errorText, fetchCheck, fetchCheckProjects, fetchChecks, fetchDemoTokens, startCheck } from "@/lib/api";
 import type { CheckProject, FolderCheck, FolderCheckSummary, RuleDecision } from "@/lib/types";
 import { ago } from "../Shell";
-import { errorText } from "../swarm/LiveAppBar";
 import { Button, EmptyState, Notice, Panel, StatusIcon, cx } from "../ui";
 import { CheckReport, outcomeOf } from "./CheckReport";
 

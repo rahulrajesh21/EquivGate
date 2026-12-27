@@ -67,21 +67,5 @@ coverage:
 
 rules_dir: plugins/insurance_claims/rules
 
-generator:
-  # legacy_files: omitted, so the generator reads every module in systems.legacy.code_dir
-  documents: [plugins/insurance_claims/docs/bulletin_2026_04.md]
-  discovery_brief: >-
-    Document every business rule across the legacy modules: per-item ROUND_DOWN depreciation
-    (depreciation.py), the FL H2 50% hurricane deductible waiver (deductibles.py), annual payout caps
-    and reason codes (settlement.py), the 15-day filing cutoff (intake_router.py), and the exact
-    SQLite updates to policy_accumulators and claim_ledger (policy_store.py).
-  audit_brief: >-
-    Identify conflicts between Bulletin 2026-04 Sec 4.2 (30-day filing window) and the legacy
-    15-day cutoff (LATE_FILING_15D) in legacy/intake_router.py.
-  build_brief: >-
-    Preserve exact Decimal arithmetic, per-item ROUND_DOWN depreciation, the FL H2 50% deductible
-    waiver, annual payout caps, and the exact updates to policy_accumulators and claim_ledger.
-    Keep the 15-day cutoff (LATE_FILING_15D) unless a rule approval says otherwise.
-
 approvals:
   approver_label: Compliance Officer

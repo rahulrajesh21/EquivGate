@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from agno_core.workflow import replay_latest_candidate
 from control import queue as q
 from control.candidates import CandidateRegistry
+from control.verification import replay_latest_candidate
 from control.worker import JobContext
 
 

@@ -53,7 +53,7 @@ systems:
 
 What it cannot do yet:
 
-- Only a finished folder can be checked. A run, where EquivGate's own swarm writes the code, still makes Python.
+- Only a finished folder can be checked. A [full run](full-run.md) still makes Python.
 - The web server and the web page can be compared only when the new code is Python.
 - Both sides use only what their language and this computer already have. Packages from npm, Maven and the like are not installed.
 - It does not measure how many of the old lines the cases ran, so good training and hidden cases matter more.

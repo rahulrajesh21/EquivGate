@@ -1,6 +1,6 @@
-"""Hand-written Python ports of the Java and JavaScript plug-ins, one module per legacy file, for swarm tests.
+"""Hand-written Python ports of the Java and JavaScript plug-ins, one module per legacy file, for the tests.
 
-They keep each legacy file's interface under Python names (what the swarm's planner asks of a worker),
+They keep each legacy file's interface under Python names (what the planner asks of a port),
 so the verifier can check them module by module against the recorded legacy calls."""
 
 from __future__ import annotations

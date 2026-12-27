@@ -24,7 +24,7 @@ from engine.inputs import legacy_code_sha256
 from engine.plugins import NodeFunctionSystem, StateHandle, SystemRunError
 from engine.project import ProjectConfigError, ROOT_DIR, load_project
 from scripts.reset_demo import reset_demo_state
-from swarm.planner import plan_migration
+from module_check.planner import plan_migration
 from tests.fakes import generator, latest_replay
 
 NOTION_PROJECT = "plugins/notion_workspace/project.yaml"
@@ -614,7 +614,7 @@ def test_node_runner_hash_and_adapter_errors_and_timeout_kills_process(tmp_path:
     assert not any(tag in line for line in ps.stdout.splitlines()), "Orphaned Node process remained after timeout"
 
 
-def test_node_coverage_traces_all_js_modules_and_swarm_module_plan(tmp_path: Path) -> None:
+def test_node_coverage_traces_all_js_modules_and_the_module_plan(tmp_path: Path) -> None:
     js_dir = tmp_path / "multi_js"
     js_dir.mkdir()
     (js_dir / "helper.js").write_text(
@@ -638,7 +638,7 @@ def test_node_coverage_traces_all_js_modules_and_swarm_module_plan(tmp_path: Pat
     assert res_full == [{"val": 6}, {"val": 40}]
     assert hits_full == total_full
 
-    # Swarm planner splits NodeFunctionSystem into one bridged module task per legacy JS file.
+    # The planner splits NodeFunctionSystem into one bridged module task per legacy JS file.
     project = load_project(ROOT_DIR / NOTION_PROJECT)
     plan = plan_migration(project)
     # ...plus one task porting the web server that serves the frontend.

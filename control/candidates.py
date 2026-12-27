@@ -17,7 +17,6 @@ import json
 import os
 import shutil
 import sys
-import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -38,7 +37,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 # EQUIVGATE_WORKSPACE_DIR moves the readable run copies and drafts elsewhere (the test suite uses a temp dir).
 WORKSPACE_DIR = Path(os.getenv("EQUIVGATE_WORKSPACE_DIR") or ROOT_DIR / "workspace")
 WORKSPACE_ROOT = WORKSPACE_DIR / "runs"
-DRAFTS_ROOT = WORKSPACE_DIR / "drafts"
 MAX_CANDIDATE_BYTES = 512 * 1024  # per file
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_FILES = 256
@@ -262,77 +260,3 @@ class CandidateRegistry:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
         return into
-
-
-class CandidateDrafts:
-    """A generator's unsubmitted edits for one run: files staged one at a time, then submitted together.
-
-    A draft starts as a copy of the run's latest candidate, so patching one module keeps the others.
-    Drafts are working copies only; nothing is evidence until `CandidateRegistry.submit`."""
-
-    _lock = threading.Lock()
-
-    def __init__(self, registry: CandidateRegistry | None = None, root: Path | None = None) -> None:
-        self.registry = registry or CandidateRegistry()
-        self.root = root or DRAFTS_ROOT
-
-    def _path(self, run_id: str) -> Path:
-        if not valid_run_id(run_id):
-            raise ValueError(f"Invalid run_id '{run_id}'")
-        return self.root / f"{run_id}.json"
-
-    def _save(self, run_id: str, files: dict[str, str]) -> None:
-        path = self._path(run_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
-        tmp.write_text(json.dumps(files, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
-
-    def get(self, run_id: str) -> dict[str, str] | None:
-        path = self._path(run_id)
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-    def current(self, run_id: str) -> tuple[dict[str, str], str]:
-        """The files a generator is working on, and where they come from: draft, latest or empty."""
-        draft = self.get(run_id)
-        if draft is not None:
-            return draft, "draft"
-        latest = self.registry.latest(run_id)
-        if latest is not None:
-            return self.registry.files(latest["sha256"]), "latest"
-        return {}, "empty"
-
-    def write(self, run_id: str, path: str, code: str) -> dict[str, str]:
-        path = normalize_path(path)
-        if len(code.encode("utf-8")) > MAX_CANDIDATE_BYTES:
-            raise CandidateRejected(f"Candidate file {path!r} exceeds {MAX_CANDIDATE_BYTES} bytes")
-        with self._lock:
-            files, _ = self.current(run_id)
-            files[path] = code
-            if len(files) > MAX_BUNDLE_FILES:
-                raise CandidateRejected(f"A candidate may have at most {MAX_BUNDLE_FILES} files")
-            self._save(run_id, files)
-            return files
-
-    def delete(self, run_id: str, path: str) -> dict[str, str]:
-        path = normalize_path(path)
-        with self._lock:
-            files, _ = self.current(run_id)
-            if path not in files:
-                raise CandidateRejected(f"The candidate has no file {path!r}")
-            del files[path]
-            self._save(run_id, files)
-            return files
-
-    def submit(self, run_id: str, source: str) -> dict[str, Any]:
-        """Submit the draft as the run's next candidate; the draft is kept if it is rejected."""
-        with self._lock:
-            draft = self.get(run_id)
-            if draft is None:
-                raise CandidateRejected("Nothing staged: write files with write_candidate_file(...) first")
-            info = self.registry.submit(run_id, draft, source=source)
-            self.discard(run_id)
-            return info
-
-    def discard(self, run_id: str) -> None:
-        self._path(run_id).unlink(missing_ok=True)

@@ -3,7 +3,7 @@
 // Records a legacy Node.js web server: each scripted HTTP request is sent to the server's
 // createServer(dbPath), and the response (status, content type, body) and a copy of the database
 // after it are kept. Every call the server makes into the legacy engine (and every call between
-// engine files) is recorded too, with the same recorder the module swarm uses (see runner.js).
+// engine files) is recorded too, with the same recorder the module checks use (see runner.js).
 //
 // Usage: node http_recorder.js <payload_json_path>
 // payload: { server, code_dir, db_path, requests, snapshot_dir, out }

@@ -242,8 +242,6 @@ export interface ModernCodeResponse {
   files: CandidateFile[];
 }
 
-export type RunGenerator = "agent" | "swarm";
-
 /** One earlier run, as GET /api/runs lists it (newest first). */
 export interface RunSummary {
   run_id: string;
@@ -252,95 +250,8 @@ export interface RunSummary {
   state: string;
   status: string;
   mode: RuntimeMode;
-  generator: RunGenerator;
-  max_workers: number | null;
+  generator: string; // "external" is River Pilot; older runs may say "agent" or "swarm"
   error: string | null;
-}
-
-/** One post on the migration swarm's activity board (GET /api/swarm/{run_id}/board). */
-export interface SwarmMessage {
-  id: number;
-  run_id: string;
-  ts: string;
-  author: string;
-  mentions: string[];
-  kind: string;
-  task_id: string | null;
-  status: string | null;
-  text: string;
-  payload: Record<string, unknown>;
-}
-
-export interface SwarmCritique {
-  task_id: string;
-  attempt: number;
-  function: string;
-  legacy_behavior: string;
-  observed_divergence: string;
-  required_fix: string;
-  check: string;
-  evidence?: Record<string, unknown>;
-}
-
-export interface SwarmReviewNote {
-  attempt: number;
-  mode: "advisory" | "probe";
-  outcome: "diverges" | "equal" | "concern" | "inconclusive" | "not_callable" | "reviewer_error";
-  function?: string;
-  concern?: string;
-  calls?: { call: string; legacy?: string; modern?: string; same?: boolean | null; error?: string }[];
-}
-
-export interface SwarmTask {
-  task_id: string;
-  title: string;
-  worker: string | null;
-  verifier: string | null;
-  owned_files: string[];
-  legacy_files: string[];
-  kind: string | null;
-  status: string;
-  attempts: number;
-  max_attempts: number;
-  updated_at: string;
-}
-
-export interface SwarmPlan {
-  mode: string;
-  language?: string;
-  max_workers: number;
-  workers: string[];
-  verifiers: string[];
-  pairing: Record<string, string>;
-  tasks: { id: string; title: string; worker: string; verifier: string; legacy_files: string[]; owned_files: string[] }[];
-  module_map: Record<string, string>;
-  rationale: string;
-}
-
-export interface SwarmBoardResponse {
-  run_id: string;
-  messages: SwarmMessage[];
-  plan: SwarmPlan | null;
-  max_attempts: number;
-  tasks: SwarmTask[];
-  last_id: number;
-}
-
-/** Model usage and time of one swarm step (a worker attempt or a verifier check). */
-export interface SwarmUsage {
-  seconds?: number;
-  model_calls?: number;
-  input_tokens?: number;
-  output_tokens?: number;
-  cost?: number | null;
-}
-
-/** A recorded legacy call, as Python would print it (reference message, for the side-by-side view). */
-export interface SwarmSample {
-  function: string;
-  call: string;
-  result: string;
-  state: boolean;
 }
 
 export interface WorkspaceAppServer {
@@ -364,14 +275,6 @@ export interface WorkspaceAppInfo {
   modern_module?: string;
   dev: boolean;
   launch: WorkspaceAppLaunch | null;
-}
-
-export interface SmokeReport {
-  status: "passed" | "failed" | "script_broken" | "skipped";
-  reason?: string;
-  steps?: number;
-  browser?: string;
-  captures?: number;
 }
 
 /** A project a finished folder can be checked against. */

@@ -77,11 +77,11 @@ function extractCoverage(result, urlToLabel, multiFile) {
 }
 
 
-// --- call recording (swarm verification) -----------------------------------------------------------
+// --- call recording (module checks) ----------------------------------------------------------------
 // Every exported function of every legacy module is wrapped where it is exported, so each call one
 // module makes into another (and the runner's call into the entry point) is recorded with its arguments,
-// result or exception, and the enclosing recorded call. Values use the swarm's tagged JSON (see
-// swarm/polyglot.py); a database handle is {"__state__": ...} and the database path {"__state_path__": ...}.
+// result or exception, and the enclosing recorded call. Values use the module checks' tagged JSON (see
+// module_check/polyglot.py); a database handle is {"__state__": ...} and the database path {"__state_path__": ...}.
 
 function makeRecorder(codeDir, dbPath, snapshotDir) {
   const calls = [];
