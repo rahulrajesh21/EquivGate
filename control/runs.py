@@ -168,7 +168,6 @@ class RunStore:
                 payload = {}
             row["status"] = LEGACY_STATUS.get(row["state"], row["state"])
             row["generator"] = payload.get("generator") or "agent"
-            row["max_workers"] = payload.get("max_workers")
         return rows
 
     def transitions(self, run_id: str) -> list[dict[str, Any]]:

@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from app import app
 from auth.jwt_tokens import mint_persona_token
 from control.candidates import (
-    CandidateDrafts,
     CandidateRegistry,
     CandidateRejected,
     check_bundle, MAX_BUNDLE_FILES,
@@ -224,34 +223,6 @@ def test_sandbox_imports_across_modules_and_copies_only_python(tmp_path) -> None
     assert not missing["ok"] and "entry module" in missing["error"]
 
 
-# --- Generator drafts --------------------------------------------------------------------------------
-
-
-def test_drafts_stage_modules_and_keep_the_rest(tmp_path) -> None:
-    run_id = _new_run()
-    registry = CandidateRegistry()
-    drafts = CandidateDrafts(registry, root=tmp_path / "drafts")
-    registry.submit(run_id, split(ENGINE_15D), source="test")
-
-    # Patching one module starts from the latest candidate, so the other module is kept.
-    drafts.write(run_id, MONEY, MONEY_SRC + "\n# patched\n")
-    files, origin = drafts.current(run_id)
-    assert origin == "draft" and set(files) == {ENTRY, MONEY}
-    info = drafts.submit(run_id, source="test")
-    assert info["files"] == FILES and info["seq"] == 2
-    assert drafts.get(run_id) is None
-    assert registry.files(info["sha256"])[MONEY].endswith("# patched\n")
-
-    # A rejected draft is kept, so the generator can fix it.
-    drafts.delete(run_id, ENTRY)
-    with pytest.raises(CandidateRejected, match="entry module"):
-        drafts.submit(run_id, source="test")
-    assert drafts.get(run_id) == {MONEY: MONEY_SRC + "\n# patched\n"}
-    with pytest.raises(CandidateRejected):
-        drafts.write(run_id, "../evil.py", "X = 1\n")
-    drafts.discard(run_id)
-
-
 # --- Every plug-in's legacy system is several files --------------------------------------------------
 
 from engine.project import load_project  # noqa: E402
@@ -262,9 +233,6 @@ PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").g
 
 @pytest.mark.parametrize("project_file", PROJECTS)
 def test_legacy_systems_span_several_files_and_are_traced_across_all(project_file: str, monkeypatch, tmp_path) -> None:
-    import json as _json
-
-    from agno_core.tools import read_legacy_files
     from engine.coverage import coverage_report
     from engine.project import load_project
 
@@ -275,9 +243,6 @@ def test_legacy_systems_span_several_files_and_are_traced_across_all(project_fil
     sources = [p.relative_to(code_dir).as_posix() for p in project.legacy.source_files()]
     logic = [s for s in sources if not s.endswith("__init__.py")]
     assert len(logic) >= 5, logic
-
-    # The generator reads every legacy file by default.
-    assert set(_json.loads(read_legacy_files.entrypoint())) == set(sources)
 
     # Coverage is traced in every legacy file, not just the entry point's.
     cases = project.inputs.cases("holdout", seed=7, baseline=project.baseline_path,

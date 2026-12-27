@@ -153,20 +153,6 @@ def apply_approval(
     return {"ruling_id": ruling_id, "job_id": job_id, "pending_rules": sorted(still_pending)}
 
 
-# -- Loop 2 ----------------------------------------------------------------------------------
-
-
-def check_can_start_post_approval(store: AuditStore, run_id: str | None) -> dict[str, Any]:
-    """Loop 2 runs only for an existing run that has approved rules and is past approval."""
-    if not run_id:
-        raise GateError(422, "run_id is required to continue a run after approval.")
-    run = _require_run(store, run_id)
-    if not approved_rule_ids(store, run_id):
-        raise GateError(403, f"Run '{run_id}' has no approved rules; Loop 2 cannot start.")
-    _require_state(run, {rs.APPROVED, rs.VERIFYING}, "Loop 2")
-    return run
-
-
 # -- release ---------------------------------------------------------------------------------
 
 

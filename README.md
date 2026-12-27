@@ -158,7 +158,7 @@ The report opens beside the thread. **Overview** has the verdict and the first d
 
 **You decide, not an agent.** An agent can answer a card, but a rule is approved only by the button that a person presses in EquivGate's own window. "Ship it" is your answer to the team; it merges and releases nothing.
 
-**On pull requests.** `integrations/github/` holds the same check as a GitHub workflow. It was tested with the workflow's own commands, but it has not run on GitHub yet. The steps are in the [plan](swarm/river-pilot-integration-plan.md#the-pull-request-check).
+**On pull requests.** `integrations/github/` holds the same check as a GitHub workflow. It was tested with the workflow's own commands, but it has not run on GitHub yet. The steps are in the [plan](guide/river-pilot-plan.md#the-pull-request-check).
 
 ## Architecture
 
@@ -216,10 +216,10 @@ flowchart TB
 | `plugins/` | One folder for each old app: its project file, sample data and rules |
 | `scripts/` | The commands |
 | `integrations/` | EquivGate Pilot, the `/migrate` skill, the GitHub workflow and the login service for macOS |
-| `agno_core/`, `swarm/` | The agents of a full run |
+| `module_check/` | A full run's checks of one module at a time |
 | `frontend/` | The console for full runs, in a browser |
 
-EquivGate is written in Python 3.12 with FastAPI and [Agno](https://github.com/agno-agi/agno). It keeps its own data in SQLite or PostgreSQL. The console uses Next.js, and the parts of EquivGate Pilot are in Rust and TypeScript.
+EquivGate is written in Python 3.12 with FastAPI, and has no AI in it; the sign-in check comes from [Agno](https://github.com/agno-agi/agno). It keeps its own data in SQLite or PostgreSQL. The console uses Next.js, and the parts of EquivGate Pilot are in Rust and TypeScript.
 
 ## Set up the server
 
@@ -243,7 +243,7 @@ Some projects need more:
 | Clicks and pages | Chrome, Chromium, Edge or Brave |
 | `loan_origination` | A Java JDK, 21 or newer, and `sqlite3` |
 | `timeoff` | Its packages: `(cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)` |
-| A full run with EquivGate's own agents | `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `MODEL_ID` in `.env` |
+| A full run | River Pilot, which writes the code |
 
 Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixtures.seed_data`. For `timeoff`, use `.venv/bin/python -c "from plugins.timeoff.fixtures.seed_data import seed_baseline; seed_baseline()"`.
 
@@ -273,4 +273,4 @@ Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixture
 | [The activity log](guide/activity-log.md) | Recording, simulated people, privacy, sign-in, and what is not recorded |
 | [A full run](guide/full-run.md) | From the first line of code to a signed certificate |
 | [Settings and API](guide/reference.md) | Environment variables, commands and endpoints |
-| [River Pilot and EquivGate](swarm/river-pilot-integration-plan.md) | The design, the security set-up and the results of every trial |
+| [River Pilot and EquivGate](guide/river-pilot-plan.md) | The design, the security set-up and the results of every trial |

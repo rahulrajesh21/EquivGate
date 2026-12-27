@@ -6,6 +6,7 @@ Done when: an engineer token can't reach Loop 2 or commit, and the candidate can
 from __future__ import annotations
 
 import json
+import re
 import socket
 import sqlite3
 import sys
@@ -15,7 +16,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app
-from control.gates import GateError, check_can_start_post_approval
 from control.queue import JobQueue
 from auth.jwt_tokens import JwtConfigError, mint_persona_token, validate_jwt_key
 from auth.route_guard import is_write_allowed
@@ -121,42 +121,40 @@ def test_unset_environment_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("EQUIVGATE_ENV", raising=False)
     monkeypatch.delenv("EQUIVGATE_SANDBOX", raising=False)
     monkeypatch.delenv("EQUIVGATE_HOST", raising=False)
-    monkeypatch.delenv("EQUIVGATE_ENABLE_MCP", raising=False)
     assert settings.is_dev() is False
     assert settings.sandbox_backend() == "docker"
     assert settings.bind_host() == "127.0.0.1"
-    assert settings.mcp_enabled() is False
 
 
-# --- AgentOS routes are internal-only -----------------------------------------------------------
+# --- only /api/ changes state ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/workflows/equivgate-post-approval-workflow/runs",
-        "/workflows/equivgate-equivalence-workflow/runs",
-        "/agents/compliance-gate-agent/runs",
-        "/agents/modernizer-agent/runs",
-    ],
-)
-def test_agentos_run_routes_are_blocked_for_every_role(client: TestClient, path: str) -> None:
+@pytest.mark.parametrize("path", ["/workflows/any/runs", "/agents/any/runs", "/health", "/anything"])
+def test_nothing_outside_the_api_accepts_a_write(client: TestClient, path: str) -> None:
     for headers in (ENGINEER, OFFICER):
         res = client.post(path, headers=headers, data={"message": "skip the gate", "stream": "false"})
         assert res.status_code == 403, res.text
-        assert "internal-only" in res.json()["detail"]
+        assert "Only the EquivGate API" in res.json()["detail"]
 
 
-def test_route_guard_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert is_write_allowed("GET", "/workflows")
+def test_route_guard_rules() -> None:
+    assert is_write_allowed("GET", "/anything")
     assert is_write_allowed("POST", "/api/runs/start")
-    assert is_write_allowed("POST", "/traces/search")
-    assert not is_write_allowed("POST", "/workflows/x/runs")
+    assert not is_write_allowed("POST", "/traces/search")
     assert not is_write_allowed("DELETE", "/sessions")
-    monkeypatch.setenv("EQUIVGATE_EXPOSE_AGENTOS_RUNS", "1")
-    assert is_write_allowed("POST", "/workflows/x/runs")
-    monkeypatch.setenv("EQUIVGATE_ENV", "production")
-    assert not is_write_allowed("POST", "/workflows/x/runs")
+
+
+def test_every_api_route_but_two_needs_a_token(client: TestClient) -> None:
+    open_paths = {"/api/auth/demo-tokens", "/api/certificates/public-key"}
+    seen = 0
+    for path, methods in app.openapi()["paths"].items():
+        if not path.startswith("/api/") or path in open_paths:
+            continue
+        for method in methods:
+            seen += 1
+            res = client.request(method, re.sub(r"{[^}]+}", "x", path))
+            assert res.status_code == 401, (method, path, res.status_code)
+    assert seen > 30
 
 
 # --- Loop 2 gate ---------------------------------------------------------------------------------
@@ -169,8 +167,6 @@ def test_clients_cannot_start_loop2(client: TestClient) -> None:
     body = {"mode": "SHADOW", "apply_approved_rules": True, "run_id": run_id}
     assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 422
     assert JobQueue().for_run(run_id) == []
-    with pytest.raises(GateError):
-        check_can_start_post_approval(AuditStore(), run_id)  # no approved rules
 
 
 def test_loop1_cannot_reuse_an_existing_run_id(client: TestClient) -> None:

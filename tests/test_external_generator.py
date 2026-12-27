@@ -5,39 +5,32 @@ Done when:
     through the normal training replay, hidden holdout, rule approval, Loop 2 and certificate;
   * the generator holds a token bound to one run that reaches only the generator endpoints: tasks, module
     and candidate checks, one final submission per loop, and progress without holdout details;
-  * the module check is the swarm's verifier (a wrong module gets a structured critique), and the candidate
+  * the module check is the module verifier (a wrong module gets a structured critique), and the candidate
     check is a training replay that is not recorded as evidence.
 """
 
 from __future__ import annotations
 
 import json
-import threading
-import time
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from agno_core.jobs import external_job
 from app import app
 from auth.jwt_tokens import mint_persona_token
 from control import external as ext
 from control import queue as q
 from control import runs as rs
 from control.runs import RunStore
-from control.worker import Worker
 from engine import ledger
 from engine.audit_store import AuditStore
-from engine.project import load_project
 from scripts.reset_demo import reset_demo_state
-from swarm.brains import BuggyBrain, ReferencePortBrain, WorkOrder
-from swarm.runner import _legacy_sources
 from tests.fakes import RULE_ID
+from tests.reference_port import merged, reference_port
+from tests.river import ENGINEER, OFFICER, generator_headers, start, wait_for, work_in_background
 
-ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
 OTHER_ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='someone-else')}"}
-OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
 ROUNDING_BUG = {"modern_claims/money.py": ("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")')}
 
 
@@ -49,55 +42,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def start(client: TestClient, generator: str = "external") -> str:
-    res = client.post("/api/runs/start", json={"mode": "SHADOW", "generator": generator}, headers=ENGINEER)
-    assert res.status_code == 200, res.text
-    return res.json()["run_id"]
-
-
-def generator_headers(client: TestClient, run_id: str) -> dict[str, str]:
-    res = client.post(f"/api/runs/{run_id}/generator-token", json={}, headers=ENGINEER)
-    assert res.status_code == 200, res.text
-    return {"Authorization": f"Bearer {res.json()['token']}"}
-
-
-def worker() -> Worker:
-    return Worker({q.LOOP1: lambda ctx: external_job(ctx, "loop1"), q.LOOP2: lambda ctx: external_job(ctx, "loop2")})
-
-
-def in_background(w: Worker) -> threading.Thread:
-    thread = threading.Thread(target=w.run_once, daemon=True)
-    thread.start()
-    return thread
-
-
-def wait_for(run_id: str, state: str, timeout: float = 60) -> None:
-    deadline = time.monotonic() + timeout
-    while RunStore().get(run_id)["state"] != state:
-        assert time.monotonic() < deadline, RunStore().get(run_id)
-        time.sleep(0.05)
-
-
-def port(tasks: dict[str, Any], params: dict[str, Any] | None = None, brain: Any = None) -> dict[str, dict[str, str]]:
-    """What a correct outside generator writes: the reference port of each task (with rule parameters)."""
-    from swarm.planner import plan_migration
-
-    brain = brain or ReferencePortBrain()
-    plan = {t.id: t for t in plan_migration(load_project(), 4).tasks}
-    sources = _legacy_sources(load_project())
-    rules = [{"params": params}] if params else []
-    out = {}
-    for item in tasks["tasks"]:
-        task = plan[item["id"]]
-        legacy = {rel: sources[rel] for rel in task.legacy_files}
-        out[task.id] = brain.implement(WorkOrder("River Pilot", task, legacy, 1, 3, rules=rules))
-    return out
-
-
-def merged(by_task: dict[str, dict[str, str]]) -> dict[str, str]:
-    return {path: code for files in by_task.values() for path, code in files.items()}
-
-
 # --- the token -----------------------------------------------------------------------------------------------
 
 
@@ -106,10 +50,9 @@ def test_the_generator_token_is_for_one_external_run_and_reaches_nothing_else(cl
     gen = generator_headers(client, run_id)
 
     assert client.post(f"/api/runs/{run_id}/generator-token", json={}, headers=OTHER_ENGINEER).status_code == 403
-    swarm_run = start(client, "swarm")
-    assert client.post(f"/api/runs/{swarm_run}/generator-token", json={}, headers=ENGINEER).status_code == 409
+    other_run = start(client)
     # Bound to its run, and without any scope beyond the generator endpoints.
-    assert client.get(f"/api/runs/{swarm_run}/tasks", headers=gen).status_code == 403
+    assert client.get(f"/api/runs/{other_run}/tasks", headers=gen).status_code == 403
     assert client.get(f"/api/runs/{run_id}/status", headers=gen).status_code == 403
     assert client.get(f"/api/certificate/{run_id}", headers=gen).status_code == 403
     assert client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": RULE_ID, "rationale": "x"},
@@ -130,7 +73,7 @@ def test_the_generator_token_is_for_one_external_run_and_reaches_nothing_else(cl
 def test_an_outside_generator_goes_through_every_gate_to_a_certificate(client) -> None:
     run_id = start(client)
     gen = generator_headers(client, run_id)
-    loop1 = in_background(worker())
+    loop1 = work_in_background()
     wait_for(run_id, rs.GENERATING)
 
     tasks = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
@@ -140,8 +83,8 @@ def test_an_outside_generator_goes_through_every_gate_to_a_certificate(client) -
     assert client.get(f"/api/runs/{run_id}/progress", headers=gen).json()["waiting_for_code"] is True
 
     # A wrong module gets the verifier's structured critique; the fixed one passes.
-    files = port(tasks)
-    wrong = port(tasks, brain=BuggyBrain(ReferencePortBrain(), ROUNDING_BUG, bad_attempts=99))[money["id"]]
+    files = reference_port()
+    wrong = reference_port(bugs=ROUNDING_BUG)[money["id"]]
     res = client.post(f"/api/runs/{run_id}/check-module", json={"task": money["id"], "files": wrong}, headers=gen)
     verdict = res.json()
     assert res.status_code == 200 and verdict["ok"] is False and verdict["check"] == 1
@@ -175,13 +118,13 @@ def test_an_outside_generator_goes_through_every_gate_to_a_certificate(client) -
     res = client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": RULE_ID, "rationale": "x"},
                       headers=OFFICER)
     assert res.status_code == 200, res.text
-    loop2 = in_background(worker())
+    loop2 = work_in_background()
     wait_for(run_id, rs.VERIFYING)
     tasks2 = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
     assert tasks2["loop"] == "loop2" and [r["id"] for r in tasks2["approved_rules"]] == [RULE_ID]
     params = tasks2["approved_rules"][0]["params"]
     assert client.get(f"/api/runs/{run_id}/progress", headers=gen).json()["waiting_for_code"] is True
-    res = client.post(f"/api/runs/{run_id}/candidates", json={"files": merged(port(tasks2, params))}, headers=gen)
+    res = client.post(f"/api/runs/{run_id}/candidates", json={"files": merged(reference_port(params=params))}, headers=gen)
     assert res.status_code == 200 and res.json()["loop"] == "loop2"
     loop2.join(timeout=120)
     run = RunStore().get(run_id)
@@ -192,10 +135,9 @@ def test_an_outside_generator_goes_through_every_gate_to_a_certificate(client) -
 def test_a_wrong_final_candidate_fails_the_run_without_showing_holdout_cases(client) -> None:
     run_id = start(client)
     gen = generator_headers(client, run_id)
-    loop1 = in_background(worker())
+    loop1 = work_in_background()
     wait_for(run_id, rs.GENERATING)
-    tasks = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
-    wrong = port(tasks, brain=BuggyBrain(ReferencePortBrain(), ROUNDING_BUG, bad_attempts=99))
+    wrong = reference_port(bugs=ROUNDING_BUG)
     assert client.post(f"/api/runs/{run_id}/candidates", json={"files": merged(wrong)}, headers=gen).status_code == 200
     loop1.join(timeout=120)
     progress = client.get(f"/api/runs/{run_id}/progress", headers=gen).json()
@@ -210,7 +152,7 @@ def test_a_wrong_final_candidate_fails_the_run_without_showing_holdout_cases(cli
 def waiting_run(client: TestClient) -> tuple[str, dict[str, str]]:
     run_id = start(client)
     gen = generator_headers(client, run_id)
-    in_background(worker())
+    work_in_background()
     wait_for(run_id, rs.GENERATING)
     return run_id, gen
 
@@ -239,7 +181,7 @@ def test_the_generator_splits_the_work_and_equivgate_records_it(client) -> None:
     assert money["owned_files"] == ["modern_claims/money.py", helper] and helper in money["brief"]
 
     # A module broken into two files is still checked through the file that keeps the legacy interface.
-    code = port({"tasks": [money]})[money["id"]]["modern_claims/money.py"]
+    code = reference_port()[money["id"]]["modern_claims/money.py"]
     files = {helper: code, "modern_claims/money.py":
              "from modern_claims.money_rounding import CENT, ZERO, round_down_cents, to_decimal\n"}
 
@@ -261,7 +203,7 @@ def test_the_generator_splits_the_work_and_equivgate_records_it(client) -> None:
                        headers=gen).status_code == 200
     plan = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
     assert len(plan["split"]["packages"]) == 1 and all(len(t["owned_files"]) == 1 for t in plan["tasks"])
-    client.post(f"/api/runs/{run_id}/candidates", json={"files": merged(port(plan))}, headers=gen)
+    client.post(f"/api/runs/{run_id}/candidates", json={"files": merged(reference_port())}, headers=gen)
     assert client.post(f"/api/runs/{run_id}/split", json={"packages": split}, headers=gen).status_code == 409
 
 
@@ -288,3 +230,9 @@ def test_a_split_must_cover_every_module_once_and_share_no_file(client) -> None:
     assert client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()["split"] is None
     assert client.post(f"/api/runs/{run_id}/split", json={"packages": [{"id": "a", "modules": ids}]},
                        headers=ENGINEER).status_code == 403
+
+
+def test_only_an_outside_generator_can_write_a_runs_code(client) -> None:
+    for body in ({"generator": "agent"}, {"generator": "swarm"}, {"generator": "external", "max_workers": 2}):
+        assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 422
+    assert client.post("/api/runs/start", json={}, headers=ENGINEER).json()["generator"] == "external"

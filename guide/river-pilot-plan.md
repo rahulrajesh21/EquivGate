@@ -4,6 +4,9 @@
 No AI decides a verdict, and nothing River Pilot runs can reach the hidden holdout, the signing key or the
 approval and release endpoints.
 
+> **Later change:** EquivGate's own agents (`agno_core/` and `swarm/`) were removed, and with them stage 1 below. River Pilot now writes
+> the code of every run (stage 2). The checks that the swarm shared with it are in `module_check/`. The text below is kept as it was written.
+
 Status: **Stage 1 is built** (`swarm/river_pilot.py`, `EQUIVGATE_SWARM_BRAIN=river`, tests in
 `tests/test_river_pilot_brain.py`). **Stage 2 is built** (`control/external.py`, generator `external`, the
 `equivgate-migrate` skill in `integrations/river-pilot/`, tests in `tests/test_external_generator.py`).

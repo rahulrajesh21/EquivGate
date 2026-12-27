@@ -1,17 +1,17 @@
 """An outside generator (a River Pilot lead agent and its workers) writes the code; EquivGate stays the judge.
 
-A run started with ``generator: "external"`` queues Loop 1 as usual. Its job does not generate anything: it
+Starting a run queues Loop 1. Its job does not generate anything: it
 waits until the outside generator submits its candidate through the API, replays it on the training cases and
-hands it to the worker's normal holdout stage, outcome decision and certificate. Loop 2 (after a rule is
-approved) works the same way. So an outside generator goes through exactly the gates every other one does.
+hands it to the worker's holdout stage, outcome decision and certificate. Loop 2 (after a rule is
+approved) works the same way.
 
 While the job waits, the outside generator holds a run-scoped ``generator`` token and may only:
 
-* read the module inventory (``tasks``): one entry per legacy module, the unit the Verifiers check, with its brief;
+* read the module inventory (``tasks``): one entry per legacy module, the unit EquivGate checks, with its brief;
 * propose how to split the work (``propose_split``): packages of modules, and extra files for a module worth
   breaking up. The generator decides the split; EquivGate only checks that it covers every module exactly once
   and records it in the ledger;
-* check one module (``check_module``): the swarm's ``ModuleVerifier`` (static, probe, replay), training only;
+* check one module (``check_module``): ``ModuleVerifier`` (static, probe, replay), training only;
 * check the whole candidate (``check_candidate``): a training replay that is not recorded as evidence;
 * submit its final candidate for the current loop (``submit_final``), once;
 * read the run's progress (``progress``): state and training replays, never holdout details.
@@ -40,12 +40,15 @@ from control import runs as rs
 from control.candidates import CandidateRegistry, CandidateRejected, check_bundle, is_asset, module_name, normalize_path
 from control.gates import approved_rule_ids
 from control.verification import CLONES_ROOT, replay_latest_candidate
-from swarm import webapp
 from engine import ledger
 from engine.audit_store import AuditStore
 from engine.inputs import baseline_path, load_cases, pinned_inputs
 from engine.project import load_project
 from engine.replay import run_replay
+from module_check import webapp
+from module_check.briefs import render_brief
+from module_check.planner import legacy_sources, plan_migration
+from module_check.verifier import ModuleVerifier
 
 log = logging.getLogger(__name__)
 
@@ -135,12 +138,9 @@ _plans_lock = threading.Lock()
 
 
 def _plan(run_id: str) -> Any:
-    from swarm.planner import plan_migration
-    from swarm.runner import default_max_workers
-
     with _plans_lock:
         if run_id not in _plans:
-            _plans[run_id] = plan_migration(load_project(), default_max_workers())
+            _plans[run_id] = plan_migration(load_project())
         return _plans[run_id]
 
 
@@ -179,17 +179,13 @@ def _imports(plan: Any) -> dict[str, list[str]]:
 
 
 def tasks(run_id: str, store: AuditStore | None = None) -> dict[str, Any]:
-    """The module inventory, each module with its legacy sources and the brief a swarm Worker would get, and the
+    """The module inventory, each module with its legacy sources and the brief for porting it, and the
     generator's split of it into packages (``split`` is None until one is accepted)."""
-    from swarm.brains import WorkOrder, render_order
-    from swarm.river_pilot import WRITE_AS_FILES
-    from swarm.runner import _legacy_sources
-
     store = store or AuditStore()
     loop = _loop(store, run_id)
     project = load_project()
     plan = _plan(run_id)
-    sources = _legacy_sources(project)
+    sources = legacy_sources(project)
     rules, params = _params(store, run_id) if loop == "loop2" else ([], {})
     rule_brief = [{"id": rid, "title": project.rule(rid).title, "hint": project.rule(rid).generator_hint,
                    "params": dict(project.rule(rid).params)} for rid in rules]
@@ -197,13 +193,11 @@ def tasks(run_id: str, store: AuditStore | None = None) -> dict[str, Any]:
     out = []
     for task in _tasks(store, run_id).values():
         legacy = {rel: sources[rel] for rel in task.legacy_files if rel in sources}
-        order = WorkOrder(worker="River Pilot", task=task, legacy_sources=legacy, attempt=1, max_attempts=3,
-                          rules=rule_brief)
         out.append({
             "id": task.id, "title": task.title, "legacy_files": list(task.legacy_files),
             "owned_files": list(task.owned_files), "is_entry": task.is_entry, "legacy_lines": task.legacy_lines,
             "functions": [f["name"] for f in task.contract.get("functions") or []], "imports": imports[task.id],
-            "brief": render_order(order, delivery=WRITE_AS_FILES), "legacy_sources": legacy,
+            "brief": render_brief(task, legacy, rule_brief), "legacy_sources": legacy,
         })
     split = _split(store, run_id)
     return {
@@ -308,8 +302,6 @@ _attempts: dict[tuple[str, str, str], int] = {}
 
 def _verifier(store: AuditStore, run_id: str, loop: str) -> Any:
     """One ModuleVerifier per run and loop: its legacy reference is recorded once, on training cases only."""
-    from swarm.verifier import ModuleVerifier
-
     key = (run_id, loop)
     with _verifiers_lock:
         checker = _verifiers.get(key)
@@ -355,7 +347,7 @@ def _untested(checker: Any, task: Any, limit: int = 60) -> list[str]:
 
 
 def _with_assets(files: dict[str, str]) -> dict[str, str]:
-    """A ported web server gets the legacy frontend next to it, unchanged, as the swarm does."""
+    """A ported web server gets the legacy frontend next to it, unchanged."""
     app = webapp.AppSpec.from_project(load_project())
     if app is not None and app.modern in files:
         return {**app.assets(), **files}
@@ -456,14 +448,6 @@ def wait_and_replay(run_id: str, loop: str, check: Callable[[], None], progress_
     return replay_latest_candidate(run_id, loop == "loop2", store=store)
 
 
-def is_external_run(run_id: str, store: AuditStore | None = None) -> bool:
-    from control import queue as q
-
-    store = store or AuditStore()
-    return any(j["kind"] == q.LOOP1 and json.loads(j.get("payload_json") or "{}").get("generator") == GENERATOR
-               for j in q.JobQueue(store.engine).for_run(run_id))
-
-
 def reset_caches() -> None:
     with _verifiers_lock:
         _verifiers.clear()
@@ -473,4 +457,4 @@ def reset_caches() -> None:
 
 
 __all__ = ["ExternalError", "GENERATOR", "SOURCE", "tasks", "propose_split", "check_module", "check_candidate", "submit_final",
-           "progress", "wait_and_replay", "is_external_run", "reset_caches"]
+           "progress", "wait_and_replay", "reset_caches"]

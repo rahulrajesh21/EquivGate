@@ -1,27 +1,23 @@
-"""EquivGate AgentOS + FastAPI server entrypoint."""
+"""EquivGate's server: the API River Pilot, the console and the command line talk to."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
-from agno.os import AgentOS
-from agno.run import RunContext
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from agno_core.agents import build_agents, get_runtime_db
-from agno_core.hooks import write_interception_hook
-from agno_core.tools import commit_cutover_release
-from agno_core.workflow import build_post_approval_workflow, build_pre_approval_workflow
 from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens, mint_generator_token
 from auth.rbac_config import install_auth_middleware, require_scopes
 from auth.route_guard import LocalNamesMiddleware, RouteGuardMiddleware
@@ -31,6 +27,7 @@ from control import external as ext
 from control import settings
 from control.candidates import CandidateRegistry
 from control.checks import CheckStore, projects as check_projects
+from control.cutover import commit_release
 from control.folder_check import FolderError
 from control.gates import (
     GateError,
@@ -45,9 +42,7 @@ from engine import ledger, signing
 from engine.project import ProjectConfigError, load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
-from swarm.board import read_board, summarize_tasks
-from swarm.launcher import LAUNCHER, LaunchError
-from swarm.protocol import HARD_MAX_WORKERS, MAX_ATTEMPTS
+from module_check.launcher import LAUNCHER, LaunchError
 
 # Fail at startup (not on first request) when the JWT secret or the signing key is missing or too weak.
 get_jwt_verification_key()
@@ -59,10 +54,8 @@ class StartRunRequest(BaseModel):
 
     mode: str = "SHADOW"
     run_id: str | None = None
-    # swarm: Coordinator + parallel Workers + Verifiers; external: an outside generator (River Pilot) writes the
-    # code through the generator endpoints below, and the run waits for it
-    generator: Literal["agent", "swarm", "external"] = "agent"
-    max_workers: int | None = Field(default=None, ge=1, le=HARD_MAX_WORKERS)
+    # Who writes the code: always an outside generator (River Pilot), through the generator endpoints below
+    generator: Literal["external"] = "external"
 
 
 class ComplianceRulingRequest(BaseModel):
@@ -139,22 +132,20 @@ class CutoverCommitRequest(BaseModel):
     certificate_summary: str = "EquivGate Cutover Release"
 
 
-custom_api = FastAPI(title="EquivGate API", version="0.1.0")
-custom_api.add_middleware(
+app = FastAPI(title="EquivGate API", version="0.1.0")
+app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-install_auth_middleware(custom_api)
-# Added last so it runs first: AgentOS run/write routes are internal-only.
-custom_api.add_middleware(RouteGuardMiddleware)
-custom_api.add_middleware(LocalNamesMiddleware)
-# Prevent AgentOS.get_app() from installing a duplicate RS256 AuthMiddleware
-# when JWT_VERIFICATION_KEY is set in .env; our HS256 AuthMiddleware is already installed.
-import os as _os
-_os.environ.pop("JWT_VERIFICATION_KEY", None)
+install_auth_middleware(app)
+# Added last so they run first: only /api/ may change state, and only under this machine's own names.
+app.add_middleware(RouteGuardMiddleware)
+app.add_middleware(LocalNamesMiddleware)
+# Read above, once: the programs a check starts must not inherit the signing secret.
+os.environ.pop("JWT_VERIFICATION_KEY", None)
 
 
 
@@ -172,7 +163,7 @@ def _require_dev(feature: str) -> None:
 
 
 def _job_payload(claims: dict[str, Any]) -> dict[str, Any]:
-    """Identity the worker passes to the generator (as workflow dependencies)."""
+    """Identity the worker passes to the generator (kept with the job)."""
     return {"sub": claims.get("sub"), "role": claims.get("role"), "scopes": claims.get("scopes", [])}
 
 
@@ -200,14 +191,22 @@ def _run_snapshot(run_id: str, claims: dict[str, Any], include_writes: bool = Tr
     return snapshot
 
 
-@custom_api.get("/api/auth/demo-tokens")
+STARTED_AT = datetime.now(timezone.utc)
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"status": "ok", "instantiated_at": STARTED_AT}
+
+
+@app.get("/api/auth/demo-tokens")
 def get_demo_tokens() -> dict[str, Any]:
     """Dev-only helper endpoint returning Engineer and Compliance Officer demo JWTs (404 elsewhere)."""
     _require_dev("Demo token minting")
     return mint_demo_tokens()
 
 
-@custom_api.post("/api/runs/start")
+@app.post("/api/runs/start")
 def start_run(
     payload: StartRunRequest,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -236,15 +235,13 @@ def start_run(
         if not created:
             raise HTTPException(status_code=409, detail=f"Run '{run_id}' already exists; start a new run.")
         job_payload = {**_job_payload(claims), "mode": mode, "generator": payload.generator}
-        if payload.max_workers:
-            job_payload["max_workers"] = payload.max_workers
-        timeout = {"timeout_seconds": ext.loop1_timeout()} if payload.generator == ext.GENERATOR else {}
-        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn, **timeout)
+        job_id = q.JobQueue(store.engine).enqueue(run_id, q.LOOP1, job_payload, conn=conn,
+                                                 timeout_seconds=ext.loop1_timeout())
     return {"ok": True, "run_id": run_id, "status": "RUNNING", "state": rs.CREATED, "mode": mode, "job_id": job_id,
             "generator": payload.generator}
 
 
-@custom_api.post("/api/runs/{run_id}/cancel")
+@app.post("/api/runs/{run_id}/cancel")
 def cancel_run(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -286,7 +283,7 @@ def _external(fn, *args: Any) -> Any:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
-@custom_api.post("/api/runs/{run_id}/generator-token")
+@app.post("/api/runs/{run_id}/generator-token")
 def create_generator_token(
     run_id: str,
     payload: GeneratorTokenRequest | None = None,
@@ -298,21 +295,19 @@ def create_generator_token(
         raise HTTPException(status_code=404, detail=f"Unknown run '{run_id}'")
     if str(claims.get("sub")) != run["submitter_sub"]:
         raise HTTPException(status_code=403, detail="Only the run's submitter can hand it to a generator")
-    if not ext.is_external_run(run_id):
-        raise HTTPException(status_code=409, detail=f"Run '{run_id}' was not started with generator 'external'")
     hours = (payload or GeneratorTokenRequest()).expires_hours
     return {"run_id": run_id, "role": "generator", "expires_hours": hours,
             "token": mint_generator_token(run_id, str(claims.get("sub")), hours)}
 
 
-@custom_api.get("/api/runs/{run_id}/tasks")
+@app.get("/api/runs/{run_id}/tasks")
 def get_generator_tasks(run_id: str, claims: dict[str, Any] = Depends(require_scopes("generator:run"))) -> dict[str, Any]:
     """The module inventory with legacy sources and briefs, and the generator's accepted split, if any."""
     _generator_for(run_id, claims)
     return _external(ext.tasks, run_id)
 
 
-@custom_api.post("/api/runs/{run_id}/split")
+@app.post("/api/runs/{run_id}/split")
 def propose_generator_split(
     run_id: str, payload: SplitRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
 ) -> dict[str, Any]:
@@ -321,7 +316,7 @@ def propose_generator_split(
     return _external(ext.propose_split, run_id, [p.model_dump() for p in payload.packages])
 
 
-@custom_api.post("/api/runs/{run_id}/check-module")
+@app.post("/api/runs/{run_id}/check-module")
 def check_generator_module(
     run_id: str, payload: ModuleCheckRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
 ) -> dict[str, Any]:
@@ -330,7 +325,7 @@ def check_generator_module(
     return _external(ext.check_module, run_id, payload.task, payload.files)
 
 
-@custom_api.post("/api/runs/{run_id}/check-candidate")
+@app.post("/api/runs/{run_id}/check-candidate")
 def check_generator_candidate(
     run_id: str, payload: CandidateFilesRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
 ) -> dict[str, Any]:
@@ -339,7 +334,7 @@ def check_generator_candidate(
     return _external(ext.check_candidate, run_id, payload.files)
 
 
-@custom_api.post("/api/runs/{run_id}/candidates")
+@app.post("/api/runs/{run_id}/candidates")
 def submit_generator_candidate(
     run_id: str, payload: CandidateFilesRequest, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
 ) -> dict[str, Any]:
@@ -348,7 +343,7 @@ def submit_generator_candidate(
     return _external(ext.submit_final, run_id, payload.files)
 
 
-@custom_api.get("/api/runs/{run_id}/progress")
+@app.get("/api/runs/{run_id}/progress")
 def get_generator_progress(
     run_id: str, claims: dict[str, Any] = Depends(require_scopes("generator:run")),
 ) -> dict[str, Any]:
@@ -357,7 +352,7 @@ def get_generator_progress(
     return _external(ext.progress, run_id)
 
 
-@custom_api.get("/api/runs")
+@app.get("/api/runs")
 def list_runs(
     limit: int = Query(30, ge=1, le=200),
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -366,7 +361,7 @@ def list_runs(
     return {"runs": rs.RunStore().recent(limit)}
 
 
-@custom_api.get("/api/runs/{run_id}/status")
+@app.get("/api/runs/{run_id}/status")
 def get_run_status(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -375,7 +370,7 @@ def get_run_status(
     return _run_snapshot(run_id, claims)
 
 
-@custom_api.get("/api/runs/{run_id}/stream")
+@app.get("/api/runs/{run_id}/stream")
 async def stream_run_events(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -393,7 +388,7 @@ async def stream_run_events(
     return StreamingResponse(_event_gen(), media_type="text/event-stream")
 
 
-@custom_api.post("/api/compliance/ruling")
+@app.post("/api/compliance/ruling")
 def submit_compliance_ruling(
     payload: ComplianceRulingRequest,
     claims: dict[str, Any] = Depends(require_scopes("compliance:approve")),
@@ -416,43 +411,19 @@ def submit_compliance_ruling(
     }
 
 
-@custom_api.get("/api/swarm/{run_id}/board")
-def get_swarm_board(
-    run_id: str,
-    after: int = 0,
-    claims: dict[str, Any] = Depends(require_scopes("replay:read")),
-) -> dict[str, Any]:
-    """The migration swarm's activity board for humans: every post and handoff, oldest first, after `after`.
-    Agents never read this; each gets only the messages that tag it."""
-    if rs.RunStore().get(run_id) is None:
-        raise HTTPException(status_code=404, detail=f"Unknown run '{run_id}'")
-    messages = read_board(run_id, after_id=max(0, after))
-    everything = messages if after <= 0 else read_board(run_id, after_id=0, limit=100_000)
-    plan = next((m["payload"] for m in reversed(everything) if m["kind"] == "plan"), None)
-    max_attempts = int((plan or {}).get("max_attempts") or MAX_ATTEMPTS)
-    return {
-        "run_id": run_id,
-        "messages": messages,
-        "plan": (plan or {}).get("plan"),
-        "max_attempts": max_attempts,
-        "tasks": summarize_tasks(everything, max_attempts),
-        "last_id": messages[-1]["id"] if messages else max(0, after),
-    }
-
-
-@custom_api.get("/api/project")
+@app.get("/api/project")
 def get_project(claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
     """The active project: case naming, candidate contract, compared fields and the rule registry."""
     return load_project().public_summary()
 
 
-@custom_api.get("/api/check-projects")
+@app.get("/api/check-projects")
 def get_check_projects(claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
     """The installed projects a finished folder can be checked against."""
     return {"projects": check_projects()}
 
 
-@custom_api.post("/api/checks")
+@app.post("/api/checks")
 def start_folder_check(
     payload: FolderCheckRequest,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -466,7 +437,7 @@ def start_folder_check(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@custom_api.post("/api/checks/repository")
+@app.post("/api/checks/repository")
 def start_repository_check(
     payload: RepositoryCheckRequest,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -479,7 +450,7 @@ def start_repository_check(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@custom_api.get("/api/checks")
+@app.get("/api/checks")
 def list_folder_checks(
     limit: int = Query(30, ge=1, le=200),
     folder: str | None = Query(None, max_length=4096),
@@ -488,7 +459,7 @@ def list_folder_checks(
     return {"checks": CheckStore().recent(limit, folder)}
 
 
-@custom_api.get("/api/checks/{check_id}")
+@app.get("/api/checks/{check_id}")
 def get_folder_check(
     check_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -500,7 +471,7 @@ def get_folder_check(
     return check
 
 
-@custom_api.get("/api/checks/{check_id}/apps")
+@app.get("/api/checks/{check_id}/apps")
 def get_check_apps(
     check_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -509,7 +480,7 @@ def get_check_apps(
     return _gate(CheckStore().apps, check_id)
 
 
-@custom_api.post("/api/checks/{check_id}/apps")
+@app.post("/api/checks/{check_id}/apps")
 def start_check_apps(
     check_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -519,7 +490,7 @@ def start_check_apps(
     return _gate(CheckStore().start_apps, check_id)
 
 
-@custom_api.post("/api/checks/{check_id}/apps/stop")
+@app.post("/api/checks/{check_id}/apps/stop")
 def stop_check_apps(
     check_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -528,7 +499,7 @@ def stop_check_apps(
     return _gate(CheckStore().stop_apps, check_id)
 
 
-@custom_api.post("/api/checks/{check_id}/rule")
+@app.post("/api/checks/{check_id}/rule")
 def decide_check_rule(
     check_id: str,
     payload: RuleDecisionRequest,
@@ -541,12 +512,12 @@ def decide_check_rule(
                  payload.reason)
 
 
-@custom_api.post("/api/cutover/commit")
+@app.post("/api/cutover/commit")
 def commit_cutover(
     payload: CutoverCommitRequest,
     claims: dict[str, Any] = Depends(require_scopes("cutover:commit")),
 ) -> dict[str, Any]:
-    """Release through write_interception_hook: SHADOW needs a certified run, PRODUCTION a shadow release first."""
+    """SHADOW needs a certified run, PRODUCTION a shadow release first."""
     mode = payload.mode.upper()
     store = AuditStore()
     actor = str(claims.get("sub"))
@@ -554,30 +525,15 @@ def commit_cutover(
     verified = _gate(check_can_release, store, payload.run_id, mode, actor)
     # Claim the state change first: the version check lets only one release through.
     _gate(record_release, store, payload.run_id, mode, actor)
-    ctx = RunContext(
-        run_id=payload.run_id,
-        session_id=payload.run_id,
-        user_id=actor,
-        session_state={"run_id": payload.run_id, "mode": mode},
-        dependencies={"scopes": claims.get("scopes", []), "role": claims.get("role"), "sub": claims.get("sub")},
-    )
     try:
-        raw = write_interception_hook(
-            run_context=ctx,
-            function_name="commit_cutover_release",
-            function_call=lambda **kw: commit_cutover_release.entrypoint(run_context=ctx, **kw),
-            arguments={
-                "certificate_summary": payload.certificate_summary,
-                "certificate_sha256": verified["certificate_sha256"],
-                "candidate_sha256": verified["candidate_sha256"],
-            },
-        )
+        return commit_release(store, payload.run_id, mode, claims, certificate_summary=payload.certificate_summary,
+                              certificate_sha256=verified["certificate_sha256"],
+                              candidate_sha256=verified["candidate_sha256"])
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    return json.loads(raw) if isinstance(raw, str) else {"ok": True, "result": raw}
 
 
-@custom_api.get("/api/audit/ledger")
+@app.get("/api/audit/ledger")
 def get_audit_ledger(
     run_id: str | None = None,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -595,7 +551,7 @@ def get_audit_ledger(
     return {"ok": True, "message": "Provide ?run_id=<id> to filter audit records."}
 
 
-@custom_api.get("/api/certificate/{run_id}")
+@app.get("/api/certificate/{run_id}")
 def get_certificate(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -610,14 +566,14 @@ def get_certificate(
     return document
 
 
-@custom_api.get("/api/certificates/public-key")
+@app.get("/api/certificates/public-key")
 def get_signing_public_key() -> dict[str, Any]:
     """Public half of the certificate signing key, so anyone can verify a certificate offline."""
     signer = signing.get_signer()
     return {"algorithm": "Ed25519", "key_id": signer.key_id, "public_key_b64": signer.public_key_b64}
 
 
-@custom_api.post("/api/releases/{run_id}/approve")
+@app.post("/api/releases/{run_id}/approve")
 def approve_production_release(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("cutover:commit")),
@@ -627,7 +583,7 @@ def approve_production_release(
     return {"ok": True, "run_id": run_id, **result}
 
 
-@custom_api.get("/api/ledger")
+@app.get("/api/ledger")
 def get_ledger_entries(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -637,7 +593,7 @@ def get_ledger_entries(
     return {"run_id": run_id, "entries": [{k: v for k, v in e.items() if k != "payload_json"} for e in entries]}
 
 
-@custom_api.get("/api/ledger/verify")
+@app.get("/api/ledger/verify")
 def verify_ledger(
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
 ) -> dict[str, Any]:
@@ -646,7 +602,7 @@ def verify_ledger(
     return {**ledger.verify_chain(engine), "head": ledger.head(engine)}
 
 
-@custom_api.get("/api/workspace/modern-code")
+@app.get("/api/workspace/modern-code")
 def get_modern_code(
     run_id: str | None = None,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -681,7 +637,7 @@ def _known_run(run_id: str) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown run {run_id}")
 
 
-@custom_api.get("/api/workspace/{run_id}/app")
+@app.get("/api/workspace/{run_id}/app")
 def get_workspace_app(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("replay:read")),
@@ -691,7 +647,7 @@ def get_workspace_app(
     return {**LAUNCHER.available(load_project(), run_id), "dev": settings.is_dev(), "launch": LAUNCHER.status(run_id)}
 
 
-@custom_api.post("/api/workspace/{run_id}/app/start")
+@app.post("/api/workspace/{run_id}/app/start")
 def start_workspace_app(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -705,7 +661,7 @@ def start_workspace_app(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-@custom_api.post("/api/workspace/{run_id}/app/stop")
+@app.post("/api/workspace/{run_id}/app/stop")
 def stop_workspace_app(
     run_id: str,
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
@@ -714,7 +670,7 @@ def stop_workspace_app(
     return {"stopped": LAUNCHER.stop(run_id)}
 
 
-@custom_api.post("/api/runs/reset")
+@app.post("/api/runs/reset")
 def reset_demo(
     claims: dict[str, Any] = Depends(require_scopes("workflows:run")),
 ) -> dict[str, Any]:
@@ -725,39 +681,19 @@ def reset_demo(
     return {"ok": True, "message": "Demo state reset.", "summary": reset_demo_state()}
 
 
-runtime_db = get_runtime_db()
-agents_map = build_agents(db=runtime_db)
-pre_approval_workflow = build_pre_approval_workflow(db=runtime_db)
-post_approval_workflow = build_post_approval_workflow(db=runtime_db)
-
-agent_os = AgentOS(
-    id="equivgate-os",
-    name="EquivGate OS",
-    description="Legacy-to-Modern Behavioral Equivalence Engine",
-    db=runtime_db,
-    base_app=custom_api,
-    agents=list(agents_map.values()),
-    workflows=[pre_approval_workflow, post_approval_workflow],
-    tracing=True,
-    mcp_server=settings.mcp_enabled(),
-    telemetry=False,
-)
-
-app = agent_os.get_app()
-
 if __name__ == "__main__":
     import threading
 
     import uvicorn
 
-    from agno_core.jobs import build_job_handlers
+    from control.jobs import build_job_handlers
     from control.worker import start_worker_threads
 
     worker_count = settings.embedded_workers()
     stop_workers = threading.Event()
     if worker_count:
         # Dev convenience: one command runs API + workers. Deployed setups run `python -m control.worker`.
-        start_worker_threads(build_job_handlers(pre_approval_workflow, post_approval_workflow), worker_count, stop_workers)
+        start_worker_threads(build_job_handlers(), worker_count, stop_workers)
     try:
         uvicorn.run("app:app", host=settings.bind_host(), port=settings.bind_port(), reload=False)
     finally:

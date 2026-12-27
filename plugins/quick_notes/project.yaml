@@ -106,14 +106,5 @@ coverage:
 
 rules_dir: plugins/quick_notes/rules   # none: the new code must do exactly what the old code does
 
-generator:
-  documents: []
-  discovery_brief: >-
-    Document the rules of the legacy notes engine: limits and pins (limits.js), word count, reading time, preview and
-    tags (text_stats.js), and which rows each action changes (notes_store.js, entrypoint.js).
-  audit_brief: There are no planned rule changes; list anything in the legacy code that looks unintended.
-  build_brief: >-
-    Translate the legacy JavaScript modules into self-contained Python using sqlite3, with exactly the same behaviour.
-
 approvals:
   approver_label: Product owner

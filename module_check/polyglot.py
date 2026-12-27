@@ -1,6 +1,6 @@
 """Any-to-Python module migration: a module boundary that does not depend on the legacy language.
 
-A Python legacy module can be swapped into the legacy system to verify its port (swarm/verifier.py). A
+A Python legacy module can be swapped into the legacy system to verify its port (module_check/verifier.py). A
 Java or JavaScript one cannot, so the boundary is recorded instead:
 
 1. Interface. Each legacy source file is one module: its callable functions (Java: non-private static
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Sequence
@@ -34,7 +33,7 @@ from engine.plugins import JavaMethodSystem, NodeFunctionSystem
 
 
 LANGUAGES = {JavaMethodSystem: "java", NodeFunctionSystem: "javascript"}
-BRIDGE_MODULE = "swarm_bridge_harness"
+BRIDGE_MODULE = "check_bridge_harness"
 MAX_PROBES_PER_FUNCTION = 40
 
 
@@ -404,7 +403,7 @@ def _has_state(value):
     return False
 
 
-def swarm_bridge(item, db_path):
+def check_bridge(item, db_path):
     _DB_PATH[0] = db_path
     _CTX.update(children=item.get("children") or [], used=set(), misses=[], conns=[])
     if item.get("rows") is not None:
@@ -456,7 +455,7 @@ def swarm_bridge(item, db_path):
 '''
 
 _codec: dict[str, Any] = {}
-exec(compile(BRIDGE_CODEC, "<swarm-bridge-codec>", "exec"), _codec)  # noqa: S102 - our own constant source
+exec(compile(BRIDGE_CODEC, "<check-bridge-codec>", "exec"), _codec)  # noqa: S102 - our own constant source
 normalize: Callable[[Any], Any] = _codec["normalize"]
 tag: Callable[[Any], Any] = _codec["tag"]
 wire: Callable[[Any], Any] = _codec["wire"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 
 DEV_ENV_NAMES = {"dev", "development", "local"}
-TRUTHY = {"1", "true", "yes", "on"}
 
 
 def environment() -> str:
@@ -15,20 +14,6 @@ def environment() -> str:
 
 def is_dev() -> bool:
     return environment() in DEV_ENV_NAMES
-
-
-def env_flag(name: str) -> bool:
-    return (os.getenv(name) or "").strip().lower() in TRUTHY
-
-
-def mcp_enabled() -> bool:
-    """The AgentOS MCP server stays off unless explicitly enabled."""
-    return env_flag("EQUIVGATE_ENABLE_MCP")
-
-
-def agentos_writes_exposed() -> bool:
-    """Dev-only escape hatch to let os.agno.com run agents directly (bypasses the gates)."""
-    return is_dev() and env_flag("EQUIVGATE_EXPOSE_AGENTOS_RUNS")
 
 
 def bind_host() -> str:
@@ -43,7 +28,7 @@ def allowed_hosts() -> list[str]:
 def cors_origins() -> list[str]:
     """Browser origins allowed to call the API: the console, plus any in EQUIVGATE_CORS_ORIGINS (comma-separated)."""
     extra = [o.strip().rstrip("/") for o in (os.getenv("EQUIVGATE_CORS_ORIGINS") or "").split(",") if o.strip()]
-    return ["http://localhost:3000", "https://os.agno.com", *extra]
+    return ["http://localhost:3000", *extra]
 
 
 def bind_port() -> int:

@@ -1,4 +1,4 @@
-"""End-to-end smoke test through the API, the durable queue and a worker (fake generator, no LLM):
+"""End-to-end smoke test through the API, the durable queue and a worker (fake generator):
 
 start -> Loop 1 -> AWAITING_APPROVAL -> RBAC 403/200 -> Loop 2 -> CERTIFIED -> SHADOW -> PRODUCTION.
 """

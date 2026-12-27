@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "EquivGate | Behavioral Equivalence Control Plane",
-  description: "Legacy-to-Modern Behavioral Equivalence Engine powered by Agno 3.3 AgentOS",
+  description: "Checks that new code behaves exactly like the old code it replaces",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -6,7 +6,7 @@ the modern server module to write, and a script of HTTP requests a browser would
 
 - The frontend files are carried into the candidate unchanged (under ``static``, next to the modern
   server), so the run's workspace holds the whole app: engine modules, server and frontend.
-- One swarm task ports the server to Python. Its contract is ``handle_request(method, path, body,
+- One task ports the server to Python. Its contract is ``handle_request(method, path, body,
   db_path, web_dir) -> (status, content_type, body)`` plus ``serve(...)``, a standard-library HTTP
   server around it.
 - The legacy server is run once on the request script (see engine/node_runner/http_recorder.js):
@@ -33,9 +33,9 @@ from typing import Any, Callable
 from control.candidates import ASSET_SUFFIXES, is_asset  # noqa: F401 - is_asset is re-exported
 from engine.offline import offline
 from engine.plugins import _find_node
-from swarm import polyglot as pg
+from module_check import polyglot as pg
 
-APP_MODULE = "swarm_app_harness"
+APP_MODULE = "check_app_harness"
 NODE_RECORDER = Path(__file__).resolve().parents[1] / "engine" / "node_runner" / "http_recorder.js"
 
 
@@ -251,7 +251,7 @@ def engine_call(event, db_path, kwargs):
 
 
 def _unpack_assets(assets):
-    root = _tempfile.mkdtemp(prefix="swarm-web-")
+    root = _tempfile.mkdtemp(prefix="check-web-")
     for rel, text in assets.items():
         target = _os.path.join(root, *rel.split("/"))
         _os.makedirs(_os.path.dirname(target), exist_ok=True)
@@ -260,8 +260,8 @@ def _unpack_assets(assets):
     return root
 
 
-def swarm_app(item, db_path):
-    from swarm_app_assets import ASSETS
+def check_app(item, db_path):
+    from check_app_assets import ASSETS
     _APP.update(ids=IdMap(_patterns(item["generated_ids"])), request=0, made=0, miss=None,
                 expected={int(k): v for k, v in item["engine_calls"].items()})
     try:
@@ -300,7 +300,7 @@ def swarm_app(item, db_path):
 '''
 
 _codec: dict[str, Any] = {"_json": json}
-exec(compile(pg.BRIDGE_CODEC + APP_CODEC, "<swarm-app-codec>", "exec"), _codec)  # noqa: S102 - our own source
+exec(compile(pg.BRIDGE_CODEC + APP_CODEC, "<check-app-codec>", "exec"), _codec)  # noqa: S102 - our own source
 IdMap: Callable[..., Any] = _codec["IdMap"]
 view: Callable[..., Any] = _codec["view"]
 patterns: Callable[..., Any] = _codec["_patterns"]

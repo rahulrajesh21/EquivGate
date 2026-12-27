@@ -155,27 +155,6 @@ function pie(fraction: number): string {
   return `M7 7 L7 ${7 - r} A${r} ${r} 0 ${fraction > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`;
 }
 
-/** Task states of the migration swarm, as status icons and names. */
-export const TASK_STATUS: Record<string, { kind: StatusKind; label: string }> = {
-  ASSIGNED: { kind: "todo", label: "Assigned" },
-  IN_REVIEW: { kind: "review", label: "In review" },
-  REVISION_REQUESTED: { kind: "progress", label: "Changes requested" },
-  DONE: { kind: "done", label: "Done" },
-  ESCALATED: { kind: "urgent", label: "Escalated" },
-};
-
-export function TaskStatus({ status, withLabel = true }: { status: string; withLabel?: boolean }) {
-  const s = TASK_STATUS[status] ?? { kind: "todo" as StatusKind, label: status };
-  return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] text-fg-2" title={s.label}>
-      <StatusIcon kind={s.kind} />
-      {withLabel && s.label}
-    </span>
-  );
-}
-
-// --- Labels and avatars ----------------------------------------------------------------------------
-
 export function Label({ children, color = "var(--color-fg-3)", title }: { children: ReactNode; color?: string; title?: string }) {
   return (
     <span
@@ -192,25 +171,19 @@ export function Avatar({
   initials,
   color,
   size = 20,
-  ring,
-  title,
 }: {
   initials: string;
   color: string;
   size?: number;
-  ring?: string;
-  title?: string;
 }) {
   return (
     <span
-      title={title}
       className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white/95"
       style={{
         width: size,
         height: size,
         fontSize: Math.max(8.5, size * 0.4),
         background: color,
-        boxShadow: ring ? `0 0 0 1.5px var(--color-app), 0 0 0 3px ${ring}` : undefined,
       }}
     >
       {initials}
@@ -324,28 +297,5 @@ export function Meter({ value, color = "var(--color-accent)" }: { value: number;
     <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
       <div className="h-full rounded-full transition-all duration-500" style={{ width: `${Math.max(0, Math.min(100, value))}%`, background: color }} />
     </div>
-  );
-}
-
-/** Ring that fills as work completes, like a project's progress icon. */
-export function ProgressRing({ value, size = 16, color = "var(--color-st-done)" }: { value: number; size?: number; color?: string }) {
-  const r = 6;
-  const c = 2 * Math.PI * r;
-  const v = Math.max(0, Math.min(1, value));
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden>
-      <circle cx="8" cy="8" r={r} fill="none" stroke="var(--color-surface-3)" strokeWidth="2" />
-      <circle
-        cx="8"
-        cy="8"
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeDasharray={`${(c * v).toFixed(2)} ${c.toFixed(2)}`}
-        strokeLinecap="round"
-        transform="rotate(-90 8 8)"
-      />
-    </svg>
   );
 }

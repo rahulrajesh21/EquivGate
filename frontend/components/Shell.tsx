@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import type { DemoTokensResponse, ProjectInfo, RoleKey, RunGenerator, RunSummary, RuntimeMode } from "@/lib/types";
+import type { DemoTokensResponse, ProjectInfo, RoleKey, RunSummary, RuntimeMode } from "@/lib/types";
 import { Avatar, Button, Segmented, StatusIcon, cx, type StatusKind } from "./ui";
 
 /** Run states of the server's state machine, as status icons. */
 export const RUN_STATE: Record<string, { kind: StatusKind; label: string }> = {
   CREATED: { kind: "progress", label: "Queued" },
-  GENERATING: { kind: "progress", label: "Generating" },
+  GENERATING: { kind: "progress", label: "Waiting for code" },
   AWAITING_APPROVAL: { kind: "review", label: "Awaiting approval" },
   APPROVED: { kind: "progress", label: "Approved" },
   VERIFYING: { kind: "progress", label: "Verifying" },
@@ -33,7 +33,6 @@ interface SidebarProps {
   onRoleChange: (role: RoleKey) => void;
   project: ProjectInfo | null;
   approvedRules: string[];
-  hasSwarm: boolean;
   runs: RunSummary[] | null;
   runsError: string | null;
   currentRunId: string | null;
@@ -69,9 +68,8 @@ function PastRuns({ runs, error, currentRunId }: {
         runs.map((run) => {
           const state = runStateOf(run.state);
           const current = run.run_id === currentRunId;
-          const workers = run.generator === "swarm" && run.max_workers ? ` · ${run.max_workers} workers` : "";
           return (
-            // A full page load: the console opens ?run=<id> on load, with that run's board and status.
+            // A full page load: the console opens ?run=<id> on load, with that run's status.
             <a
               key={run.run_id}
               href={`/?run=${encodeURIComponent(run.run_id)}`}
@@ -93,7 +91,7 @@ function PastRuns({ runs, error, currentRunId }: {
                   <span className="shrink-0 text-[10.5px] text-fg-4">{ago(run.created_at)}</span>
                 </span>
                 <span className="block truncate text-[11.5px] text-fg-3">
-                  {state.label} · {run.generator === "swarm" ? "Swarm" : "Single agent"}{workers}
+                  {state.label}
                 </span>
               </span>
             </a>
@@ -110,7 +108,6 @@ export function Sidebar({
   onRoleChange,
   project,
   approvedRules,
-  hasSwarm,
   runs,
   runsError,
   currentRunId,
@@ -118,7 +115,6 @@ export function Sidebar({
 }: SidebarProps) {
   const scopes = tokens ? tokens[activeRole].scopes : [];
   const nav = [
-    ...(hasSwarm ? [{ href: "#swarm", label: "Swarm", icon: <IconSwarm /> }] : []),
     { href: "#diffs", label: "Diffs", icon: <IconDiff /> },
     { href: "#approvals", label: "Approvals", icon: <IconCheck /> },
     { href: "#ledger", label: "Ledger", icon: <IconLedger /> },
@@ -129,7 +125,6 @@ export function Sidebar({
       <div className="flex h-11 items-center gap-2 px-3">
         <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-accent text-[11px] font-bold text-white">E</span>
         <span className="text-[13px] font-semibold text-fg">EquivGate</span>
-        <span className="ml-auto rounded border border-line px-1.5 text-[10.5px] text-fg-3">AgentOS</span>
       </div>
 
       {/* Persona */}
@@ -217,14 +212,6 @@ export function Sidebar({
         <Button variant="ghost" size="xs" onClick={onResetDemo} disabled={!tokens}>
           Reset demo
         </Button>
-        <a
-          href="https://os.agno.com/?endpoint=http%3A%2F%2Flocalhost%3A7777"
-          target="_blank"
-          rel="noreferrer"
-          className="ml-auto inline-flex h-6 items-center rounded-md px-2 text-[12px] text-fg-3 hover:bg-hover hover:text-fg-2"
-        >
-          os.agno.com ↗
-        </a>
       </div>
     </aside>
   );
@@ -236,10 +223,6 @@ interface TopBarProps {
   runState: string | undefined;
   mode: RuntimeMode;
   onModeChange: (mode: RuntimeMode) => void;
-  generator: RunGenerator;
-  onGeneratorChange: (generator: RunGenerator) => void;
-  maxWorkers: number;
-  onMaxWorkersChange: (n: number) => void;
   isRunning: boolean;
   canStart: boolean;
   onStartRun: () => void;
@@ -251,10 +234,6 @@ export function TopBar({
   runState,
   mode,
   onModeChange,
-  generator,
-  onGeneratorChange,
-  maxWorkers,
-  onMaxWorkersChange,
   isRunning,
   canStart,
   onStartRun,
@@ -288,32 +267,6 @@ export function TopBar({
             { value: "PRODUCTION", label: "Production", tone: "danger" },
           ]}
         />
-        <Segmented
-          label="Generator"
-          value={generator}
-          onChange={onGeneratorChange}
-          options={[
-            { value: "agent", label: "Single agent", title: "One modernizer agent writes the candidate" },
-            { value: "swarm", label: "Swarm", title: "A Coordinator splits the work across parallel Workers, each paired with a Verifier" },
-          ]}
-        />
-        {generator === "swarm" && (
-          <label className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-sidebar pl-2.5 pr-1 text-[12px] text-fg-3">
-            Workers
-            <select
-              aria-label="Maximum workers"
-              value={maxWorkers}
-              onChange={(e) => onMaxWorkersChange(Number(e.target.value))}
-              className="h-5 rounded bg-surface-3 px-1 text-[12px] text-fg focus:outline-none"
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
         <Button variant="primary" onClick={onStartRun} disabled={isRunning || !canStart}>
           {isRunning ? (
             <>
@@ -330,17 +283,6 @@ export function TopBar({
   );
 }
 
-function IconSwarm() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
-      <circle cx="7" cy="7" r="2" />
-      <circle cx="2.5" cy="3" r="1.3" />
-      <circle cx="11.5" cy="3" r="1.3" />
-      <circle cx="7" cy="12" r="1.3" />
-      <path d="M3.5 3.8 5.4 5.8M10.5 3.8 8.6 5.8M7 9v1.7" />
-    </svg>
-  );
-}
 function IconDiff() {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>

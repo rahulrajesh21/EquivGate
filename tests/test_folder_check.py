@@ -22,10 +22,8 @@ from engine.plugins import SystemRunError
 from engine.project import ROOT_DIR, load_project
 from scripts import check_folder as cli
 from scripts.reset_demo import reset_demo_state
-from swarm.brains import ReferencePortBrain, WorkOrder
-from swarm.planner import plan_migration
-from swarm.runner import _legacy_sources
 from tests.polyglot_ports import LOAN_PORT
+from tests.reference_port import merged, reference_port
 
 LEGACY = ROOT_DIR / "plugins/insurance_claims/legacy"
 SEED = 7
@@ -35,17 +33,13 @@ SEED = 7
 def port(tmp_path: Path) -> Path:
     """A correct port in a layout and with names EquivGate never planned: new_engine/app/run.py:decide."""
     reset_demo_state()
-    project = load_project()
-    sources = _legacy_sources(project)
     folder = tmp_path / "work"
-    for task in plan_migration(project, 4).tasks:
-        order = WorkOrder("any author", task, {rel: sources[rel] for rel in task.legacy_files}, 1, 3)
-        for rel, code in ReferencePortBrain().implement(order).items():
-            code = code.replace("adjudicate_modern_claim", "decide").replace("modern_claims_engine", "run")
-            code = code.replace("modern_claims", "app")
-            target = folder / rel.replace("modern_claims_engine", "run").replace("modern_claims/", "app/")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(code, encoding="utf-8")
+    for rel, code in merged(reference_port()).items():
+        code = code.replace("adjudicate_modern_claim", "decide").replace("modern_claims_engine", "run")
+        code = code.replace("modern_claims", "app")
+        target = folder / rel.replace("modern_claims_engine", "run").replace("modern_claims/", "app/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(code, encoding="utf-8")
     return folder
 
 

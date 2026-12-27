@@ -27,7 +27,7 @@ systems:
       - { legacy: page_store.js, modern: modern_notion/page_store.py }
 
 # The legacy web app: server.js serves the browser frontend (web/) and its JSON API over the engine.
-# The swarm ports the server to Python too, so the same frontend runs on the Python backend.
+# The server is ported to Python too, so the same frontend runs on the Python backend.
 app:
   server: plugins/notion_workspace/legacy/server.js   # exports createServer(dbPath)
   port_env: NOTION_PORT      # the old server reads its port and database from these, so a finished folder's server does too
@@ -37,18 +37,6 @@ app:
   requests: plugins/notion_workspace/fixtures/web_requests.json
   generated_ids: ["PG-\\d{5}", "BLK-\\d{13}", "WEB-\\d{13}"]   # ids the server makes up (time-based)
   port: 4101
-  # Browser smoke check after integration: the same session on the legacy and migrated app, same visible text.
-  smoke:
-    - { wait_for: "#page-tree .tree-row" }
-    - { capture: "#quota-text", as: quota before }
-    - { click: "#new-root-page-btn" }
-    - { wait_for: ".tree-row.active .tree-title", text: Untitled }
-    - { click: "#append-block-btn" }
-    - { wait_for: "#blocks-root .block-content", text: New note block }
-    - { wait_for: "#toast" }
-    - { capture: "#toast", as: toast after adding a block }
-    - { capture: "#quota-text", as: quota after }
-    - { capture: "#breadcrumbs", as: breadcrumbs }
 
 state:
   type: sqlite_file
@@ -97,27 +85,6 @@ coverage:
   categorical: [action, actor_role, is_guest]
 
 rules_dir: plugins/notion_workspace/rules
-
-generator:
-  documents: [plugins/notion_workspace/docs/data_retention_policy_2026_11.md]
-  discovery_brief: >-
-    Document every collaborative workspace rule across the legacy Node.js modules: role hierarchy
-    NONE < VIEWER < COMMENTER < EDITOR < OWNER and effective max role (permissions.js), SHARE_PAGE
-    requiring OWNER, TRASH_PAGE/RESTORE_PAGE requiring EDITOR+, and locked pages allowing only OWNER
-    for CREATE_BLOCK/UPDATE_PAGE with PAGE_LOCKED (permissions.js); free-tier workspace limits of
-    1000 blocks (FREE_BLOCK_LIMIT) and 5 distinct guests (FREE_GUEST_LIMIT) in quota.js; half-even
-    banker's rounding to hundredths of a KB in storage_math.js; trash state guards ALREADY_IN_TRASH,
-    NOT_IN_TRASH, PAGE_IN_TRASH, and 15-day TRASH_EXPIRED_15D limit in retention.js; and exact updates
-    to workspaces, pages, page_permissions, and activity_ledger in page_store.js / entrypoint.js.
-  audit_brief: >-
-    Compare Workspace Data Retention Policy 2026-11 Section 3 (extending trash recovery retention window
-    to 30 days) with the legacy 15-day retention limit (retention.js / entrypoint.js), and list every
-    event and downstream page edit affected.
-  build_brief: >-
-    Translate the legacy JavaScript modules into self-contained Python using sqlite3 and decimal.Decimal.
-    Preserve integer/Decimal ROUND_HALF_EVEN to 0.01 KB for storage_kb_delta, exact free-tier quotas
-    (1000 blocks, 5 new guests), effective max(actor_role, explicit permission), page lock rules, and
-    the 15-day trash retention limit (TRASH_EXPIRED_15D) unless a rule approval extends it to 30 days.
 
 approvals:
   approver_label: Workspace Governance

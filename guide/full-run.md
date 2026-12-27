@@ -2,13 +2,13 @@
 
 [Back to the README](../README.md)
 
-In a full run EquivGate plans the migration, has the code written, judges it, asks for approvals and ends with a signed certificate. The new code is always Python. If the code is already written, you do not need this: [check the folder](../README.md#check-your-own-app).
+In a full run EquivGate plans the migration, River Pilot writes the code, and EquivGate judges it, asks for approvals and ends with a signed certificate. The new code is always Python. If the code is already written, you do not need this: [check the folder](../README.md#check-your-own-app).
 
 ```mermaid
 flowchart TB
-    Start["<b>Start</b><br/>pins the cases, the database and the old code"] --> Loop1["<b>Loop 1</b><br/>one agent, the swarm or an outside agent writes the code"]
-    Loop1 --> Known{"Known cases<br/>all the same?"}
-    Known -->|no: try again| Loop1
+    Start["<b>Start</b><br/>pins the cases, the database and the old code"] --> Loop1["<b>Loop 1</b><br/>River Pilot writes the code and may<br/>check it on known cases as often as it likes"]
+    Loop1 -->|one final version| Known{"Known cases<br/>all the same?"}
+    Known -->|no| Failed
     Known -->|yes| Hidden{"Hidden cases<br/>all the same?"}
     Hidden -->|no| Failed["<b>Failed</b>"]
     Hidden -->|yes, but a rule is open| Rule["<b>A person approves the rule</b><br/>not the one who started the run"]
@@ -19,7 +19,7 @@ flowchart TB
     Cert --> Shadow["<b>Shadow release</b>"] --> Second["<b>A second person approves</b>"] --> Release["<b>Production release</b>"]
 ```
 
-`generator` says who writes the code: `agent` (one agent), `swarm` (EquivGate's team) or `external` (an outside agent). All three go through the same checks and approvals.
+EquivGate has no agents of its own: it waits until River Pilot, or another program with the run's token, sends the code. See [River Pilot in a full run](#river-pilot-in-a-full-run).
 
 ## Start one
 
@@ -49,7 +49,7 @@ node plugins/notion_workspace/legacy/server.js
 NOTES_DB_PATH=data/quick_notes.db node plugins/quick_notes/legacy/server.js
 ```
 
-*Migrated Notion web app* (after a swarm run; the same frontend on the Python backend):
+*Migrated Notion web app* (after a run; the same frontend on the Python backend):
 ```bash
 NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/modern_notion_app.py   # http://127.0.0.1:4101
 ```
@@ -66,73 +66,25 @@ NOTION_DB_PATH=data/notion_master.db .venv/bin/python workspace/runs/<run_id>/mo
 | Replays of known and hidden cases | `control/verification.py`, `engine/replay.py`, `engine/inputs.py` |
 | Comparing, sorting differences, rules | `engine/comparison.py`, `engine/classifier.py`, `engine/rules.py` |
 | Certificate and ledger | `engine/certificate.py`, `engine/signing.py`, `engine/ledger.py` |
-| One agent | `agno_core/` |
-| The swarm | `swarm/` |
-| An outside agent | `control/external.py` |
+| River Pilot's side: tasks, checks, the final code | `control/external.py`, `control/jobs.py` |
+| The plan and the checks of one module | `module_check/` |
 | Sign-in and permissions | `auth/` |
 
 ## Control, Security & Durability Plane
 - **Server-authoritative state machine**: Moves every run along `CREATED -> GENERATING -> AWAITING_APPROVAL -> APPROVED -> VERIFYING -> CERTIFIED -> SHADOW_RELEASED -> RELEASED` (or `FAILED` / `CANCELLED`) using optimistic version checks so concurrent writers cannot race, while logging every transition.
-- **Durable job queue & workers**: Leases generation and verification jobs with heartbeats, reclaims stale leases after worker crashes, enforces timeouts and cancellations, and allows at most one active job per run. Workers settle runs strictly from deterministic replay evidence rather than agent prose.
-- **Zero-trust auth & RBAC**: Enforces HS256 JWT authentication and scoped permissions on every action, disables dev-only helpers in production, and blocks direct AgentOS mutation routes so all state changes go through gated server workflows.
+- **Durable job queue & workers**: Leases jobs with heartbeats, reclaims stale leases after worker crashes, enforces timeouts and cancellations, and allows at most one active job per run. Workers settle runs strictly from deterministic replay evidence rather than agent prose.
+- **Zero-trust auth & RBAC**: Enforces HS256 JWT authentication and scoped permissions on every action, disables dev-only helpers in production, and refuses every write outside `/api/`, so all state changes go through the gates.
 - **Separation of duties**: Requires rule approvals from an authorized compliance role distinct from the run submitter, and requires `PRODUCTION` cutovers to follow a `SHADOW` release plus a second approver distinct from both the submitter and committer.
 - **Multi-module candidate registry**: Validates Python syntax, relative importable module structure, and size/file limits (up to 64 modules), then stores each module and manifest immutably by SHA-256 hash.
 
-## Generation Plane: Single-Agent vs. Polyglot Swarm
-1. **Single-Agent Workflow**:
-   - **Loop 1**: Runs legacy analysis and regulatory auditing in parallel, then iterates code generation against deterministic training replay until zero unexplained migration bugs remain.
-   - **Loop 2**: Triggered server-side only after all pending rules are approved, patching the candidate for the approved rules until training and holdout replays achieve full equivalence.
-2. **Multi-Agent Migration Swarm**:
-   - **Coordinator & Planner**: Splits Python, Java, or Node.js legacy systems into disjoint per-module tasks, caps parallel workers balanced by legacy size, and pairs one Verifier per two Workers.
-   - **Append-only Board & Mention Router**: Publishes every post to an append-only board for human observability (rendered as an interactive Hive Graph). Agents cannot read the board—each receives only posts that `@mention` it, while the board enforces file ownership, a 3-attempt cap, and structured critique schemas.
-   - **Deterministic Module Verification**:
-     - *Python legacy*: Checks static contracts, replays recorded legacy calls with exact `Decimal` scale, swaps each modern module into a copy of the legacy system for training replay, and uses a model reviewer to probe uncovered legacy branches with literal-argument test calls verified in the sandbox.
-     - *Java & Node.js legacy*: Records cross-file legacy calls, constants, and before/after SQLite snapshots once during training execution into tagged JSON, then verifies each Python module independently in the sandbox with every sibling module stubbed to return its recorded legacy answers.
-     - *Legacy web apps* (`app:` in `project.yaml`): One more task ports the legacy web server to Python (`handle_request` plus a standard-library `serve()`). The legacy server answers a script of browser requests once, and each response and the database rows after it are recorded. The Python server must give the same status, Content-Type, JSON and rows, with the engine stubbed from that recording. The frontend files are carried into the candidate unchanged under `web/`, so the run's workspace holds the whole app.
-   - **Swarm Loop 2**: Re-records the legacy reference with approved rule parameters, triages all completed modules in parallel, reopens only the affected module(s) from their verified versions, and merges the updated branches.
+## Checking one module at a time
 
-```mermaid
-flowchart TB
-    subgraph Board["Shared board (swarm_messages, append-only)"]
-        R["MentionRouter<br/>delivers a post + payload<br/>only to the agents it tags"]
-    end
+EquivGate splits the old code into one task per module, so agents can work at the same time without sharing a file. River Pilot may group the tasks its own way, and can send any module to `check-module` before the whole is ready. The checks use the known cases only, and no AI. A module that is wrong comes back with the function, what the old code does, what the new code did and what to fix.
 
-    C["@Coordinator<br/>plans tasks, assigns, handles escalations"]
-
-    subgraph Pod1["Pod 1"]
-        W1["@Worker-1<br/>own branch, owned files only"]
-        W2["@Worker-2<br/>own branch, owned files only"]
-        V1["@Verifier-1<br/>no LLM: static, probe, swap-in"]
-    end
-
-    subgraph Pod2["Pod 2"]
-        W3["@Worker-3"]
-        W4["@Worker-4"]
-        V2["@Verifier-2"]
-    end
-
-    INT["Integration<br/>assert disjoint files, merge branches"]
-    HUM["Human review<br/>(console Graph / Board tabs)"]
-    LOOP["Loop 1 gates<br/>training replay → hidden holdout"]
-
-    C <--> R
-    W1 <--> R
-    W2 <--> R
-    W3 <--> R
-    W4 <--> R
-    V1 <--> R
-    V2 <--> R
-
-    W1 -. "reviewed by" .-> V1
-    W2 -. "reviewed by" .-> V1
-    W3 -. "reviewed by" .-> V2
-    W4 -. "reviewed by" .-> V2
-
-    C -- "all tasks DONE" --> INT
-    INT -- "multi-module candidate (source: swarm)" --> LOOP
-    C -- "ESCALATED task" --> HUM
-    Board -. "every post readable by humans" .-> HUM
-```
+- **Python**: the names and parameters must be there. Then calls recorded from the old code are repeated on the new module, with exact `Decimal` scale, and the module takes the old one's place in a copy of the old system for a replay.
+- **Java and Node.js**: the calls between files, the constants and the database rows before and after are recorded once. The new Python module is then run alone, and every other module answers from that recording.
+- **Web apps** (`app:` in `project.yaml`): one more task is the web server (`handle_request` plus a standard-library `serve()`). It must answer a script of browser requests with the same status, Content-Type, JSON and rows as the old server. The frontend files are carried over unchanged, under `web/`.
+- **Loop 2**: the old code is recorded again with the approved rule's values, so only the modules that the rule changes fail until they are updated.
 
 ## Deterministic Verification, Holdout & Evidence Plane
 - **Isolated sandbox execution**: Runs untrusted candidate bundles with an empty environment inside a private directory—using throwaway Docker containers with no network, read-only root, dropped capabilities, and resource limits in production, or macOS seatbelt isolation locally.
@@ -143,9 +95,6 @@ flowchart TB
 
 ## River Pilot in a full run
 
-Start a run with `generator: "external"` and an outside agent writes the code, while EquivGate's hidden cases, approvals and certificate stay the same. The run's submitter gets the agent a token that works for that run only. The agent reads its tasks, checks modules and candidates, and submits one final candidate per loop.
+The run's submitter gets the agent a token that works for that run only. The agent reads its tasks, checks modules and candidates, and submits one final candidate per loop.
 
-- `integrations/river-pilot/equivgate-migrate/` is the skill a River Pilot lead agent follows.
-- `EQUIVGATE_SWARM_BRAIN=river` keeps EquivGate's own swarm and lets a River Pilot agent write each module.
-
-The [plan](../swarm/river-pilot-integration-plan.md) has the design, the security set-up and the results of every trial.
+`integrations/river-pilot/equivgate-migrate/` is the skill a River Pilot lead agent follows. The [plan](river-pilot-plan.md) has the design, the security set-up and the results of every trial.
