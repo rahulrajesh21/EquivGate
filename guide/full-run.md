@@ -34,19 +34,15 @@ EquivGate has no agents of its own: it waits until River Pilot, or another progr
 cd frontend && npm ci && npm run dev
 ```
 
-`EQUIVGATE_PROJECT` in `.env` chooses the project. `stock_ledger` and `timeoff` cannot be used here: they only check finished code. `reset_demo.py` deletes the whole control database, so do not run it where you want to keep something.
+`EQUIVGATE_PROJECT` in `.env` chooses the project. `timeoff` cannot be used here: it only checks finished code. `reset_demo.py` deletes the whole control database, so do not run it where you want to keep something.
 
 *Production deployment*: run `app.py` with `EQUIVGATE_EMBEDDED_WORKERS=0` and dedicated workers (`python -m control.worker`) backed by PostgreSQL (`EQUIVGATE_DATABASE_URL`, e.g., `docker compose up -d`).
 
-*The legacy demo apps in a browser*:
+*The legacy demo app in a browser*:
 ```bash
 # a Notion-like workspace: http://127.0.0.1:4100
 .venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
 node plugins/notion_workspace/legacy/server.js
-
-# a small notes app: http://127.0.0.1:4200
-.venv/bin/python -m plugins.quick_notes.fixtures.seed_data
-NOTES_DB_PATH=data/quick_notes.db node plugins/quick_notes/legacy/server.js
 ```
 
 *Migrated Notion web app* (after a run; the same frontend on the Python backend):

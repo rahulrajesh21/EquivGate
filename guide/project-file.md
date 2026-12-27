@@ -6,7 +6,7 @@ Each old app has a folder in `plugins/` with a `project.yaml`. It says how the o
 
 ## Web apps
 
-**Adding a web app to a project.** Add a `web` section to its `project.yaml`; `plugins/quick_notes/project.yaml` is the example. It needs an old Node.js server that exports `createServer(dbPath)`, a SQLite database, new code in Python, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
+**Adding a web app to a project.** Add a `web` section to its `project.yaml`. It needs an old Node.js server that exports `createServer(dbPath)`, a SQLite database, new code in Python, and a project without rules. The page check needs Chrome, Chromium, Edge or Brave.
 
 **An app that is only a web app.** With `type: web_app` as the legacy system there is no function to call: only the server, its pages and the database are compared. `plugins/timeoff` is the example, the open-source app [TimeOff.Management](https://github.com/timeoff-management/timeoff-management-application) (MIT). Its `web` section uses what such an app needs:
 
@@ -21,10 +21,10 @@ Install the old app's packages once: `(cd plugins/timeoff/legacy && npm ci && np
 
 ## Programs in any language
 
-The old code, the new code or both can be a program in any language that this computer can build and run. `plugins/stock_ledger` is the example: a C++ program, checked against its JavaScript rewrite in `tests/stock_port`.
+The old code, the new code or both can be a program in any language that this computer can build and run.
 
 ```bash
-.venv/bin/python scripts/check_folder.py tests/stock_port --project plugins/stock_ledger/project.yaml
+.venv/bin/python scripts/check_folder.py FOLDER --project plugins/NAME/project.yaml
 ```
 
 Such a program reads one JSON action per line from standard input and prints one JSON result per line, in the same order. Anything else it wants to say goes to standard error. Its database is the SQLite file named by an environment variable. If the old app does not work like this yet, give it a small main program that does.
@@ -35,7 +35,7 @@ The project file says how to build and start each side:
 systems:
   legacy:
     type: program
-    code_dir: plugins/stock_ledger/legacy
+    code_dir: plugins/NAME/legacy
     filename: main.cpp
     sources: [.cpp, .hpp]                 # which files are code
     build: [c++, -std=c++17, -o, "{out}/stock", "**/*.cpp", -lsqlite3]   # leave out if there is nothing to build

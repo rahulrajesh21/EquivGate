@@ -18,7 +18,7 @@
 
 Put them in `.env`. `.env.example` has the rest, with an explanation of each.
 
-- `EQUIVGATE_PROJECT`: selects active domain (`plugins/insurance_claims/project.yaml`, `plugins/payroll_tax/project.yaml`, `plugins/loan_origination/project.yaml`, `plugins/notion_workspace/project.yaml`, `plugins/quick_notes/project.yaml`, `plugins/stock_ledger/project.yaml`, or `plugins/timeoff/project.yaml`).
+- `EQUIVGATE_PROJECT`: selects active domain (`plugins/notion_workspace/project.yaml` or `plugins/timeoff/project.yaml`).
 - `EQUIVGATE_EXTERNAL_TIMEOUT`: seconds a run waits for River Pilot's code (default `7200`).
 
 ## API endpoints

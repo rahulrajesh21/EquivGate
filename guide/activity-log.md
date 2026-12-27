@@ -7,19 +7,19 @@ Record what people really do with the old app. From then on, every check of that
 **A web app.** Leave the old app running and start the recorder in front of it. Use the address the recorder prints until you press Ctrl-C:
 
 ```bash
-.venv/bin/python scripts/record_use.py web --project plugins/quick_notes/project.yaml --database data/quick_notes.db --server http://localhost:4200 --port 4300
+.venv/bin/python scripts/record_use.py web --project plugins/timeoff/project.yaml --database data/timeoff.db --server http://localhost:3000 --port 4300
 ```
 
 **A program.** Put this in the place where the old command is started. The program works as always, and each run adds its actions to the recording:
 
 ```bash
-.venv/bin/python scripts/record_use.py program --project plugins/stock_ledger/project.yaml --database stock.db --name shop -- ./stock
+.venv/bin/python scripts/record_use.py program --project plugins/NAME/project.yaml --database app.db --name shop -- ./app
 ```
 
 **A log you already have.** With one JSON action per line, and the database as it was before the first one:
 
 ```bash
-.venv/bin/python scripts/record_use.py add --project plugins/stock_ledger/project.yaml --database before.db actions.jsonl
+.venv/bin/python scripts/record_use.py add --project plugins/NAME/project.yaml --database before.db actions.jsonl
 ```
 
 **Nobody to record.** Simulated people can use the old web app instead. They sign in, read the pages the old app gives them, follow links, fill in forms, mistype a password, click twice. Nobody writes the actions down by hand, and no AI is used; the same `--seed` gives the same people:

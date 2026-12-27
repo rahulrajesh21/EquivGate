@@ -8,39 +8,26 @@ AI agents may write the new code. They never decide whether it is right.
 
 https://github.com/user-attachments/assets/8a221977-717a-48ea-8366-74ff7e66493f
 
-**Contents:** [Try it](#try-it) · [How a check works](#how-a-check-works) · [What it can check](#what-it-can-check) · [Check your own app](#check-your-own-app) · [Activity log](#activity-log) · [With River Pilot](#with-river-pilot) · [Architecture](#architecture) · [Set up the server](#set-up-the-server) · [Limits](#limits) · [More documentation](#more-documentation)
+**Contents:** [Set up](#set-up) · [How a check works](#how-a-check-works) · [What it can check](#what-it-can-check) · [Check your own app](#check-your-own-app) · [Activity log](#activity-log) · [With River Pilot](#with-river-pilot) · [Architecture](#architecture) · [Set up the server](#set-up-the-server) · [Limits](#limits) · [More documentation](#more-documentation)
 
-## Try it
+## Set up
 
-You need a Mac, [uv](https://docs.astral.sh/uv/), Node.js 22.5 or newer and a C++ compiler (`xcode-select --install`). No account and no AI key.
+You need a Mac, [uv](https://docs.astral.sh/uv/), and Node.js 22.5 or newer. No account and no AI key.
 
 ```bash
 uv sync
 cp .env.example .env
-.venv/bin/python -m plugins.stock_ledger.fixtures.seed_data
-.venv/bin/python scripts/check_folder.py tests/stock_port --project plugins/stock_ledger/project.yaml
+.venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
+.venv/bin/python scripts/check_folder.py FOLDER --project plugins/notion_workspace/project.yaml
 ```
 
-This compares a small warehouse program in C++ with its rewrite in JavaScript. It takes a few seconds:
+For `timeoff`, install its packages once and seed its sample database:
 
-```text
-PASS: the new code behaves the same as the legacy code on every case
-
-Called: main.js  (5 files)
-Training  32/32 matched, 0 bugs, 0 database row differences
-Hidden    70/70 matched, 0 bugs, 0 database row differences
+```bash
+(cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)
+.venv/bin/python -c "from plugins.timeoff.fixtures.seed_data import seed_baseline; seed_baseline()"
+.venv/bin/python scripts/check_folder.py FOLDER --project plugins/timeoff/project.yaml
 ```
-
-Now break it. Copy `tests/stock_port`, and in `src/ledger.js` of the copy change `item.on_hand + delta < 0` to `<= 0`, so that nobody can take the last item from the shelf. Check the copy:
-
-```text
-FAIL: the new code behaves differently from the legacy code
-
-Training  32/32 matched, 0 bugs, 0 database row differences
-Hidden    43/70 matched, 27 bugs, 6 database row differences
-```
-
-The 32 known cases did not notice it. The hidden ones did. They are made new for every check, so your numbers will be a little different.
 
 ## How a check works
 
@@ -81,9 +68,9 @@ There are four verdicts. The number is the exit status of `scripts/check_folder.
 
 | Old app | New app | Example in `plugins/` |
 |---|---|---|
-| A web app in Node.js: its server, its pages and its database | Python | `timeoff`: a whole holiday planner, the open-source app [TimeOff.Management](https://github.com/timeoff-management/timeoff-management-application)<br/>`quick_notes`: a small notes app |
-| A program in any language that reads and writes JSON lines | Any language | `stock_ledger`: C++ to JavaScript |
-| A function in Python, Java or Node.js | Python | `insurance_claims`, `payroll_tax`, `loan_origination`, `notion_workspace` |
+| A web app in Node.js: its server, its pages and its database | Python | `timeoff`: a whole holiday planner, the open-source app [TimeOff.Management](https://github.com/timeoff-management/timeoff-management-application) |
+| A program in any language that reads and writes JSON lines | Any language | Bring your own `project.yaml` (see [The project file](guide/project-file.md)) |
+| A function in Python, Java or Node.js | Python | `notion_workspace` |
 
 The database is SQLite in all of them.
 
@@ -117,7 +104,7 @@ An activity log is what people did in the old app. Every check then does the sam
 **From real people.** Put the recorder in front of the running old app and use the address that it prints:
 
 ```bash
-.venv/bin/python scripts/record_use.py web --project plugins/quick_notes/project.yaml --database data/quick_notes.db --server http://localhost:4200 --port 4300
+.venv/bin/python scripts/record_use.py web --project plugins/timeoff/project.yaml --database data/timeoff.db --server http://localhost:3000 --port 4300
 ```
 
 **From simulated people,** when there is nobody to record. They sign in, follow links, fill in forms and make mistakes, by fixed rules and without AI:
@@ -146,7 +133,7 @@ flowchart LR
 
 1. Commit `.github/equivgate.json` to the default branch of the repository you migrate. Repositories without it are not checked.
    ```json
-   {"project": "plugins/quick_notes/project.yaml", "legacy": "legacy"}
+   {"project": "plugins/notion_workspace/project.yaml", "legacy": "legacy"}
    ```
    `"entry"` and `"server"` can name the function to call and the server to start.
 2. Keep EquivGate running: see [Set up the server](#set-up-the-server).
@@ -225,7 +212,7 @@ EquivGate is written in Python 3.12 with FastAPI, and has no AI in it; the sign-
 
 EquivGate Pilot and full runs need the server. `scripts/check_folder.py` does not.
 
-1. Do the first two commands of [Try it](#try-it).
+1. Do the first two commands of [Set up](#set-up).
 2. Make a key with the command below, and put it in `.env` as `JWT_VERIFICATION_KEY`. The server does not start without one.
    ```bash
    .venv/bin/python -c "import secrets; print(secrets.token_urlsafe(48))"
@@ -241,7 +228,6 @@ Some projects need more:
 | For | Install |
 |---|---|
 | Clicks and pages | Chrome, Chromium, Edge or Brave |
-| `loan_origination` | A Java JDK, 21 or newer, and `sqlite3` |
 | `timeoff` | Its packages: `(cd plugins/timeoff/legacy && npm ci && npm rebuild sqlite3 --ignore-scripts=false)` |
 | A full run | River Pilot, which writes the code |
 

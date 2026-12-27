@@ -1,5 +1,5 @@
 {
-  "project": "plugins/insurance_claims/project.yaml",
+  "project": "plugins/notion_workspace/project.yaml",
   "legacy": "legacy",
   "approved_rules": []
 }
