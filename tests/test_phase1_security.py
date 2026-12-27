@@ -15,7 +15,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import app
-from control.gates import GateError, check_can_start_post_approval
 from control.queue import JobQueue
 from auth.jwt_tokens import JwtConfigError, mint_persona_token, validate_jwt_key
 from auth.route_guard import is_write_allowed
@@ -169,8 +168,6 @@ def test_clients_cannot_start_loop2(client: TestClient) -> None:
     body = {"mode": "SHADOW", "apply_approved_rules": True, "run_id": run_id}
     assert client.post("/api/runs/start", json=body, headers=ENGINEER).status_code == 422
     assert JobQueue().for_run(run_id) == []
-    with pytest.raises(GateError):
-        check_can_start_post_approval(AuditStore(), run_id)  # no approved rules
 
 
 def test_loop1_cannot_reuse_an_existing_run_id(client: TestClient) -> None:

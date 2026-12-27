@@ -201,11 +201,6 @@ def _plan_modules(project: Project, code_dir: Path, layout: dict[str, str], max_
         module_map.append({"legacy": rel, "modern": modern_of[rel], "module": module_name(modern_of[rel]),
                            "names": required})
     allowed_packages = sorted({module_name(m).split(".")[0] for m in modern_of.values()})
-    params = dict(getattr(legacy, "params", {}) or {})
-    entry_signature = contract.signature
-    if params:  # the legacy options become keyword arguments with the legacy defaults
-        extra = ", ".join(f"{python_name(k)}={v!r}" for k, v in params.items())
-        entry_signature = f"{contract.signature[:-1]}, {extra})" if contract.signature.endswith(")") else contract.signature
     app = webapp.AppSpec.from_project(project)
     if app is not None:
         _check_path(app.modern)

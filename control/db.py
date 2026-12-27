@@ -253,11 +253,6 @@ schema_meta = Table(
 SCHEMA_VERSION = 7
 GENESIS_HASH = "0" * 64
 
-ALL_TABLES = [
-    runs, run_transitions, jobs, candidates, replay_runs, virtual_write_ledger, compliance_rulings,
-    ledger_entries, ledger_head, certificates, release_approvals, swarm_messages, schema_meta,
-]
-
 # Evidence never changes once written: UPDATE and DELETE are rejected by the database itself.
 # (Deployed Postgres also gives the app role INSERT/SELECT only on these: deploy/postgres_roles.sql.)
 APPEND_ONLY_TABLES = [

@@ -622,10 +622,6 @@ class ModuleVerifier:
             shutil.rmtree(root, ignore_errors=True)
             (root.parent / f"{root.name}.db").unlink(missing_ok=True)
 
-    def _legacy_name(self, task: p.Task, function: str) -> str:
-        names = {v: k for k, v in (task.contract.get("name_map") or {}).items()}
-        return f"{PurePosixPath(task.legacy_files[0]).stem}.{names.get(function, function)}"
-
     def bridge_probe_check(self, task: p.Task, files: dict[str, str], attempt: int) -> tuple[p.Critique | None, dict[str, Any]]:
         assert self.bridge is not None
         rel = task.legacy_files[0]

@@ -17,7 +17,7 @@ from typing import Any
 from agno.run import RunContext
 from agno.tools import tool
 
-from control.candidates import CandidateDrafts, CandidateRegistry, CandidateRejected
+from control.candidates import CandidateDrafts, CandidateRejected
 from engine.plugins import StateHandle
 from engine.project import load_project
 

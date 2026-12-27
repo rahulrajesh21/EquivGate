@@ -143,10 +143,6 @@ export async function fetchModernCode(
   return requestJson(`/api/workspace/modern-code?run_id=${encodeURIComponent(runId)}`, token);
 }
 
-export async function cancelRun(runId: string, token: string): Promise<{ ok: boolean }> {
-  return requestJson(`/api/runs/${encodeURIComponent(runId)}/cancel`, token, { method: "POST" });
-}
-
 export async function fetchCertificate(
   runId: string,
   token: string

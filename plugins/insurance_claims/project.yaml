@@ -19,7 +19,6 @@ systems:
     filename: modern_claims_engine.py
     entrypoint: adjudicate_modern_claim
     signature: adjudicate_modern_claim(claim, db_path)
-    template: plugins/insurance_claims/workspace/modern_claims_engine.py
     layout:                         # suggested legacy -> modern modules (guidance for the generator)
       - { legacy: entrypoint.py, modern: modern_claims_engine.py }
       - { legacy: intake_router.py, modern: modern_claims/intake.py }

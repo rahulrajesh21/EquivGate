@@ -47,7 +47,6 @@ class CandidateContract:
     filename: str  # the entry module's path inside the candidate, e.g. modern_engine.py or modern/engine.py
     entrypoint: str
     signature: str
-    template: Path | None
     layout: tuple[dict[str, Any], ...] = ()  # optional guidance: which legacy files become which modules
     program: ProgramSpec | None = None  # the new version is a program in another language; `entrypoint` is then empty
 
@@ -124,10 +123,6 @@ class Project:
             return ProgramSystem(self.candidate.program, Path(code_path), self.candidate.filename, self.case_id_field)
         return SandboxedPythonSystem(Path(code_path), self.candidate.entrypoint, entry_module=self.candidate.entry_module)
 
-    def case_key_tables(self) -> dict[str, str]:
-        """table -> column holding the case id, for tables whose rows each belong to one case."""
-        return {name: spec["case_key"] for name, spec in self.state.tables.items() if spec.get("case_key")}
-
     def required_boundary_cases(self, rule_ids: list[str] | None = None) -> dict[str, list[Any]]:
         required: dict[str, list[Any]] = {}
         for rule in self.rules.values():
@@ -197,7 +192,7 @@ def _build_web_app(path: Path, config: dict[str, Any]) -> Project:
     return Project(
         path=path, config=config, rules={}, sha256=_project_hash(config, {}),
         legacy=WebApp((ROOT_DIR / config["web"]["server"]).parent),
-        candidate=CandidateContract(filename="", entrypoint="", signature="a web server in Python", template=None),
+        candidate=CandidateContract(filename="", entrypoint="", signature="a web server in Python"),
         state=SqliteFileState(config["state"]["tables"]),
         inputs=None, oracle=None, comparison=ComparisonSpec.from_config({"outputs": {"fields": {}}}),
         baseline_path=ROOT_DIR / config["state"]["baseline"],
@@ -297,7 +292,6 @@ def _build(path: Path) -> Project:
             signature=str(cand.get("signature") or ("a program that reads one JSON action per line and prints one JSON result per line"
                                                     if program else f"{cand['entrypoint']}(case, state_path)")),
             program=program,
-            template=resolve(cand.get("template")),
             layout=tuple(dict(item) for item in layout),
         ),
         state=SqliteFileState(config["state"]["tables"]),

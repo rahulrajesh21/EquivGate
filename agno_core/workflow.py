@@ -7,7 +7,6 @@ decide a run's state or release anything; the worker and the API gates do that.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 from agno.run import RunContext
@@ -15,7 +14,6 @@ from agno.workflow import Loop, Parallel, Step, StepInput, StepOutput, Workflow
 
 from agno_core.agents import build_agents, get_runtime_db
 from control.verification import replay_latest_candidate  # noqa: F401  (re-exported for callers)
-from engine.audit_store import AuditStore
 from engine.project import load_project
 
 
