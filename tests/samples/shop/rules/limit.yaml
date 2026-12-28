@@ -1,0 +1,12 @@
+id: SHOP-LIMIT-20
+title: Up to 20 pieces in one order
+source: tests/samples/shop/__init__.py
+applies_when: "10 < quantity <= 20"
+expected_change:
+  oracle: legacy_with_params
+  params: { max_quantity: 20 }
+required_boundary_cases:
+  field: quantity
+  values: [10, 11, 20, 21]
+approver_role: compliance_officer
+generator_hint: Accept orders of up to 20 pieces.

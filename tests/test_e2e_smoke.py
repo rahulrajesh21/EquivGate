@@ -18,8 +18,8 @@ from tests.fakes import generator, latest_replay
 def test_end_to_end_smoke() -> None:
     reset_summary = reset_demo_state()
     assert reset_summary["ok"] is True
-    assert reset_summary["train_cases"] == 50
-    assert reset_summary["baseline_rows"]["policy_accumulators"] == 15
+    assert reset_summary["train_cases"] == 40
+    assert reset_summary["baseline_rows"]["workspaces"] == 3
 
     client = TestClient(app)
     tokens = client.get("/api/auth/demo-tokens").json()
@@ -36,7 +36,7 @@ def test_end_to_end_smoke() -> None:
     run_id = start.json()["run_id"]
     assert meta(run_id)["state"] == "CREATED"
 
-    # 2. A worker runs Loop 1: migration bugs cleared, 3 regulatory conflicts remain (47/50).
+    # 2. A worker runs Loop 1: migration bugs cleared, 6 regulatory conflicts remain (34/40).
     assert worker.run_once() is True
     m = meta(run_id)
     assert m["state"] == "AWAITING_APPROVAL" and m["status"] == "AWAITING_COMPLIANCE_APPROVAL"
@@ -45,22 +45,22 @@ def test_end_to_end_smoke() -> None:
     holdout1 = latest_replay(replays, "holdout")
     assert (holdout1["migration_bug_count"], holdout1["db_row_mismatch_count"]) == (0, 0)
     assert holdout1["regulatory_conflict_count"] > 0  # the 16 and 30 day boundary cases at least
-    assert (loop1["matched"], loop1["migration_bug_count"], loop1["regulatory_conflict_count"]) == (47, 0, 3)
+    assert (loop1["matched"], loop1["migration_bug_count"], loop1["regulatory_conflict_count"]) == (34, 0, 6)
     assert loop1["db_row_mismatch_count"] == 0
     assert len(loop1["candidate_sha256"]) == 64
 
     # 3. Compliance gate: engineer 403, compliance officer 200; approval queues Loop 2 server-side.
-    ruling = {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "Approve Bulletin 2026-04 Sec 4.2."}
+    ruling = {"run_id": run_id, "rule_id": "POLICY-2026-11-S3", "rationale": "Approve Policy 2026-11 Sec 3."}
     assert client.post("/api/compliance/ruling", json=ruling, headers=eng_headers).status_code == 403
     approved = client.post("/api/compliance/ruling", json=ruling, headers=co_headers)
     assert approved.status_code == 200, approved.text
     assert meta(run_id)["state"] == "APPROVED"
-    # 4. Loop 2: 50/50 parity, $0.00 drift, 0 DB row diffs -> CERTIFIED.
+    # 4. Loop 2: 40/40 parity, $0.00 drift, 0 DB row diffs -> CERTIFIED.
     assert worker.run_once() is True
     status = client.get(f"/api/runs/{run_id}/status", headers=eng_headers).json()
     assert status["meta"]["state"] == "CERTIFIED"
     loop2 = latest_replay(status["replay_runs"], "train")
-    assert (loop2["status"], loop2["matched"], loop2["total"]) == ("EQUIVALENT", 50, 50)
+    assert (loop2["status"], loop2["matched"], loop2["total"]) == ("EQUIVALENT", 40, 40)
     holdout2 = latest_replay(status["replay_runs"], "holdout")
     assert holdout2["status"] == "EQUIVALENT" and holdout2["matched"] == holdout2["total"] > 40
     assert loop2["total_dollar_drift"] == "0.00" and loop2["db_row_mismatch_count"] == 0
@@ -81,12 +81,12 @@ def test_end_to_end_smoke() -> None:
     assert [r["split"] for r in cert["json"]["replay_iterations"]] == ["train", "holdout", "train", "holdout"]
     assert cert["json"]["coverage"]["holdout"]["boundary_cases_complete"] is True
     [rule] = cert["json"]["rules"]
-    assert rule["id"] == "BULLETIN-2026-04-S4.2" and rule["applied"] and rule["approval"]["officer_sub"] == "demo-compliance_officer"
+    assert rule["id"] == "POLICY-2026-11-S3" and rule["applied"] and rule["approval"]["officer_sub"] == "demo-compliance_officer"
     assert cert["release_log"][0]["status"] == "INTERCEPTED_SHADOW"
     assert cert["json"]["modern_artifact"]["sha256"] == loop2["candidate_sha256"]
     assert cert["json"]["signature"]["algorithm"] == "Ed25519"
     assert cert["verification"]["ok"] is True, cert["verification"]
-    assert "50/50" in cert["markdown"]
+    assert "40/40" in cert["markdown"]
 
     # 7. Production release: a second person approves this exact certificate, then a non-submitter commits.
     second = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='release-approver')}"}

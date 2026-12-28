@@ -22,11 +22,13 @@ from engine.plugins import SystemRunError
 from engine.project import ROOT_DIR, load_project
 from scripts import check_folder as cli
 from scripts.reset_demo import reset_demo_state
-from tests.polyglot_ports import LOAN_PORT
+from tests.fakes import ENGINE_15D
 from tests.reference_port import merged, reference_port
 
-LEGACY = ROOT_DIR / "plugins/insurance_claims/legacy"
+SHOP = ROOT_DIR / "tests/samples/shop"
 SEED = 7
+OWN_NAMES = (("execute_modern_notion_action", "decide"), ("modern_notion_engine", "run"), ("modern_notion_app", "server"),
+             ("storage_math", "sizes"), ("modern_notion", "app"))
 
 
 @pytest.fixture()
@@ -34,20 +36,20 @@ def port(tmp_path: Path) -> Path:
     """A correct port in a layout and with names EquivGate never planned: new_engine/app/run.py:decide."""
     reset_demo_state()
     folder = tmp_path / "work"
-    for rel, code in merged(reference_port()).items():
-        code = code.replace("adjudicate_modern_claim", "decide").replace("modern_claims_engine", "run")
-        code = code.replace("modern_claims", "app")
-        target = folder / rel.replace("modern_claims_engine", "run").replace("modern_claims/", "app/")
+    for rel, code in ENGINE_15D.items():
+        for planned, own in OWN_NAMES:
+            rel, code = rel.replace(planned, own), code.replace(planned, own) if rel.endswith(".py") else code
+        target = folder / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(code, encoding="utf-8")
     return folder
 
 
 def add_rounding_bug(folder: Path) -> None:
-    money = folder / "app/money.py"
-    code = money.read_text(encoding="utf-8")
-    assert "rounding=ROUND_DOWN)" in code
-    money.write_text(code.replace("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")'), encoding="utf-8")
+    sizes = folder / "app/sizes.py"
+    code = sizes.read_text(encoding="utf-8")
+    assert "if rem > 5 or" in code
+    sizes.write_text(code.replace("if rem > 5 or", "if rem > 9 or"), encoding="utf-8")
 
 
 def test_a_correct_port_in_any_layout_has_no_bugs_only_the_rule_conflict(port: Path) -> None:
@@ -60,8 +62,6 @@ def test_a_correct_port_in_any_layout_has_no_bugs_only_the_rule_conflict(port: P
         assert counts["matched"] + counts["held_for_rules"] == counts["cases"] > 0
         assert counts["held_same_as_legacy"] == counts["held_for_rules"] > 0
     assert result["rules_to_approve"] and result["differences"] == []
-    # helpers that needed no change are part of a real port: judged with it, and listed
-    assert "app/money.py" in result["unchanged_legacy_files"]
 
 
 def test_a_behaviour_change_fails_and_hidden_cases_are_reported_as_counts_only(port: Path) -> None:
@@ -74,9 +74,9 @@ def test_a_behaviour_change_fails_and_hidden_cases_are_reported_as_counts_only(p
     project = load_project()
     hidden = project.inputs.cases("holdout", seed=SEED, baseline=project.baseline_path,
                                   required_boundary_cases=project.required_boundary_cases())
-    training_ids = {c["claim_id"] for c in project.inputs.cases("train")}
+    training_ids = {c["event_id"] for c in project.inputs.cases("train")}
     text = json.dumps(result, default=str)
-    assert not [c["claim_id"] for c in hidden if c["claim_id"] not in training_ids and c["claim_id"] in text]
+    assert not [c["event_id"] for c in hidden if c["event_id"] not in training_ids and c["event_id"] in text]
 
 
 def return_a_record(folder: Path) -> None:
@@ -85,8 +85,8 @@ def return_a_record(folder: Path) -> None:
 from dataclasses import make_dataclass
 from run import decide as _decide
 
-def decide_typed(claim, db_path):
-    out = _decide(claim, db_path)
+def decide_typed(event, db_path):
+    out = _decide(event, db_path)
     return make_dataclass("Outcome", list(out), frozen=True, slots=True)(**out)
 """, encoding="utf-8")
 
@@ -103,23 +103,26 @@ def test_a_typed_record_is_compared_field_by_field(port: Path) -> None:
 
 
 def test_a_result_that_is_not_data_still_cannot_run(port: Path) -> None:
-    (port / "odd.py").write_text("def decide_odd(claim, db_path):\n    return object()\n", encoding="utf-8")
+    (port / "odd.py").write_text("def decide_odd(event, db_path):\n    return object()\n", encoding="utf-8")
     result = fc.check_folder(port, "odd.py:decide_odd", seed=SEED)
     assert result["verdict"] == fc.CANNOT_RUN and "not JSON serializable" in result["error"]
 
 
-def test_a_port_of_a_java_program_is_judged_the_same_way(tmp_path: Path) -> None:
-    project = load_project(ROOT_DIR / "plugins/loan_origination/project.yaml")
+@pytest.mark.parametrize("language", ["python", "java"])
+def test_a_port_of_a_python_or_java_program_is_judged_the_same_way(tmp_path: Path, language: str) -> None:
+    project = load_project(SHOP / f"{language}.yaml")
     project.seed()
-    for rel, code in LOAN_PORT.items():
+    for rel, code in merged(reference_port(load_project(SHOP / "python.yaml"))).items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(code, encoding="utf-8")
     good = fc.check_folder(tmp_path, project=project, seed=SEED)  # the entry is found by the project's name for it
-    pricing = tmp_path / "modern_loans/pricing.py"
-    pricing.write_text(pricing.read_text(encoding="utf-8").replace("ROUND_HALF_EVEN", "ROUND_HALF_UP"), encoding="utf-8")
+    money = tmp_path / "shop_parts/money.py"
+    money.write_text(money.read_text(encoding="utf-8").replace("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")'), encoding="utf-8")
     bad = fc.check_folder(tmp_path, project=project, seed=SEED)
 
-    assert good["verdict"] in {fc.PASS, fc.NEEDS_APPROVAL} and good["training"]["bugs"] == good["hidden"]["bugs"] == 0
+    assert good["verdict"] == fc.NEEDS_APPROVAL and good["training"]["bugs"] == good["hidden"]["bugs"] == 0
+    # helpers that needed no change are part of a real port: judged with it, and listed
+    assert ("shop_parts/money.py" in good["unchanged_legacy_files"]) == (language == "python")
     assert bad["verdict"] == fc.BUGS
 
 
@@ -140,19 +143,20 @@ def test_each_check_draws_new_hidden_cases(port: Path, monkeypatch: pytest.Monke
 
 
 def test_the_original_legacy_code_and_code_that_only_calls_it_cannot_pass(tmp_path: Path) -> None:
-    reset_demo_state()
+    project = load_project(SHOP / "python.yaml")
+    project.seed()
     folder = tmp_path / "work"
     (folder / "old").mkdir(parents=True)
-    for path in LEGACY.glob("*.py"):
+    for path in (SHOP / "python").glob("*.py"):
         (folder / "old" / path.name).write_bytes(path.read_bytes())
     with pytest.raises(fc.FolderError):
-        fc.check_folder(folder, "old/entrypoint.py:adjudicate_legacy_claim")
+        fc.check_folder(folder, "old/entrypoint.py:place_order", project=project)
 
-    for module in ("old", "plugins.insurance_claims.legacy"):
+    for module in ("old", "tests.samples.shop.python"):
         (folder / "wrapper.py").write_text(
-            f"from {module}.entrypoint import adjudicate_legacy_claim\n\n"
-            "def decide(claim, db_path):\n    return adjudicate_legacy_claim(claim, db_path)\n", encoding="utf-8")
-        result = fc.check_folder(folder, "wrapper.py:decide", seed=SEED)
+            f"from {module}.entrypoint import place_order\n\n"
+            "def decide(order, db_path):\n    return place_order(order, db_path)\n", encoding="utf-8")
+        result = fc.check_folder(folder, "wrapper.py:decide", project=project, seed=SEED)
         assert result["verdict"] == fc.CANNOT_RUN, result
         assert "old/entrypoint.py" in result["left_out"]["legacy_program"]
 
@@ -174,24 +178,24 @@ def test_links_tests_and_dependencies_are_left_out_of_the_code(port: Path, tmp_p
 def test_a_wrapper_that_only_passes_the_call_on_is_not_a_second_entry() -> None:
     project = load_project()
     name = project.candidate.entrypoint
-    real = f"def {name}(claim, db_path, params=None):\n    return {{'status': 'PAID'}}\n"
-    head = f"def {name}(claim, db_path, params=None):\n"
+    real = f"def {name}(event, db_path, params=None):\n    return {{'status': 'PAID'}}\n"
+    head = f"def {name}(event, db_path, params=None):\n"
     passes_on = (
         'import importlib\n' + head + '    """Delegate."""\n    module = importlib.import_module("app.engine")\n'
-        f"    return module.{name}(claim, db_path, params)\n",
-        "from app import engine\n" + head + f"    return engine.{name}(claim, db_path, params)\n",
-        head + f"    from app import engine\n    return engine.{name}(claim, db_path, params)\n",
+        f"    return module.{name}(event, db_path, params)\n",
+        "from app import engine\n" + head + f"    return engine.{name}(event, db_path, params)\n",
+        head + f"    from app import engine\n    return engine.{name}(event, db_path, params)\n",
     )
     for wrapper in passes_on:
         assert fc.find_entry({"server.py": wrapper, "app/engine.py": real}, project) == ("app/engine.py", name)
 
     does_more = (
         real,
-        head + f"    return engine.{name}(claim, db_path, None)\n",
-        head + f"    claim = dict(claim)\n    return engine.{name}(claim, db_path, params)\n",
-        head + f"    return dict(engine.{name}(claim, db_path, params))\n",
-        head + "    return engine.other(claim, db_path, params)\n",
-        "@fix\n" + head + f"    return engine.{name}(claim, db_path, params)\n",
+        head + f"    return engine.{name}(event, db_path, None)\n",
+        head + f"    event = dict(event)\n    return engine.{name}(event, db_path, params)\n",
+        head + f"    return dict(engine.{name}(event, db_path, params))\n",
+        head + "    return engine.other(event, db_path, params)\n",
+        "@fix\n" + head + f"    return engine.{name}(event, db_path, params)\n",
     )
     for second in does_more:
         with pytest.raises(fc.FolderError, match="say which"):
@@ -202,15 +206,15 @@ def test_a_wrapper_that_only_passes_the_call_on_is_not_a_second_entry() -> None:
 
 def test_the_entry_is_found_by_name_or_must_be_given() -> None:
     project = load_project()
-    files = {"run.py": "def decide(claim, db_path):\n    return {}\n"}
+    files = {"run.py": "def decide(event, db_path):\n    return {}\n"}
     assert fc.find_entry(files, project, "run.py:decide") == ("run.py", "decide")
     with pytest.raises(fc.FolderError, match="--entry"):
         fc.find_entry(files, project)
     for wrong in ("run.py", "missing.py:decide"):
         with pytest.raises(fc.FolderError):
             fc.find_entry(files, project, wrong)
-    legacy_name = {"a/b.py": "def adjudicate_legacy_claim(claim, db_path):\n    return {}\n"}
-    assert fc.find_entry(legacy_name, project) == ("a/b.py", "adjudicate_legacy_claim")
+    legacy_name = {"a/b.py": "def execute_notion_action(event, db_path):\n    return {}\n"}
+    assert fc.find_entry(legacy_name, project) == ("a/b.py", "execute_notion_action")
     with pytest.raises(fc.FolderError, match="say which"):
         fc.find_entry({**legacy_name, "c.py": legacy_name["a/b.py"]}, project)
 
@@ -229,7 +233,7 @@ def test_the_entry_of_a_rewritten_javascript_program_is_found() -> None:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
-@pytest.mark.parametrize("closed", ["app/money.py", "app"])
+@pytest.mark.parametrize("closed", ["app/sizes.py", "app"])
 def test_what_cannot_be_read_is_named_and_never_left_out_quietly(port: Path, closed: str) -> None:
     path, mode = port / closed, (port / closed).stat().st_mode
     path.chmod(0)
@@ -256,7 +260,7 @@ def test_the_command_reports_the_verdict_in_its_exit_status(port: Path, capsys: 
     add_rounding_bug(port)
     assert cli.main([*args, "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["verdict"] == fc.BUGS
-    (port / "run.py").write_text("def decide(claim, db_path):\n    raise RuntimeError('boom')\n", encoding="utf-8")
+    (port / "run.py").write_text("def decide(event, db_path):\n    raise RuntimeError('boom')\n", encoding="utf-8")
     assert cli.main(args) == 2
     assert "boom" in capsys.readouterr().out
     assert cli.main([str(port / "nowhere"), "--project", config]) == 2

@@ -1,6 +1,6 @@
 """Phase 5 ("Extract plug-ins") acceptance tests.
 
-Done when: the core has no insurance terms in it.
+Done when: the core has no terms of a sample app in it.
 """
 
 from __future__ import annotations
@@ -39,23 +39,7 @@ CORE = [
 CORE_SUFFIXES = {".py", ".ts", ".tsx", ".java", ".js"}
 # Plain English words a domain may also use for its own fields; they say nothing about domain logic.
 GENERIC = {"status", "state", "name", "id", "action", "actor_role", "revision", "role", "title", "workspaces"}
-# Insurance words that might appear in the core without being one of the plug-in's identifiers.
-# r"\bpolicy" keeps camelCase JDI names like "SuspendPolicy" from tripping on "policy".
-INSURANCE_WORDS = [
-    "insurance", "insurer", "claimant", "claim_id", "claims_50", r"\bpolicy", "policies", "deductible", "payout",
-    "premium", "underwrit", "adjudicat", "hurricane", "storm", "depreciat", "bulletin", "filing", "carrier",
-    "late_filing", "legacy_master",
-]
-# The same for the second domain (Phase 6): the core must not know payroll either.
-# Matched at the start of a word ("fica" is inside "certificate").
-PAYROLL_WORDS = [r"\b" + w for w in ("payroll", "paystub", "withholding", "medicare", "social.security", r"fica\b",
-                                     "salar", "employee", "wage", "senior", "pretax", "revenue.notice")]
-# And for the third domain (Java loan origination): core must have no loan terms either.
-LOAN_WORDS = [r"\b" + w for w in (
-    "loan", "borrower", "amortiz", "origination", "apr_bps", "collateral", "credit_score", "credit_limit",
-    "below_floor", "fair_credit", "principal_outstanding", "monthly_payment", "total_interest",
-)]
-# And for the fourth domain (Node.js Notion workspace): core must have no Notion/workspace-rule terms either.
+# Words of the notion sample that might appear in the core without being one of its identifiers.
 NOTION_WORDS = [r"\b" + w for w in (
     "notion", "notion_master", "executeNotionAction", "execute_modern_notion_action",
     "trash_retention_days", "days_in_trash", "page_permissions", "activity_ledger",
@@ -64,7 +48,7 @@ NOTION_WORDS = [r"\b" + w for w in (
 )]
 
 
-def _plugin_vocabulary(name: str = "insurance_claims") -> set[str]:
+def _plugin_vocabulary(name: str) -> set[str]:
     """Identifiers that only one plug-in defines: fields, tables, columns, codes, functions."""
     project = load_project(ROOT_DIR / "plugins" / name / "project.yaml")
     cfg = project.config
@@ -91,34 +75,25 @@ def _core_files() -> list[Path]:
     return [f for f in files if "node_modules" not in f.parts and "__pycache__" not in f.parts]
 
 
-# --- Done when: the core has no insurance terms in it -------------------------------------------------
+# --- Done when: the core has no terms of a sample app in it -------------------------------------------------
 
 
-def test_core_has_no_insurance_terms() -> None:
-    vocabulary = (
-        _plugin_vocabulary()
-        | _plugin_vocabulary("payroll_tax")
-        | _plugin_vocabulary("loan_origination")
-        | _plugin_vocabulary("notion_workspace")
-    )
-    assert {"claim_id", "deductible_applied", "filing_lag_days", "policy_accumulators"} <= vocabulary  # sanity
-    assert {"stub_id", "employee_ytd", "net_pay", "age", "SENIOR_67"} <= vocabulary
-    assert {"loan_id", "borrower_accounts", "monthly_payment", "credit_score", "BELOW_FLOOR_680"} <= vocabulary
-    assert {"event_id", "page_permissions", "activity_ledger", "days_in_trash", "TRASH_EXPIRED_15D"} <= vocabulary
+def test_core_has_no_terms_of_a_sample_app() -> None:
+    vocabulary = _plugin_vocabulary("notion_workspace")
+    assert {"event_id", "page_permissions", "activity_ledger", "days_in_trash", "TRASH_EXPIRED_15D"} <= vocabulary  # sanity
     exact = re.compile(r"\b(" + "|".join(sorted(map(re.escape, vocabulary), key=len, reverse=True)) + r")\b")
-    loose = re.compile("|".join(INSURANCE_WORDS + PAYROLL_WORDS + LOAN_WORDS + NOTION_WORDS), re.IGNORECASE)
+    loose = re.compile("|".join(NOTION_WORDS), re.IGNORECASE)
     hits = []
     for path in _core_files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            line = line.replace("--webrtc-ip-handling-policy", "").replace("max-age", "")  # names of a Chrome setting and a cookie's
             for match in (exact.search(line), loose.search(line)):
                 if match:
                     hits.append(f"{path.relative_to(ROOT_DIR)}:{n}: {match.group(0)!r}: {line.strip()[:100]}")
-    assert not hits, "Insurance terms in the core:\n" + "\n".join(hits)
+    assert not hits, "Terms of a sample app in the core:\n" + "\n".join(hits)
 
 
 def test_everything_domain_specific_lives_in_the_plugin() -> None:
-    plugin = ROOT_DIR / "plugins" / "insurance_claims"
+    plugin = ROOT_DIR / "plugins" / "notion_workspace"
     for rel in ("project.yaml", "rules", "legacy", "fixtures", "docs", "holdout.py"):
         assert (plugin / rel).exists(), rel
     for gone in ("legacy", "fixtures", "docs", "engine/forked_replay.py", "engine/diff_classifier.py"):
@@ -128,9 +103,9 @@ def test_everything_domain_specific_lives_in_the_plugin() -> None:
 # --- Rules and comparisons are config -----------------------------------------------------------------
 
 
-def _temp_project(tmp_path: Path, mutate_rule=None, extra_rules: list[dict] | None = None) -> Path:
-    """A copy of the insurance project whose rule registry lives in tmp_path."""
-    src = ROOT_DIR / "plugins" / "insurance_claims"
+def temp_project(tmp_path: Path, mutate_rule=None, extra_rules: list[dict] | None = None, web_app: bool = True) -> Path:
+    """A copy of the notion project, if asked without its web app, whose rule registry lives in tmp_path."""
+    src = ROOT_DIR / "plugins" / "notion_workspace"
     rules_dir = tmp_path / "rules"
     shutil.copytree(src / "rules", rules_dir)
     if mutate_rule:
@@ -142,6 +117,8 @@ def _temp_project(tmp_path: Path, mutate_rule=None, extra_rules: list[dict] | No
         (rules_dir / f"extra-{i}.yaml").write_text(yaml.safe_dump(extra))
     config = yaml.safe_load((src / "project.yaml").read_text())
     config["rules_dir"] = str(rules_dir)
+    if not web_app:
+        del config["app"]
     project_file = tmp_path / "project.yaml"
     project_file.write_text(yaml.safe_dump(config))
     return project_file
@@ -149,22 +126,22 @@ def _temp_project(tmp_path: Path, mutate_rule=None, extra_rules: list[dict] | No
 
 def test_changing_a_rule_file_changes_the_verdict(tmp_path: Path) -> None:
     from engine.replay import run_replay
-    from tests.fakes import ENGINE_15D
+    from tests.fakes import ENGINE_15D, one_file
 
     def narrow(raw: dict) -> None:
-        raw["applies_when"] = "20 < filing_lag_days <= 30"  # same rule, narrower window
+        raw["applies_when"] = "action == 'RESTORE_PAGE' and 20 < days_in_trash <= 30"  # same rule, narrower window
 
-    narrowed = load_project(_temp_project(tmp_path, narrow))
+    narrowed = load_project(temp_project(tmp_path, narrow))
     original = load_project()
     code = tmp_path / "candidate.py"
-    code.write_text(ENGINE_15D)
+    code.write_text(one_file(ENGINE_15D))
     reports = {
         name: run_replay(p, run_id=name, iteration=1, cases=p.inputs.cases("train"), candidate_code=code,
                          clones_dir=tmp_path / name)
         for name, p in (("original", original), ("narrowed", narrowed))
     }
-    assert reports["original"]["awaiting_rules"] == {RULE_ID: 3}  # lags 18, 22, 30
-    assert reports["narrowed"]["awaiting_rules"] == {RULE_ID: 2}  # lags 22, 30
+    assert reports["original"]["awaiting_rules"] == {RULE_ID: 6}
+    assert reports["narrowed"]["awaiting_rules"] == {RULE_ID: 3}
     assert narrowed.sha256 != original.sha256  # and the run would pin a different config hash
 
 
@@ -204,9 +181,9 @@ def client() -> TestClient:
 
 def test_every_rule_the_evidence_waits_on_must_be_approved(client: TestClient, tmp_path: Path,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    extra = {"id": "TEST-LATE-REVIEW", "title": "Late cases need review", "applies_when": "filing_lag_days > 30",
+    extra = {"id": "TEST-LATE-REVIEW", "title": "Late cases need review", "applies_when": "action == 'RESTORE_PAGE' and days_in_trash > 30",
              "approver_role": "compliance_officer", "expected_change": {"oracle": "legacy_with_params", "params": {}}}
-    monkeypatch.setenv("EQUIVGATE_PROJECT", str(_temp_project(tmp_path, extra_rules=[extra])))
+    monkeypatch.setenv("EQUIVGATE_PROJECT", str(temp_project(tmp_path, extra_rules=[extra])))
     run_id = client.post("/api/runs/start", json={"mode": "SHADOW"}, headers=ENGINEER).json()["run_id"]
     assert Worker(generator()).run_once()
     train = latest_replay(AuditStore().get_replay_runs(run_id))
@@ -221,7 +198,7 @@ def test_every_rule_the_evidence_waits_on_must_be_approved(client: TestClient, t
     assert second.status_code == 200 and second.json()["job_id"] is not None
     assert RunStore().get(run_id)["state"] == rs.APPROVED
     assert [j["kind"] for j in JobQueue().for_run(run_id)] == ["LOOP1", "LOOP2"]
-    assert train["regulatory_conflict_count"] == 5  # 3 in the 30-day window + 2 late cases
+    assert train["regulatory_conflict_count"] == 9  # 6 in the 30-day window + 3 late cases
 
 
 def test_approval_needs_the_rules_approver_role(client: TestClient) -> None:
@@ -244,6 +221,6 @@ def test_release_refuses_after_a_config_change(client: TestClient, monkeypatch: 
 
 def test_project_endpoint_describes_the_plugin_without_case_data(client: TestClient) -> None:
     info = client.get("/api/project", headers=ENGINEER).json()
-    assert info["id"] == "insurance-claims" and info["case"]["id_field"] == "claim_id"
+    assert info["id"] == "notion-workspace" and info["case"]["id_field"] == "event_id"
     assert [r["id"] for r in info["rules"]] == [RULE_ID]
-    assert "HX-" not in str(info) and "CLM-" not in str(info)
+    assert "NX-" not in str(info) and "EV-" not in str(info)

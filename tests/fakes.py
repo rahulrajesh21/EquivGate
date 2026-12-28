@@ -2,132 +2,43 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from control import queue as q
 from control.candidates import CandidateRegistry
 from control.verification import replay_latest_candidate
 from control.worker import JobContext
+from engine.project import load_project
+from module_check.webapp import AppSpec
+from tests.polyglot_ports import NOTION_PORT
+from tests.reference_port import planted
 
 
-RULE_ID = "BULLETIN-2026-04-S4.2"
+RULE_ID = "POLICY-2026-11-S3"
+ENTRY = "modern_notion_engine.py"
+STORAGE = "modern_notion/storage_math.py"
+# A migration bug that the known cases show: sizes are cut off instead of rounded.
+ROUNDING_BUG = {STORAGE: ("if rem > 5 or (rem == 5 and hundredths % 2 != 0):", "if False:")}
 
-ENGINE_15D = """
-import sqlite3
-from decimal import Decimal, ROUND_DOWN
-
-CENT = Decimal("0.01")
-
-def _q(val: Decimal) -> Decimal:
-    return val.quantize(CENT, rounding=ROUND_DOWN)
-
-def adjudicate_modern_claim(claim, db_path):
-    claim_id = str(claim["claim_id"])
-    policy_id = str(claim["policy_id"])
-    filing_lag_days = int(claim["filing_lag_days"])
-    state = str(claim["state"])
-    storm_tier = str(claim.get("storm_tier", "NONE"))
-    items = claim.get("items", [])
-
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    try:
-        cur = conn.cursor()
-        row = cur.execute(
-            "SELECT annual_limit, annual_payout_used, deductible_remaining, claims_count "
-            "FROM policy_accumulators WHERE policy_id = ?",
-            (policy_id,),
-        ).fetchone()
-        annual_limit = Decimal(str(row["annual_limit"]))
-        annual_payout_used = Decimal(str(row["annual_payout_used"]))
-        deductible_remaining = Decimal(str(row["deductible_remaining"]))
-        claims_count = int(row["claims_count"])
-
-        if filing_lag_days > 15:
-            result = {
-                "claim_id": claim_id,
-                "policy_id": policy_id,
-                "status": "DENIED",
-                "payout_amount": "0.00",
-                "deductible_applied": "0.00",
-                "reason_code": "LATE_FILING_15D",
-            }
-            cur.execute(
-                "INSERT INTO claim_ledger "
-                "(claim_id, policy_id, status, payout_amount, deductible_applied, reason_code, filing_lag_days, state, storm_tier) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (claim_id, policy_id, result["status"], result["payout_amount"], result["deductible_applied"],
-                 result["reason_code"], filing_lag_days, state, storm_tier),
-            )
-            conn.commit()
-            return result
-
-        total_acv = Decimal("0.00")
-        for item in items:
-            rcv = Decimal(str(item["rcv"]))
-            dep_rate = Decimal(str(item["depreciation_rate"]))
-            age_years = Decimal(str(item["age_years"]))
-            factor = max(Decimal("0.00"), Decimal("1.00") - (dep_rate * age_years))
-            total_acv += _q(rcv * factor)
-
-        effective_deductible = deductible_remaining
-        if state == "FL" and storm_tier == "H2":
-            effective_deductible = _q(deductible_remaining * Decimal("0.50"))
-
-        deductible_applied = _q(min(total_acv, effective_deductible))
-        after_deductible = total_acv - deductible_applied
-        remaining_cap = max(Decimal("0.00"), annual_limit - annual_payout_used)
-        payout_amount = _q(min(after_deductible, remaining_cap))
-
-        if payout_amount <= Decimal("0.00"):
-            status = "DENIED"
-            reason_code = "ANNUAL_CAP_EXHAUSTED" if remaining_cap <= Decimal("0.00") else "BELOW_DEDUCTIBLE"
-        else:
-            status = "APPROVED"
-            reason_code = "APPROVED_FL_H2" if (state == "FL" and storm_tier == "H2") else "APPROVED_STANDARD"
-
-        cur.execute(
-            "UPDATE policy_accumulators "
-            "SET annual_payout_used = ?, deductible_remaining = ?, claims_count = ?, last_claim_id = ? "
-            "WHERE policy_id = ?",
-            (f"{_q(annual_payout_used + payout_amount):.2f}",
-             f"{_q(max(Decimal('0.00'), deductible_remaining - deductible_applied)):.2f}",
-             claims_count + 1, claim_id, policy_id),
-        )
-        result = {
-            "claim_id": claim_id,
-            "policy_id": policy_id,
-            "status": status,
-            "payout_amount": f"{payout_amount:.2f}",
-            "deductible_applied": f"{deductible_applied:.2f}",
-            "reason_code": reason_code,
-        }
-        cur.execute(
-            "INSERT INTO claim_ledger "
-            "(claim_id, policy_id, status, payout_amount, deductible_applied, reason_code, filing_lag_days, state, storm_tier) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (claim_id, policy_id, result["status"], result["payout_amount"], result["deductible_applied"],
-             result["reason_code"], filing_lag_days, state, storm_tier),
-        )
-        conn.commit()
-        return result
-    finally:
-        conn.close()
-"""
-
-ENGINE_30D = ENGINE_15D.replace("if filing_lag_days > 15:", "if filing_lag_days > 30:").replace(
-    '"LATE_FILING_15D"', '"LATE_FILING_30D"'
-)
-
-# A migration bug the replay must catch: payouts lose the FL H2 deductible waiver.
-ENGINE_BUGGY = ENGINE_15D.replace('if state == "FL" and storm_tier == "H2":', "if False:")
+_NOTION = load_project("plugins/notion_workspace/project.yaml")
+# The whole new app, with the old page beside its server: trash is kept for 15 days, or for 30 as the rule says.
+ENGINE_15D: dict[str, str] = {**NOTION_PORT, **AppSpec.from_project(_NOTION).assets()}
+ENGINE_30D = planted(ENGINE_15D, {ENTRY: ("TRASH_RETENTION_DAYS = 15", "TRASH_RETENTION_DAYS = 30")})
+ENGINE_BUGGY = planted(ENGINE_15D, ROUNDING_BUG)
 
 
-def generator(loop1_code: str = ENGINE_15D, loop2_code: str = ENGINE_30D,
+def one_file(files: dict[str, str]) -> str:
+    """The engine's modules as one, for what takes a single file."""
+    modules = [path for path in files if path.startswith("modern_notion/")]
+    return "\n".join(re.sub(r"^from modern_notion\.\w+ import (\([^)]*\)|.*)$", "", files[path], flags=re.M) for path in [*modules, ENTRY])
+
+
+def generator(loop1_code: str | dict[str, str] = ENGINE_15D, loop2_code: str | dict[str, str] = ENGINE_30D,
               before_replay: Callable[[JobContext], None] | None = None) -> dict[str, Any]:
     """Job handlers that submit fixed candidates and replay them, like the agent loop would."""
 
-    def loop(code: str, apply_approved: bool) -> Callable[[JobContext], None]:
+    def loop(code: str | dict[str, str], apply_approved: bool) -> Callable[[JobContext], None]:
         def handler(ctx: JobContext) -> None:
             ctx.progress("Modernize Code", "Fake Generator")
             CandidateRegistry().submit(ctx.run_id, code, source="fake_generator")
@@ -151,7 +62,7 @@ def certify_run(client: Any, submitter: dict[str, str], approver: dict[str, str]
     run_id = res.json()["run_id"]
     worker = Worker(generator())
     assert worker.run_once()
-    ruling = {"run_id": run_id, "rule_id": RULE_ID, "rationale": "Bulletin 2026-04 Sec 4.2"}
+    ruling = {"run_id": run_id, "rule_id": RULE_ID, "rationale": "Policy 2026-11 Sec 3"}
     res = client.post("/api/compliance/ruling", json=ruling, headers=approver)
     assert res.status_code == 200, res.text
     assert worker.run_once()

@@ -20,7 +20,7 @@ os.environ.setdefault("EQUIVGATE_CLONES_DIR", str(_SCRATCH / "clones"))
 os.environ.setdefault("EQUIVGATE_ENV", "dev")
 os.environ.setdefault("EQUIVGATE_ALLOWED_HOSTS", "testserver")  # what fastapi's TestClient calls the server
 os.environ.setdefault("JWT_VERIFICATION_KEY", secrets.token_urlsafe(48))
-os.environ.setdefault("EQUIVGATE_PROJECT", "plugins/insurance_claims/project.yaml")
+os.environ.setdefault("EQUIVGATE_PROJECT", "plugins/notion_workspace/project.yaml")
 
 # app.py and the worker call load_dotenv(override=True). In tests the developer's .env (e.g. EQUIVGATE_PROJECT set
 # to another plug-in) must never replace the settings above, so .env only fills in what is still unset.
@@ -28,3 +28,15 @@ import dotenv  # noqa: E402
 
 _load_dotenv = dotenv.load_dotenv
 dotenv.load_dotenv = lambda *args, **kwargs: _load_dotenv(*args, **{**kwargs, "override": False})
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def starting_database() -> None:
+    """git does not store the sample database, so a new clone has none."""
+    from engine.project import load_project
+
+    project = load_project()
+    if not project.baseline_path.is_file():
+        project.seed()

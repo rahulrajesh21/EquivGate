@@ -88,7 +88,7 @@ def test_two_concurrent_runs_keep_their_own_candidates_state_and_outcome(client:
     for run_id in (good, buggy):
         latest = registry.latest(run_id)["sha256"]
         assert {r["candidate_sha256"] for r in store.get_replay_runs(run_id)} == {latest}
-        assert (run_workspace(run_id) / "modern_claims_engine.py").read_text() == registry.files(latest)["modern_claims_engine.py"]
+        assert (run_workspace(run_id) / "modern_notion_engine.py").read_text() == registry.files(latest)["modern_notion_engine.py"]
     assert registry.latest(good)["sha256"] != registry.latest(buggy)["sha256"]
     assert latest_replay(store.get_replay_runs(good))["migration_bug_count"] == 0
     assert latest_replay(store.get_replay_runs(buggy))["migration_bug_count"] > 0
@@ -166,7 +166,7 @@ def test_job_abandoned_by_a_dead_worker_is_reclaimed_after_restart(client: TestC
 
     status = client.get(f"/api/runs/{run_id}/status", headers=ENGINEER).json()
     assert status["meta"]["state"] == "AWAITING_APPROVAL"
-    assert latest_replay(status["replay_runs"])["regulatory_conflict_count"] == 3
+    assert latest_replay(status["replay_runs"])["regulatory_conflict_count"] == 6
 
 
 def test_job_that_keeps_dying_fails_the_run_instead_of_looping(client: TestClient) -> None:
@@ -247,7 +247,7 @@ def test_candidates_must_parse_and_define_the_entrypoint(client: TestClient) -> 
     run_id = _start(client, "p2-cand")
     registry = CandidateRegistry()
     with pytest.raises(CandidateRejected):
-        registry.submit(run_id, "def adjudicate_modern_claim(:\n", source="test")
+        registry.submit(run_id, "def execute_modern_notion_action(:\n", source="test")
     with pytest.raises(CandidateRejected):
         registry.submit(run_id, "def something_else(c, d):\n    return {}\n", source="test")
     with pytest.raises(CandidateRejected):

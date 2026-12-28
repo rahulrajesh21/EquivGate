@@ -31,12 +31,11 @@ from control.worker import Worker
 from engine import ledger
 from engine.audit_store import AuditStore
 from scripts.reset_demo import reset_demo_state
-from tests.fakes import RULE_ID
+from tests.fakes import ROUNDING_BUG, RULE_ID, STORAGE
 from tests.reference_port import merged, reference_port
 from tests.river import ENGINEER, OFFICER, approve, generator_headers, start, submit, wait_for, work_in_background
 
 OTHER_ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='someone-else')}"}
-ROUNDING_BUG = {"modern_claims/money.py": ("rounding=ROUND_DOWN)", 'rounding="ROUND_HALF_UP")')}
 
 
 @pytest.fixture()
@@ -82,22 +81,22 @@ def test_an_outside_generator_goes_through_every_gate_to_a_certificate(client) -
 
     tasks = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
     assert tasks["loop"] == "loop1" and tasks["approved_rules"] == [] and len(tasks["tasks"]) == 7
-    money = next(t for t in tasks["tasks"] if t["owned_files"] == ["modern_claims/money.py"])
-    assert "relative to your working folder" in money["brief"] and money["legacy_sources"]
+    storage = next(t for t in tasks["tasks"] if t["owned_files"] == [STORAGE])
+    assert "relative to your working folder" in storage["brief"] and storage["legacy_sources"]
     assert client.get(f"/api/runs/{run_id}/progress", headers=gen).json()["waiting_for_code"] is True
 
     # A wrong module gets the verifier's structured critique; the fixed one passes.
     files = reference_port()
-    wrong = reference_port(bugs=ROUNDING_BUG)[money["id"]]
-    res = client.post(f"/api/runs/{run_id}/check-module", json={"task": money["id"], "files": wrong}, headers=gen)
+    wrong = reference_port(bugs=ROUNDING_BUG)[storage["id"]]
+    res = client.post(f"/api/runs/{run_id}/check-module", json={"task": storage["id"], "files": wrong}, headers=gen)
     verdict = res.json()
     assert res.status_code == 200 and verdict["ok"] is False and verdict["check"] == 1
     assert verdict["critique"]["function"] and verdict["critique"]["required_fix"]
-    res = client.post(f"/api/runs/{run_id}/check-module", json={"task": money["id"], "files": files[money["id"]]},
+    res = client.post(f"/api/runs/{run_id}/check-module", json={"task": storage["id"], "files": files[storage["id"]]},
                       headers=gen)
     assert res.json()["ok"] is True and res.json()["check"] == 2
-    stray = {"modern_claims/settlement.py": "x = 1\n"}
-    assert client.post(f"/api/runs/{run_id}/check-module", json={"task": money["id"], "files": stray},
+    stray = {"modern_notion/quota.py": "x = 1\n"}
+    assert client.post(f"/api/runs/{run_id}/check-module", json={"task": storage["id"], "files": stray},
                        headers=gen).status_code == 422
 
     # The candidate check is a training replay that leaves no evidence behind.
@@ -203,7 +202,7 @@ def test_of_two_final_candidates_at_the_same_moment_one_is_taken(client) -> None
     answers = []
 
     def send(comment: str) -> None:
-        files = {**code, "modern_claims/money.py": code["modern_claims/money.py"] + comment}
+        files = {**code, STORAGE: code[STORAGE] + comment}
         both.wait()
         answers.append(client.post(f"/api/runs/{run_id}/candidates", json={"files": files}, headers=gen).status_code)
 
@@ -231,39 +230,38 @@ def test_the_generator_splits_the_work_and_equivgate_records_it(client) -> None:
     plan = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
     assert plan["split"] is None
     by_file = {t["legacy_files"][0]: t for t in plan["tasks"]}
-    money, settle = by_file["money.py"], by_file["settlement.py"]
-    assert money["legacy_lines"] > 0 and "round_down_cents" in money["functions"]
-    assert money["id"] in settle["imports"] and money["imports"] == []
+    storage, engine = by_file["storage_math.js"], by_file["entrypoint.js"]
+    assert storage["legacy_lines"] > 0 and "round_half_even_kb" in storage["functions"]
+    assert storage["id"] in engine["imports"] and storage["imports"] == []
 
-    helper = "modern_claims/money_rounding.py"
-    rest = [t["id"] for t in plan["tasks"] if t["id"] != money["id"]]
-    split = [{"id": "money", "modules": [money["id"]], "reason": "everything imports it",
-              "extra_files": {money["id"]: [helper]}}, {"id": "claims", "modules": rest}]
+    helper = "modern_notion/rounding.py"
+    rest = [t["id"] for t in plan["tasks"] if t["id"] != storage["id"]]
+    split = [{"id": "storage", "modules": [storage["id"]], "reason": "rounding is easy to get wrong",
+              "extra_files": {storage["id"]: [helper]}}, {"id": "rest", "modules": rest}]
     res = client.post(f"/api/runs/{run_id}/split", json={"packages": split}, headers=gen)
     assert res.status_code == 200, res.text
     entry = ledger.get_entry(AuditStore().engine, res.json()["ledger_entry"])
     assert entry["kind"] == ext.SPLIT_KIND and entry["run_id"] == run_id
 
     plan = client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()
-    assert [p["id"] for p in plan["split"]["packages"]] == ["money", "claims"]
-    money = next(t for t in plan["tasks"] if t["id"] == money["id"])
-    assert money["owned_files"] == ["modern_claims/money.py", helper] and helper in money["brief"]
+    assert [p["id"] for p in plan["split"]["packages"]] == ["storage", "rest"]
+    storage = next(t for t in plan["tasks"] if t["id"] == storage["id"])
+    assert storage["owned_files"] == [STORAGE, helper] and helper in storage["brief"]
 
     # A module broken into two files is still checked through the file that keeps the legacy interface.
-    code = reference_port()[money["id"]]["modern_claims/money.py"]
-    files = {helper: code, "modern_claims/money.py":
-             "from modern_claims.money_rounding import CENT, ZERO, round_down_cents, to_decimal\n"}
+    code = reference_port()[storage["id"]][STORAGE]
+    files = {helper: code, STORAGE: "from modern_notion.rounding import add_kb, format_kb, parse_kb, round_half_even_kb\n"}
 
     def check(sent: dict[str, str]) -> dict[str, Any]:
-        res = client.post(f"/api/runs/{run_id}/check-module", json={"task": money["id"], "files": sent}, headers=gen)
+        res = client.post(f"/api/runs/{run_id}/check-module", json={"task": storage["id"], "files": sent}, headers=gen)
         assert res.status_code == 200, res.text
         return res.json()
 
-    assert check({"modern_claims/money.py": code})["ok"] is False  # it promised two files
+    assert check({STORAGE: code})["ok"] is False  # it promised two files
     passed = check(files)
     assert passed["ok"] is True, passed
-    assert all(line.startswith("money.py:") for line in passed["untested_legacy_lines"])
-    old, new = ROUNDING_BUG["modern_claims/money.py"]
+    assert all(line.startswith("storage_math.js:") for line in passed["untested_legacy_lines"])
+    old, new = ROUNDING_BUG[STORAGE]
     assert check({**files, helper: code.replace(old, new, 1)})["ok"] is False  # a bug in the extra file is caught
 
     # Revising it replaces the earlier split; submitting fixes it.
@@ -291,10 +289,10 @@ def test_a_split_must_cover_every_module_once_and_share_no_file(client) -> None:
     refused([{"id": "../a", "modules": ids}], "Package id")
     refused([{"id": "a", "modules": ids[:1]}, {"id": "A", "modules": ids[1:]}], "Two packages")
     refused([{"id": "a", "modules": ids}, {"id": "b", "modules": []}], "no modules")
-    for path, why in [("modern_claims/store.py", "already belongs"), ("other/x.py", "must be a .py module"),
-                      ("../x.py", "relative"), ("modern_claims/money/x.py", "clashes")]:
+    for path, why in [("modern_notion/page_store.py", "already belongs"), ("other/x.py", "must be a .py module"),
+                      ("../x.py", "relative"), ("modern_notion/storage_math/x.py", "clashes")]:
         refused([{"id": "a", "modules": ids, "extra_files": {ids[0]: [path]}}], why)
-    refused([{"id": "a", "modules": ids[:1]}, {"id": "b", "modules": ids[1:], "extra_files": {ids[0]: ["modern_claims/x.py"]}}],
+    refused([{"id": "a", "modules": ids[:1]}, {"id": "b", "modules": ids[1:], "extra_files": {ids[0]: ["modern_notion/x.py"]}}],
             "does not own")
     assert client.get(f"/api/runs/{run_id}/tasks", headers=gen).json()["split"] is None
     assert client.post(f"/api/runs/{run_id}/split", json={"packages": [{"id": "a", "modules": ids}]},
