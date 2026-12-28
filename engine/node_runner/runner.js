@@ -82,6 +82,8 @@ function extractCoverage(result, urlToLabel, multiFile) {
 // module makes into another (and the runner's call into the entry point) is recorded with its arguments,
 // result or exception, and the enclosing recorded call. Values use the module checks' tagged JSON (see
 // module_check/polyglot.py); a database handle is {"__state__": ...} and the database path {"__state_path__": ...}.
+// "undefined" names the arguments, and the properties of them, that were there without a value ("1", "0.discount").
+// "database" is set on every call during which a database was used, also through a connection that it was not given.
 
 function makeRecorder(codeDir, dbPath, snapshotDir) {
   const calls = [];
@@ -139,6 +141,8 @@ function makeRecorder(codeDir, dbPath, snapshotDir) {
         function: name,
         args: encodedArgs,
       };
+      const missing = withoutValue(args);
+      if (missing.length) call.undefined = missing;
       if (encodedArgs.some((a) => a && typeof a === "object" && ("__state__" in a || "__state_path__" in a))) {
         call.state = { before: snapshot(`${call.id}-before.db`) };
       }
@@ -173,14 +177,54 @@ function makeRecorder(codeDir, dbPath, snapshotDir) {
     }
   }
 
-  return { calls, constants, instrument };
+  function usedDatabase() {
+    for (const call of stack) call.database = true;
+  }
+
+  return { calls, constants, instrument, usedDatabase };
 }
 
-function installRecorder(recorder, codeDir) {
+function withoutValue(args) {
+  const found = [];
+  args.forEach((arg, i) => {
+    if (arg === undefined) found.push(String(i));
+    else if (arg !== null && typeof arg === "object" && !Array.isArray(arg)) {
+      for (const key of Object.keys(arg)) if (arg[key] === undefined) found.push(`${i}.${key}`);
+    }
+  });
+  return found;
+}
+
+const DATABASE_MODULES = new Set(["node:sqlite", "sqlite", "better-sqlite3"]);
+const DATABASE_METHODS = ["prepare", "exec", "pragma", "run", "get", "all", "iterate"];
+
+function watchDatabase(exported, used, seen) {
+  const watch = (proto) => {
+    if (!proto || proto === Object.prototype || seen.has(proto)) return;
+    seen.add(proto);
+    for (const name of DATABASE_METHODS) {
+      const original = Object.prototype.hasOwnProperty.call(proto, name) ? proto[name] : null;
+      if (typeof original !== "function") continue;
+      proto[name] = function watched(...args) {
+        used();
+        const result = original.apply(this, args);
+        if (name === "prepare" && result) watch(Object.getPrototypeOf(result));
+        return result;
+      };
+    }
+  };
+  for (const cls of [exported, exported.DatabaseSync, exported.StatementSync]) {
+    if (typeof cls === "function") watch(cls.prototype);
+  }
+}
+
+function installRecorder(recorder, codeDir, { databases = false } = {}) {
+  const watched = new Set();
   const Module = require("node:module");
   const original = Module.prototype.require;
   Module.prototype.require = function patchedRequire(id) {
     const exported = original.apply(this, arguments);
+    if (databases && DATABASE_MODULES.has(id)) watchDatabase(exported, recorder.usedDatabase, watched);
     let resolved = null;
     try {
       resolved = Module._resolveFilename(id, this);
@@ -219,7 +263,7 @@ async function main() {
     const snapshotDir = String(payload.snapshot_dir);
     fs.mkdirSync(snapshotDir, { recursive: true });
     recorder = makeRecorder(fs.realpathSync(codeDir), dbPath, snapshotDir);
-    installRecorder(recorder, fs.realpathSync(codeDir));
+    installRecorder(recorder, fs.realpathSync(codeDir), { databases: true });
   }
 
   let session = null;

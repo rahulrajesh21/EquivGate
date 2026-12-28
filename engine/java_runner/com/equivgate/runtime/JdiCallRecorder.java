@@ -64,13 +64,16 @@ import java.util.Map;
  * state handle also get a copy of the database before and after. Values are encoded inside the legacy
  * JVM by {@link CallCodec}, so BigDecimal scale and map contents are kept exactly.
  *
- * Output: {"calls": [{id, parent, case, file, function, args, outcome, state?}], "constants": {file: {name: value}}}.
+ * "database" is set on every call during which the database was used, also through a client that it was not given.
+ *
+ * Output: {"calls": [{id, parent, case, file, function, args, outcome, state?, database?}], "constants": {file: {name: value}}}.
  */
 public final class JdiCallRecorder {
     private static final String[] EXCLUDED_PREFIXES = {
         "java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*", "com.equivgate.runtime.*"
     };
     private static final String CODEC = "com.equivgate.runtime.CallCodec";
+    private static final String DATABASE = "com.equivgate.runtime.SqliteClient";
 
     private final VirtualMachine vm;
     private final EventRequestManager erm;
@@ -177,6 +180,9 @@ public final class JdiCallRecorder {
             cpr.addClassExclusionFilter(prefix);
         }
         cpr.enable();
+        ClassPrepareRequest database = erm.createClassPrepareRequest();
+        database.addClassFilter(DATABASE);
+        database.enable();
         exceptionRequest = erm.createExceptionRequest(null, true, true);
         exceptionRequest.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
         exceptionRequest.enable();
@@ -206,6 +212,13 @@ public final class JdiCallRecorder {
     }
 
     private void prepared(ReferenceType rt) {
+        if (rt.name().equals(DATABASE)) {
+            MethodEntryRequest used = erm.createMethodEntryRequest();
+            used.addClassFilter(rt);
+            used.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+            used.enable();
+            return;
+        }
         String file = legacyFile(rt);
         if (file == null) {
             return;
@@ -254,6 +267,14 @@ public final class JdiCallRecorder {
         int depth = thread.frameCount();
         while (!stack.isEmpty() && stack.peek().depth >= depth) {
             stack.pop();  // left by an exception without an exit event
+        }
+        if (ev.method().declaringType().name().equals(DATABASE)) {
+            for (Frame f : stack) {
+                if (f.call != null) {
+                    f.call.put("database", true);
+                }
+            }
+            return;
         }
         Method m = ev.method();
         String calleeFile = fileOf.get(m.declaringType());

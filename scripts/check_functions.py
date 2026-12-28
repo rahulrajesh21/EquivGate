@@ -4,7 +4,8 @@
 
 MAPPING.json holds a list of mappings, one per old function. Keep it outside FOLDER: it is not part of the new app. Needs
 no server and stores nothing. This is an early hint, not a verdict: only scripts/check_folder.py judges the whole app. Exit
-status: 0 every function that was checked is the same, 1 one is different, 2 nothing was checked, or a mapping was refused.
+status: 0 every function that was checked is the same, 1 one is different, 2 nothing was checked, a mapping was refused, or
+new code did not run.
 """
 
 from __future__ import annotations
@@ -46,7 +47,8 @@ def render(result: dict[str, Any]) -> str:
             lines += [f"    {name}: {v['new']}, expected {v['old']}" for name, v in diff["fields"].items()]
     if result["unmapped"]:
         lines += ["", "Old functions without a mapping: " + ", ".join(result["unmapped"])]
-    return "\n".join([*lines, "", "This is a hint, not a verdict. Check the whole app with scripts/check_folder.py."])
+    return "\n".join([*lines, "", "Only answers and errors are compared, not what a function changes in its inputs.",
+                      "This is a hint, not a verdict. Check the whole app with scripts/check_folder.py."])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(result, indent=2) if args.json else render(result))
     found = {one["status"] for one in result["functions"]}
-    return 1 if mp.DIFFERENT in found else 2 if mp.REFUSED in found or mp.SAME not in found else 0
+    if mp.DIFFERENT in found:
+        return 1
+    return 2 if mp.REFUSED in found or mp.SAME not in found or not all(one["ran"] for one in result["functions"]) else 0
 
 
 if __name__ == "__main__":

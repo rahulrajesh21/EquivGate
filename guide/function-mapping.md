@@ -41,15 +41,17 @@ A list with one object per old function:
 | `iso_date` | `"2026-12-15"` | `date(2026, 12, 15)` |
 | `enum_value` | `"ACTIVE"` | `Status.ACTIVE`, with `"enum": "models.py:Status"` |
 
-Values are always compared in the old form. A converter never rounds, so `Decimal("15.005")` is a difference. It must also give every recorded input back unchanged.
+A converter works on a whole value, not on the values inside a list. Values are always compared in the old form. A converter never rounds, so `Decimal("15.005")` is a difference. It must also give every recorded input back unchanged.
+
+When the old caller gave no value, the default of the new input is used. Without a default the new input gets `None`. The result counts these calls.
 
 ## Results
 
 | | |
 |---|---|
-| Same | Every recorded call gave the same answer |
-| Different | The new function answered differently. The input and both answers are shown |
-| Not checked | It could not be compared: nothing matches, it uses the database, no training case calls it, or the parts do not fit |
+| Same | Every recorded call that was compared gave the same answer. Calls that were not compared are counted below it |
+| Different | The new function answered differently, stopped the program, or had no answer after 5 seconds. The input and both answers are shown |
+| Not checked | It could not be compared: nothing matches, it uses the database, no training case calls it, it never answers anything, the parts do not fit, or the new code did not run |
 | Mapping refused | The mapping is wrong, for example it has a calculation or says nothing about a field |
 
 ## Why a mapping cannot repair wrong code
@@ -65,5 +67,6 @@ Tried on the Notion demo (28 Dec 2026), with eight functions rewritten under oth
 
 - **A wrong mapping can blame right code**, for example when it gives the number of guests where the number of blocks belongs. Look at the inputs that are shown first.
 - **What is left out is not compared.** The result always names it.
+- **Only answers and errors are compared**, not what a function changes in its inputs. When both end in an error, that counts as the same, and the result shows both errors.
 - **It does not see whether the app uses the function.** A right function that nothing calls is still "same".
-- **Only functions that one old file uses from another**, of an old app in Java or JavaScript, and only those that do not use the database.
+- **Only functions that one old file uses from another**, of an old app in Java or JavaScript, and only those that do not use the database. Java methods that share a name, and JavaScript functions whose inputs cannot be read from their first line (such as arrow functions), are not checked.

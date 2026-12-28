@@ -21,8 +21,12 @@ Whoever wrote the mapping is not trusted:
 * a converter never rounds or guesses, and must give every recorded input back unchanged;
 * a mapping that does not fit is "refused" or "not_checked", never "same", and does not count against the new code.
 
+The new code is not trusted either. It runs in the same process as the harness, so it could write its own results: only one
+well-formed result for each call is accepted, and the old answers never go into the sandbox.
+
 The old functions are called by the old system itself while it runs the training cases (module_check/polyglot.py), and the
-new ones in the sandbox with the same values. Functions that use the database are not checked yet.
+new ones in the sandbox with the same values. Functions that use the database are not checked yet. Only answers and errors
+are compared, not what a function changes in its inputs.
 
 This is an early hint for the author, never a verdict: a wrong mapping can still point at the wrong function, and that a
 function is right does not say that the program uses it. Only a check of the whole program, which reads no mapping, can
@@ -37,7 +41,7 @@ import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from control.candidates import module_name
@@ -52,6 +56,7 @@ CONVERTERS = ("cents_decimal", "iso_date", "enum_value")
 HARNESS_MODULE = "check_mapping_harness"
 SANDBOX_TIMEOUT = 30
 MAX_EXAMPLES = 3
+MAX_CALLS = 500  # of one old function
 
 KEYS = {"legacy", "modern", "inputs", "output", "not_compared", "reason"}
 _PATH = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*")
@@ -119,20 +124,57 @@ HARNESS = pg.BRIDGE_CODEC + CONVERT_SOURCE + r'''
 import importlib as _importlib
 
 
+import functools as _functools
+import signal as _signal
+
+_CALL_SECONDS, _MAX_LATE = 5, 3
+_late = [0]
+_PLAIN = (bool, int, float, complex, str, bytes, bytearray, list, tuple, set, frozenset, dict, _D, _F, _dt.date, _dt.time,
+          _dt.timedelta, _Enum, type)
+
+
+class _Absent(Exception):
+    pass
+
+
+class _Late(BaseException):
+    pass
+
+
+def _ring(*_):
+    raise _Late()
+
+
+def _has(value, name):
+    """Whether the new code gave its own object this field. What every number or text has (1 .denominator) is not one."""
+    if isinstance(value, tuple):
+        return name in getattr(type(value), "_fields", ())
+    if isinstance(value, _PLAIN):
+        return False
+    if name in getattr(value, "__dict__", ()):
+        return True
+    for cls in type(value).__mro__:
+        if name in vars(cls):
+            slots = vars(cls).get("__slots__", ())
+            slots = (slots,) if isinstance(slots, str) else slots
+            return isinstance(vars(cls)[name], (property, _functools.cached_property)) or name in slots
+    return False
+
+
 def _part(value, path):
     """The part of an answer that a path like result.total or result.0 names."""
     for name in path.split(".")[1:]:
         if name.isdigit():
             if not isinstance(value, (list, tuple)) or int(name) >= len(value):
-                raise LookupError(name)
+                raise _Absent(name)
             value = value[int(name)]
         elif isinstance(value, dict):
             if name not in value:
-                raise LookupError(name)
+                raise _Absent(name)
             value = value[name]
         else:
-            if not hasattr(value, name):
-                raise LookupError(name)
+            if not _has(value, name):
+                raise _Absent(name)
             value = getattr(value, name)
     return value
 
@@ -157,7 +199,42 @@ def _kind(value):
     return type(value).__name__
 
 
+def _say(value):
+    try:
+        return repr(value)[:300]
+    except Exception:
+        return "<" + type(value).__name__ + ">"
+
+
+def _why(exc):
+    said = _say(exc) if not isinstance(exc, SystemExit) else "sys.exit(" + _say(exc.code) + ")"
+    try:
+        said = type(exc).__name__ + (": " + str(exc)[:300] if str(exc) else "")
+    except Exception:
+        pass
+    return said
+
+
+def _answers(item, answer, enums):
+    parts = []
+    for path, convert, enum in item["parts"]:
+        try:
+            value = _part(answer, path)
+            old = to_old(value, convert, None if enum is None else enums[enum])
+            parts.append({"value": tag(old), "kind": _kind(old), "shown": _say(old)})
+        except _Absent:
+            parts.append({"absent": True})
+        except Unfit as exc:
+            parts.append({"unfit": str(exc), "wrong_type": isinstance(exc, WrongType)})
+        except _Late:
+            raise
+        except BaseException as exc:  # the new code's own properties run here too
+            parts.append({"failed": _why(exc)})
+    return parts
+
+
 def check_mapped(item, db_path):
+    """One call. What goes wrong in it is the answer to it, so that the other calls are still compared."""
     try:
         fn = getattr(_importlib.import_module(item["module"]), item["function"])
         enums = [_enum(ref) for ref in item["enums"]]
@@ -167,25 +244,27 @@ def check_mapped(item, db_path):
     except Unfit as exc:
         return {"unfit": str(exc)}
     except Exception as exc:
-        return {"broken": type(exc).__name__ + ": " + str(exc)[:300]}
-    called = item["function"] + "(" + ", ".join(k + "=" + repr(v)[:300] for k, v in given.items()) + ")"
+        return {"broken": _why(exc)}
+    called = item["function"] + "(" + ", ".join(k + "=" + _say(v) for k, v in given.items()) + ")"
+    if _late[0] >= _MAX_LATE:
+        return {"called": called, "skipped": True}
     try:
-        answer = fn(**given)
-    except Exception as exc:
-        return {"called": called, "raised": type(exc).__name__ + (": " + str(exc)[:300] if str(exc) else "")}
-    parts = []
-    for path, convert, enum in item["parts"]:
+        _signal.signal(_signal.SIGALRM, _ring)
+        _signal.setitimer(_signal.ITIMER_REAL, _CALL_SECONDS, 1)  # again each second: the code could catch the first
         try:
-            value = _part(answer, path)
-        except LookupError:
-            parts.append({"absent": True})
-            continue
-        try:
-            old = to_old(value, convert, None if enum is None else enums[enum])
-            parts.append({"value": tag(old), "kind": _kind(old)})
-        except Unfit as exc:
-            parts.append({"unfit": str(exc), "wrong_type": isinstance(exc, WrongType)})
-    return {"called": called, "answer": repr(answer)[:300], "parts": parts}
+            answer = fn(**given)
+        except _Late:
+            raise
+        except Exception as exc:
+            return {"called": called, "raised": _why(exc)}
+        except BaseException as exc:
+            return {"called": called, "failed": _why(exc)}
+        return {"called": called, "none": answer is None, "shown": _say(answer), "parts": _answers(item, answer, enums)}
+    except _Late:
+        _late[0] += 1
+        return {"called": called, "failed": "no answer after " + str(_CALL_SECONDS) + " seconds"}
+    finally:
+        _signal.setitimer(_signal.ITIMER_REAL, 0)
 '''
 
 _convert: dict[str, Any] = {}
@@ -199,17 +278,56 @@ class MappingError(ValueError):
 # --- what the old functions were asked and answered -----------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Place:
+    """Where an old function's input is among the arguments of a recorded call."""
+
+    at: int
+    key: str | None = None  # the property, for an input written as {key}
+    rest: bool = False  # ...name: a list of this argument and all after it
+    default: bool = False  # the old function has its own value for when the caller gives none
+
+
+def _places(signature: str, language: str) -> dict[str, Place] | None:
+    """The inputs in the text of an old function's signature, by name, or None where it cannot be read."""
+    inner = re.sub(r"/\*.*?\*/|//[^\n]*", " ", signature.partition("(")[2].rpartition(")")[0], flags=re.DOTALL)
+    parts = pg._split_params(inner)
+    if language == "java":
+        return {p.split()[-1].lstrip("."): Place(i) for i, p in enumerate(parts)}
+    if re.search(r"[()<>\[\]\"'`]", inner):  # a default that is more than a plain value: where it ends is not certain
+        return None
+    found: list[tuple[str, Place]] = []
+    for i, part in enumerate(parts):
+        if part.startswith("{"):
+            depth = [part[:n].count("{") - part[:n].count("}") for n in range(1, len(part) + 1)]
+            for item in pg._split_params(part[1:depth.index(0)] if 0 in depth else "?"):
+                key = re.match(r"[A-Za-z_$][\w$]*", item)
+                if key is None:
+                    return None
+                found.append((key[0], Place(i, key=key[0], default="=" in item)))
+        else:
+            name = re.fullmatch(r"(\.\.\.)?\s*([A-Za-z_$][\w$]*)\s*(=.*)?", part, re.DOTALL)
+            if name is None:
+                return None
+            found.append((name[2], Place(i, rest=bool(name[1]), default=bool(name[3]))))
+    return dict(found) if len({name for name, _ in found}) == len(found) else None
+
+
 @dataclass
 class OldCalls:
     """The recorded calls into each function of the old system that another of its files uses."""
 
     codebase: pg.LegacyCodebase
-    calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # "stock.js:checkOrder" -> probes
-    parameters: dict[str, list[str]] = field(default_factory=dict)
+    calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # "stock.js:checkOrder" -> its calls
+    parameters: dict[str, dict[str, Place]] = field(default_factory=dict)
+    problems: dict[str, str] = field(default_factory=dict)  # why a function cannot be checked at all
+    notes: dict[str, list[str]] = field(default_factory=dict)  # the calls that are missing from ``calls``
 
     @classmethod
     def record(cls, project: Project, baseline: Path, params: Mapping[str, Any] | None = None) -> "OldCalls":
         """Run the old system once on the project's training cases. ``params``: the approved rules' values."""
+        if project.inputs is None:
+            raise MappingError("The single functions of a web app cannot be checked, only the whole app")
         legacy = project.legacy.with_params(dict(params)) if params else project.legacy
         return cls.of(legacy, strip_tags(list(project.inputs.cases("train"))), project.state, baseline)
 
@@ -221,15 +339,62 @@ class OldCalls:
             raise MappingError("Only the functions of an old system in Java or JavaScript can be checked one by one") from exc
         with tempfile.TemporaryDirectory(prefix="equivgate-mapping-") as tmp:
             raw = legacy.record_calls(cases, states.fork(baseline, Path(tmp) / "old.db"), Path(tmp) / "recording")
-            found = pg.BridgeRecording.build(raw, codebase, {rel: rel for rel in codebase.sources}, cases, "", "")
         self = cls(codebase)
-        for rel, functions in codebase.functions.items():
-            for fn in functions if rel != codebase.entry_rel else []:  # the main function is what a whole check calls
-                key = f"{rel}:{fn['legacy_name']}"
-                inner = fn["legacy_signature"].partition("(")[2].rpartition(")")[0]
-                self.parameters[key] = [re.split(r"\s*=", p)[0].split()[-1].lstrip(".") for p in pg._split_params(inner)]
-                self.calls[key] = found.probes.get((rel, fn["name"]), [])
+        recorded: dict[str, list[dict[str, Any]]] = {}
+        for call in raw.get("calls") or []:
+            if call.get("parent") is not None and call["file"] != codebase.entry_rel:  # a whole check calls the main function
+                recorded.setdefault(f"{call['file']}:{call['function']}", []).append(call)
+        for rel in codebase.sources:
+            if rel == codebase.entry_rel:
+                continue
+            described: dict[str, list[str]] = {}
+            for fn in codebase.functions.get(rel, []):
+                described.setdefault(fn["legacy_name"], []).append(fn["legacy_signature"])
+            names = [*described, *(name.partition(":")[2] for name in recorded if name.startswith(f"{rel}:"))]
+            if codebase.language == "javascript" and rel in (raw.get("constants") or {}):
+                # Exported, but neither a function with a signature nor a value: a function written in another way.
+                names += [name for name in codebase.constants.get(rel, []) if name not in raw["constants"][rel]]
+            for name in dict.fromkeys(names):
+                self._add(f"{rel}:{name}", described.get(name, []), recorded.get(f"{rel}:{name}", []))
         return self
+
+    def _add(self, key: str, signatures: list[str], recorded: list[dict[str, Any]]) -> None:
+        places = _places(signatures[0], self.codebase.language) if len(signatures) == 1 else None
+        self.parameters[key], self.calls[key], self.notes[key] = places or {}, [], []
+        java = self.codebase.language == "java"
+        if any(c.get("state") or c.get("database") or _within(c["args"], "__state__", "__state_path__") for c in recorded):
+            self.problems[key] = "The old function uses the database"
+        elif len(signatures) > 1 or java and places is not None and any(len(c["args"]) != len(places) for c in recorded):
+            self.problems[key] = "The old code has several functions with this name, and their calls cannot be told apart"
+        elif places is None:
+            self.problems[key] = "The inputs of the old function cannot be read from its code"
+        if key in self.problems:
+            return
+        seen: dict[str, str] = {}
+        not_plain = unfinished = more = 0
+        for call in recorded:
+            args = pg.normalize(call["args"])
+            missing = call.get("undefined") or []
+            if "outcome" not in call:
+                unfinished += 1
+            elif _within(args, "__opaque__"):
+                not_plain += 1
+            else:
+                asked, outcome = pg.canon([args, missing]), pg.normalize_outcome(call["outcome"])
+                if asked in seen:
+                    if seen[asked] != pg.canon(outcome):
+                        self.problems[key] = "The old function answered the same input in different ways, so it uses more than its inputs"
+                    continue
+                seen[asked] = pg.canon(outcome)
+                if len(self.calls[key]) >= MAX_CALLS:
+                    more += 1
+                    continue
+                self.calls[key].append({"args": args, "undefined": missing, "legacy": outcome,
+                                        "legacy_call": f"{PurePosixPath(call['file']).stem}.{call['function']}"})
+        for count, why in ((not_plain, "an input is not plain data, for example a date object or a function"),
+                           (unfinished, "the recording has no answer"), (more, f"only the first {MAX_CALLS} are")):
+            if count:
+                self.notes[key].append(f"{count} more recorded call{'s were' if count != 1 else ' was'} not compared: {why}")
 
 
 def _within(value: Any, *names: str) -> bool:
@@ -248,11 +413,18 @@ def _fields(value: Any) -> dict[str, Any] | None:
 _ABSENT = object()
 
 
-def _old_value(parameters: Sequence[str], args: Sequence[Any], path: str) -> Any:
-    root, *rest = path.split(".")
-    at = parameters.index(root)
-    value = args[at] if at < len(args) else _ABSENT
-    for name in rest:
+def _old_value(parameters: Mapping[str, Place], call: Mapping[str, Any], path: str) -> Any:
+    """The value at a path like order.total in a recorded call, or _ABSENT where the caller gave none."""
+    root, *names = path.split(".")
+    place, args = parameters[root], call["args"]
+    if place.rest:
+        value: Any = args[place.at:]
+    else:
+        value = args[place.at] if place.at < len(args) and str(place.at) not in call["undefined"] else _ABSENT
+        names = [place.key, *names] if place.key else names
+        if names and f"{place.at}.{names[0]}" in call["undefined"]:
+            return _ABSENT
+    for name in names:
         value = (_fields(value) or {}).get(name, _ABSENT)
     return value
 
@@ -309,6 +481,7 @@ class Read:
     output: dict[str | None, Source]  # by field of the old answer; None: the whole answer
     not_compared: list[str]
     notes: list[str]
+    optional: set[str]  # the new function's inputs that have a default
 
 
 def read(mapping: Any, old: OldCalls, files: Mapping[str, str]) -> Read:
@@ -334,15 +507,20 @@ def read(mapping: Any, old: OldCalls, files: Mapping[str, str]) -> Read:
     optional = [a.arg for a in [*found[-1].args.args, *found[-1].args.kwonlyargs] if a.arg not in inputs]
     if optional:
         notes.append(f"The new function's {', '.join(optional)} had its default")
-    return Read(legacy, module_name(path), name, inputs, output, left_out, notes)
+    return Read(legacy, module_name(path), name, inputs, output, left_out, notes, _with_default(found[-1].args))
 
 
-def _read_inputs(given: Any, new: ast.arguments, name: str, parameters: Sequence[str], calls: Sequence[dict[str, Any]],
+def _with_default(new: ast.arguments) -> set[str]:
+    return {a.arg for a in new.args[len(new.args) - len(new.defaults):]} | {
+        a.arg for a, default in zip(new.kwonlyargs, new.kw_defaults) if default is not None}
+
+
+def _read_inputs(given: Any, new: ast.arguments, name: str, parameters: Mapping[str, Place], calls: Sequence[dict[str, Any]],
                  files: Mapping[str, str]) -> dict[str, Source]:
     if not isinstance(given, dict):
         raise MappingError("inputs must be an object: a parameter of the new function, and the old value it gets")
     known = [a.arg for a in [*new.args, *new.kwonlyargs]]
-    needed = known[:len(new.args) - len(new.defaults)] + [a.arg for a, d in zip(new.kwonlyargs, new.kw_defaults) if d is None]
+    needed = [name for name in known if name not in _with_default(new)]
     if unknown := [k for k in given if k not in known]:
         raise MappingError(f"inputs: {name} has no parameter {', '.join(unknown)}")
     if missing := [k for k in needed if k not in given]:
@@ -353,12 +531,12 @@ def _read_inputs(given: Any, new: ast.arguments, name: str, parameters: Sequence
         source = _source(value, where, _PATH, files)
         if source.path.partition(".")[0] not in parameters:
             raise MappingError(f"{where}: the old function has no input {source.path!r}, only {', '.join(parameters)}")
-        values = [_old_value(parameters, c["args"], source.path) for c in calls]
-        if values and all(v is _ABSENT for v in values):
+        values = [v for c in calls if (v := _old_value(parameters, c, source.path)) is not _ABSENT]
+        if not values and "." in source.path:  # an input without a property can be one that no caller gives
             raise MappingError(f"{where}: no recorded call has a value {source.path}")
         if source.convert and source.convert != "enum_value":  # an Enum is new code: it is tried in the sandbox
             for v in values:
-                before = None if v is _ABSENT else pg.wire(v)
+                before = pg.wire(v)
                 try:
                     after = _convert["to_old"](_convert["to_new"](before, source.convert), source.convert)
                 except _convert["Unfit"] as exc:
@@ -409,25 +587,41 @@ def check_functions(files: Mapping[str, str], mappings: Sequence[Any], old: OldC
 
 
 def _result(mapping: Any, status: str, reason: str | None = None, **more: Any) -> dict[str, Any]:
+    """``ran``: False when the new code itself is the reason that it was not checked."""
     named = mapping if isinstance(mapping, dict) else {}
-    return {"legacy": named.get("legacy"), "modern": named.get("modern"), "status": status, "reason": reason, "calls": 0,
+    return {"legacy": named.get("legacy"), "modern": named.get("modern"), "status": status, "reason": reason, "ran": True, "calls": 0,
             "different": 0, "answers": 0, "differences": [], "not_compared": [], "converted": [], "notes": [], **more}
+
+
+def _nothing_to_compare(legacy: str, old: OldCalls) -> str | None:
+    """Why the recorded calls of an old function say nothing about a new one, whatever the mapping is."""
+    if legacy in old.problems:
+        return old.problems[legacy]
+    outcomes = [c["legacy"] for c in old.calls[legacy]]
+    if not outcomes:
+        return "; ".join(old.notes[legacy]) or "No training case makes the old system call this function"
+    if all("raised" in o for o in outcomes):
+        return "Every recorded call of the old function ended in an error, so there is no answer to compare"
+    if all("raised" not in o and o.get("result") is None for o in outcomes):
+        return "The old function never answers anything. What it changes in its inputs cannot be compared"
+    return None
 
 
 def check_function(files: Mapping[str, str], mapping: Any, old: OldCalls, states: Any, baseline: Path) -> dict[str, Any]:
     legacy = mapping.get("legacy") if isinstance(mapping, dict) else None
-    calls = old.calls.get(legacy, []) if isinstance(legacy, str) else []
-    if isinstance(legacy, str) and legacy in old.calls and mapping.get("modern", "") is None:
-        return _result(mapping, NOT_CHECKED, "No match: " + (str(mapping.get("reason") or "") or "no reason given"))
-    if any(c["compare_rows"] or _within(c["args"], "__state__", "__state_path__") for c in calls):
-        return _result(mapping, NOT_CHECKED, "The old function uses the database")
+    if isinstance(legacy, str) and legacy in old.calls:
+        if mapping.get("modern", "") is None:
+            return _result(mapping, NOT_CHECKED, "No match: " + (str(mapping.get("reason") or "") or "no reason given"))
+        if reason := _nothing_to_compare(legacy, old):
+            return _result(mapping, NOT_CHECKED, reason)
+    if any(PurePosixPath(rel).parts[0].partition(".")[0].casefold() == HARNESS_MODULE for rel in files):
+        return _result(mapping, NOT_CHECKED, f"The new code has a file or folder {HARNESS_MODULE}, a name that EquivGate uses: "
+                       "rename it", ran=False)
     try:
         found = read(mapping, old, files)
     except MappingError as exc:
         return _result(mapping, REFUSED, str(exc))
-    if not calls:
-        return _result(mapping, NOT_CHECKED, "No training case makes the old system call this function")
-    if any(_within(c["legacy"].get("result"), "__opaque__", "__state__", "__state_path__") for c in calls):
+    if any(_within(c["legacy"].get("result"), "__opaque__", "__state__", "__state_path__") for c in old.calls[found.legacy]):
         return _result(mapping, NOT_CHECKED, "The old answer holds something that is not plain data")
     sources = [*found.inputs.values(), *found.output.values()]
     enums = sorted({s.enum for s in sources if s.enum})
@@ -435,19 +629,46 @@ def check_function(files: Mapping[str, str], mapping: Any, old: OldCalls, states
     def spec(s: Source) -> tuple[str | None, int | None]:
         return s.convert, enums.index(s.enum) if s.enum else None
 
-    def given(call: dict[str, Any], s: Source) -> Any:
-        value = _old_value(old.parameters[found.legacy], call["args"], s.path)
-        return None if value is _ABSENT else value
-
-    items = [{"module": found.module, "function": found.function, "enums": enums,
-              "given": {name: [given(call, s), *spec(s)] for name, s in found.inputs.items()},
-              "parts": [[s.path, *spec(s)] for s in found.output.values()]} for call in calls]
+    calls, items = [], []
+    defaults: dict[str, int] = {}  # a new input -> in how many calls the old caller gave nothing for it
+    nothing: dict[str, int] = {}  # the same, for an input without a default: it got None, as the old one got undefined
+    unanswerable: dict[str, int] = {}  # and where the old function has a default, which the new one does not say
+    for call in old.calls[found.legacy]:
+        given = {name: _old_value(old.parameters[found.legacy], call, s.path) for name, s in found.inputs.items()}
+        absent = [name for name, value in given.items() if value is _ABSENT]
+        places = old.parameters[found.legacy]
+        if lost := [n for n in absent if n not in found.optional and places[found.inputs[n].path.partition(".")[0]].default]:
+            unanswerable[lost[0]] = unanswerable.get(lost[0], 0) + 1
+            continue
+        for name in absent:
+            count = defaults if name in found.optional else nothing
+            count[name] = count.get(name, 0) + 1
+            if name not in found.optional:
+                given[name] = None
+        calls.append(call)
+        items.append({"module": found.module, "function": found.function, "enums": enums,
+                      "given": {name: [value, *spec(found.inputs[name])] for name, value in given.items() if value is not _ABSENT},
+                      "parts": [[s.path, *spec(s)] for s in found.output.values()]})
+    notes = [*found.notes, *old.notes[found.legacy]]
+    notes += [f"{_calls(n)} had no {found.inputs[name].path}, so the default of {name} was used" for name, n in defaults.items()]
+    notes += [f"{_calls(n)} had no {found.inputs[name].path}, so {name} was None" for name, n in nothing.items()]
+    notes += [f"{_calls(n)} not compared: the old call had no {found.inputs[name].path}, and {name} has no default"
+              for name, n in unanswerable.items()]
+    about = {"answers": len({pg.canon(c["legacy"]) for c in calls}), "not_compared": found.not_compared,
+             "converted": sorted({s.convert for s in sources if s.convert}), "notes": notes}
+    if not calls:
+        return _result(mapping, NOT_CHECKED, "No recorded call gives every input that the new function needs", **about)
     out = _run(files, items, states, baseline)
-    about = {"calls": len(calls), "answers": len({pg.canon(c["legacy"]) for c in calls}), "not_compared": found.not_compared,
-             "converted": sorted({s.convert for s in sources if s.convert}), "notes": found.notes}
+    about["calls"] = len(calls)
     if not out.get("ok"):
-        return _result(mapping, NOT_CHECKED, f"The new code did not run: {out.get('error')}", **about)
+        return _result(mapping, NOT_CHECKED, f"The new code did not run: {out.get('error')}", ran=False, **about)
+    if not _well_formed(out["results"], len(calls), len(found.output)):
+        return _result(mapping, NOT_CHECKED, "The new code changed how EquivGate reads its answers", ran=False, **about)
     return _compare(mapping, found, calls, out["results"], about)
+
+
+def _calls(n: int) -> str:
+    return f"{n} recorded call{'s' if n != 1 else ''}"
 
 
 def _run(files: Mapping[str, str], items: list[dict[str, Any]], states: Any, baseline: Path) -> dict[str, Any]:
@@ -460,51 +681,121 @@ def _run(files: Mapping[str, str], items: list[dict[str, Any]], states: Any, bas
             target.write_text(text, encoding="utf-8", errors="surrogateescape")
         state: StateHandle = states.fork(baseline, tmp / "state.db")
         return run_candidate_sandbox(items, state.location, code, "check_mapped", SANDBOX_TIMEOUT, entry_module=HARNESS_MODULE)
+    except RecursionError:  # what came back is nested too deeply to read; the harness never sends that
+        return {"ok": False, "error": "its answers could not be read"}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _well_formed(results: Any, calls: int, parts: int) -> bool:
+    """Whether this is what the harness writes: one result for each call. The new code runs in the same process, so it can
+    write something else. It never gets the old answers, so a made-up result of the right form is just another answer."""
+    def text(value: Any) -> bool:
+        return isinstance(value, str)
+
+    def part(p: Any) -> bool:
+        if not isinstance(p, dict):
+            return False
+        if set(p) == {"value", "kind", "shown"}:
+            try:
+                return text(p["kind"]) and text(p["shown"]) and pg.tag(pg.wire(p["value"])) == p["value"]
+            except Exception:  # noqa: BLE001 - whatever it is, it is not a value in our form
+                return False
+        return p == {"absent": True} or set(p) == {"failed"} and text(p["failed"]) or (
+            set(p) == {"unfit", "wrong_type"} and text(p["unfit"]) and isinstance(p["wrong_type"], bool))
+
+    def result(r: Any) -> bool:
+        if not isinstance(r, dict):
+            return False
+        if set(r) in ({"unfit"}, {"broken"}, {"called", "raised"}, {"called", "failed"}):
+            return all(text(v) for v in r.values())
+        if set(r) == {"called", "skipped"}:
+            return text(r["called"]) and r["skipped"] is True
+        return (set(r) == {"called", "none", "shown", "parts"} and text(r["called"]) and text(r["shown"]) and isinstance(r["none"], bool)
+                and isinstance(r["parts"], list) and len(r["parts"]) == parts and all(part(p) for p in r["parts"]))
+
+    return isinstance(results, list) and len(results) == calls and all(result(r) for r in results)
 
 
 def _compare(mapping: Any, found: Read, calls: Sequence[dict[str, Any]], results: Sequence[dict[str, Any]],
              about: dict[str, Any]) -> dict[str, Any]:
     for got in results:
         if "unfit" in got or "broken" in got:
-            return _result(mapping, NOT_CHECKED, got.get("unfit") or f"The new code did not run: {got['broken']}", **about)
+            return _result(mapping, NOT_CHECKED, got.get("unfit") or f"The new code did not run: {got['broken']}",
+                           ran="unfit" in got, **about)
     for i, (name, source) in enumerate(found.output.items()):
         if misfit := _misfit(name, source, i, calls, results):
             return _result(mapping, NOT_CHECKED, misfit, **about)
     differences = []
-    for call, got in zip(calls, results):
-        want = call["legacy"]
-        fields: dict[str, Any] = {}
-        if "raised" in want or "raised" in got:
-            if not ("raised" in want and "raised" in got):  # exception types differ between languages
-                fields["error"] = {"old": want.get("raised", "no error"), "new": got.get("raised", "no error")}
-        else:
-            for (name, _), part in zip(found.output.items(), got["parts"]):
-                old = want.get("result") if name is None else (_fields(want.get("result")) or {}).get(name)
-                if "value" not in part or pg.canon(part["value"]) != pg.canon(old):
-                    new = part.get("unfit") or ("nothing there" if "absent" in part else pg.show(part["value"]))
-                    fields[name or "answer"] = {"old": pg.show(old), "new": new}
+    errors: dict[str, int] = {}
+    for call, got in zip(calls, results, strict=True):
+        if "skipped" in got:
+            continue
+        fields = _differences(found, call["legacy"], got)
+        if "raised" in got and not fields:
+            errors[f"old {call['legacy']['raised']}, new {got['raised']}"] = 1
         if fields:
             old_call = f"{call['legacy_call']}({', '.join(pg.show(a) for a in call['args'])})"
             differences.append({"old_call": old_call, "new_call": f"{found.module}.{got['called']}", "fields": fields})
+    notes = list(about["notes"])
+    if errors:
+        notes.append("Where both ended in an error, the errors were not compared: " + "; ".join(list(errors)[:MAX_EXAMPLES]))
+    if all(c["legacy"].get("result") is None for c in calls):
+        notes.append("The old function answers nothing: only whether it ended in an error was compared")
+    skipped = sum("skipped" in got for got in results)
+    if skipped:
+        notes.append(f"{_calls(skipped)} not tried, because others did not end")
+    about = {**about, "notes": notes, "calls": len(calls) - skipped}
     return _result(mapping, DIFFERENT if differences else SAME, None, **about, different=len(differences)) | {
         "differences": differences[:MAX_EXAMPLES]}
 
 
+def _differences(found: Read, want: dict[str, Any], got: dict[str, Any]) -> dict[str, Any]:
+    """The parts of one answer that are not the same: {field: {"old": ..., "new": ...}}."""
+    if "failed" in got or ("raised" in want) != ("raised" in got):
+        return {"error": {"old": want.get("raised", "no error"), "new": got.get("failed") or got.get("raised", "no error")}}
+    if "raised" in want:  # exception types differ between languages
+        return {}
+    if want.get("result") is None and got["none"]:
+        return {}
+    if want.get("result") is None and None not in found.output:  # an answer with fields, or nothing at all
+        return {"answer": {"old": "None", "new": got["shown"]}}
+    fields = {}
+    for (name, _), part in zip(found.output.items(), got["parts"], strict=True):
+        old = want.get("result") if name is None else (_fields(want.get("result")) or {}).get(name)
+        if "value" not in part or pg.canon(part["value"]) != pg.canon(old):
+            if "value" in part:
+                new = part["shown"] if _within(part["value"], "__opaque__") else pg.show(part["value"])
+            else:
+                new = part.get("unfit") or part.get("failed") or "nothing there"
+            fields[name or "answer"] = {"old": pg.show(old), "new": new}
+    return fields
+
+
 _OLD_KINDS = {"__dict__": "object", "__decimal__": "Decimal", "__float__": "number"}
+
+
+def _holds_other_types(new: Any, old: Any) -> bool:
+    if not isinstance(new, list) and not (isinstance(new, dict) and "__dict__" in new):
+        return False
+    return _within(new, "__opaque__") or _within(new, "__decimal__") and not _within(old, "__decimal__")
 
 
 def _misfit(name: str | None, source: Source, i: int, calls: Sequence[dict[str, Any]], results: Sequence[dict[str, Any]]) -> str | None:
     """Why this part of the new answer cannot be what the mapping says: it is never there, or always of another kind.
     A single call like that is a difference; all of them say that the mapping is wrong, not the code."""
     olds, news = set(), set()
-    for call, got in zip(calls, results):
+    inner: list[str | None] = []  # for lists and objects: the new one, when it holds a type that cannot be compared
+    for call, got in zip(calls, results, strict=True):
         if "parts" not in got or "raised" in call["legacy"]:
             continue
         old = call["legacy"].get("result")
         old = old if name is None else (_fields(old) or {}).get(name)
         part = got["parts"][i]
+        if "failed" in part:
+            continue
+        if "value" in part and old and isinstance(old, (list, dict)) and isinstance(part["value"], (list, dict)) and part["value"]:
+            inner.append(part["shown"] if _holds_other_types(part["value"], old) else None)
         kind = ("nothing there" if "absent" in part else part["kind"] if "kind" in part else
                 "another type" if part["wrong_type"] else "converted")
         if old is None or kind == "nothing":  # says nothing about the kind
@@ -515,6 +806,8 @@ def _misfit(name: str | None, source: Source, i: int, calls: Sequence[dict[str, 
         news.add(kind)
     if news == {"nothing there"}:
         return f"The new answer has no {source.path}"
+    if inner and all(inner):
+        return f"{source.path} always holds values of another type inside it, which no converter can reach: {inner[0]}"
     if news == {"another type"}:
         return f"{source.path} is never what {source.convert} is for"
     if olds and news and not olds & news and not news & {"another type", "converted"}:
