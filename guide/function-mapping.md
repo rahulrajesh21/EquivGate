@@ -4,11 +4,39 @@ In a full run EquivGate fixes every name, so it can check each function. After `
 
 **It is a hint, never a verdict.** Only the [check of the whole app](../README.md#how-a-check-works) can pass new code, and it reads no mapping.
 
+There are two ways to get one. Neither starts by itself yet.
+
+**An agent writes it.** Needs the server, and EquivGate Pilot running and signed in:
+
+```
+python scripts/map_functions.py FOLDER
+```
+
+Add `--project ID` when the folder's repository has no `.github/equivgate.json`.
+
+**You write it.** Needs no server. Keep `mapping.json` outside the folder: it is not part of the new app.
+
 ```
 python scripts/check_functions.py FOLDER mapping.json --project plugins/NAME/project.yaml
 ```
 
-Keep `mapping.json` outside the folder: it is not part of the new app. For now it is written by hand. No agent writes one yet, and EquivGate Pilot does not use it.
+## The agent
+
+It has two tools and no others: no shell, no search, and none of River Pilot's own tools for files.
+
+| Tool | What it can do |
+|---|---|
+| `open_file` | Open a file that EquivGate chose: the old files with a function to map, and the new Python code. Not the tests, the old main file or anything else |
+| `write_mapping` | Send the mapping. One that does not fit is refused with the reason, ten times at most. One that fits is locked |
+
+1. EquivGate copies the new code. The agent reads that copy, and the same copy is tested.
+2. The agent sends the mapping. EquivGate checks that it fits, without running the new code.
+3. EquivGate locks the mapping, keeps its fingerprint, and only then tests the functions.
+4. The result goes to you. The agent is never told what was found.
+
+Other agents cannot write to it or read it. The new code can still hold a comment that tries to mislead it, and an agent can be wrong, so a function can be left out or matched badly. The result shows both, and the check of the whole app does not depend on it.
+
+Jobs are kept in memory: they end when the server restarts.
 
 ## The file
 

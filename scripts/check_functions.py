@@ -47,8 +47,18 @@ def render(result: dict[str, Any]) -> str:
             lines += [f"    {name}: {v['new']}, expected {v['old']}" for name, v in diff["fields"].items()]
     if result["unmapped"]:
         lines += ["", "Old functions without a mapping: " + ", ".join(result["unmapped"])]
+    if result.get("not_comparable"):
+        lines += ["", "Old functions that cannot be checked one by one:"]
+        lines += [f"  {name}: {reason}" for name, reason in result["not_comparable"].items()]
     return "\n".join([*lines, "", "Only answers and errors are compared, not what a function changes in its inputs.",
                       "This is a hint, not a verdict. Check the whole app with scripts/check_folder.py."])
+
+
+def exit_status(result: dict[str, Any]) -> int:
+    found = {one["status"] for one in result["functions"]}
+    if mp.DIFFERENT in found:
+        return 1
+    return 2 if mp.REFUSED in found or mp.SAME not in found or not all(one["ran"] for one in result["functions"]) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,10 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Not checked: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2) if args.json else render(result))
-    found = {one["status"] for one in result["functions"]}
-    if mp.DIFFERENT in found:
-        return 1
-    return 2 if mp.REFUSED in found or mp.SAME not in found or not all(one["ran"] for one in result["functions"]) else 0
+    return exit_status(result)
 
 
 if __name__ == "__main__":

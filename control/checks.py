@@ -284,6 +284,32 @@ def _judged(result: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def repository_code(folder: str) -> tuple[Path, Path, Path | None, dict[str, Any]] | None:
+    """The repository ``folder`` is in: its top, the checked folder, the old code's folder in that, and its settings.
+    None when it has no settings."""
+    path = Path(folder).expanduser()
+    if not path.is_absolute() or not path.is_dir():
+        raise fc.FolderError(f"{folder} is not a folder on this computer")
+    found = fc.repository_settings(path)
+    if found is None:
+        return None
+    top, settings = found
+    root = fc.inside(top, settings.get("folder", "."))
+    legacy = fc.inside(top, settings["legacy"]) if settings.get("legacy") else None
+    if legacy and not legacy.is_relative_to(root):
+        legacy = None  # outside the checked folder, so it is not read at all
+    return top, root, legacy, settings
+
+
+def ready_project(project_id: str) -> Any:
+    """The project, with its starting database."""
+    project = _load(project_id)
+    with _SEEDING:
+        if not project.baseline_path.is_file():
+            project.seed()
+    return project
+
+
 class CheckStore:
     def __init__(self, engine: Engine | None = None) -> None:
         self.engine = engine or db.get_engine()
@@ -319,17 +345,10 @@ class CheckStore:
         For a caller that knows only where an agent worked, such as our River Pilot build. ``approved_rules`` is left
         out on purpose: on this computer the agent could have committed it, so held cases always wait for a person.
         """
-        path = Path(folder).expanduser()
-        if not path.is_absolute() or not path.is_dir():
-            raise fc.FolderError(f"{folder} is not a folder on this computer")
-        found = fc.repository_settings(path)
+        found = repository_code(folder)
         if found is None:
             return None
-        top, settings = found
-        root = fc.inside(top, settings.get("folder", "."))
-        legacy = fc.inside(top, settings["legacy"]) if settings.get("legacy") else None
-        if legacy and not legacy.is_relative_to(root):
-            legacy = None  # outside the checked folder, so it is not read at all
+        top, root, legacy, settings = found
         return self.start(str(root), fc.settings_project(settings).id, settings.get("entry"),
                           str(legacy.relative_to(root)) if legacy else None, requested_by, top, settings.get("server"))
 
@@ -337,10 +356,7 @@ class CheckStore:
              repository: Path | None = None, server: str | None = None) -> None:
         values: dict[str, Any]
         try:
-            project = _load(project_id)
-            with _SEEDING:
-                if not project.baseline_path.is_file():
-                    project.seed()
+            project = ready_project(project_id)
             decided = self.rule_decisions(project, root)
             ids = {kind: [rule_id for rule_id, d in decided.items() if d["decision"] == kind] for kind in (APPROVED, REJECTED)}
             result = fc.check_folder(root, entry, project, leave_out=[fc.inside(root, legacy)] if legacy else (),

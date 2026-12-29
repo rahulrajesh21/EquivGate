@@ -18,12 +18,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens, mint_generator_token
+from auth.jwt_tokens import get_jwt_verification_key, mint_demo_tokens, mint_generator_token, mint_mapper_token
 from auth.rbac_config import install_auth_middleware, require_scopes
 from auth.route_guard import LocalNamesMiddleware, RouteGuardMiddleware
 from control import queue as q
 from control import runs as rs
 from control import external as ext
+from control import mappings
 from control import run_app
 from control import settings
 from control.candidates import CandidateRegistry
@@ -43,6 +44,7 @@ from engine import ledger, signing
 from engine.project import ProjectConfigError, load_project
 from engine.audit_store import AuditStore
 from engine.certificate import build_cutover_certificate
+from module_check.mapping import MappingError
 
 # Fail at startup (not on first request) when the JWT secret or the signing key is missing or too weak.
 get_jwt_verification_key()
@@ -116,6 +118,19 @@ class RepositoryCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     folder: str = Field(min_length=1, max_length=4096)
+
+
+class MappingJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=4096)
+    project: str | None = Field(default=None, max_length=255)  # else the repository's settings name it
+
+
+class MappingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mappings: list[Any] = Field(max_length=2000)
 
 
 class RuleDecisionRequest(BaseModel):
@@ -504,6 +519,54 @@ def decide_check_rule(
     _require_dev("Deciding a rule on this computer")
     return _gate(CheckStore().decide_rule, check_id, payload.rule_id, payload.decision, claims.get("role"),
                  payload.reason)
+
+
+# --- single functions through a mapping that an agent writes: see control/mappings.py ----------------------
+
+
+def _mapper_for(mapping_id: str, claims: dict[str, Any]) -> None:
+    """Mapper tokens are bound to one job."""
+    if claims.get("mapping_id") != mapping_id:
+        raise HTTPException(status_code=403, detail="This mapper token is for another job")
+
+
+@app.post("/api/mappings")
+def start_mapping(payload: MappingJobRequest, claims: dict[str, Any] = Depends(require_scopes("workflows:run"))) -> dict[str, Any]:
+    """Prepare a mapping job for a folder of new code: the agent's task, and a token for this job only (dev only)."""
+    _require_dev("Mapping a folder")
+    try:
+        job = _gate(mappings.start, payload.folder.strip(), (payload.project or "").strip() or None, str(claims.get("sub")))
+    except (FolderError, ProjectConfigError, MappingError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**job, "token": mint_mapper_token(job["mapping_id"], str(claims.get("sub")))}
+
+
+@app.get("/api/mappings/{mapping_id}")
+def get_mapping(mapping_id: str, claims: dict[str, Any] = Depends(require_scopes("replay:read"))) -> dict[str, Any]:
+    """The job, its locked mapping and what the check found. Not for the agent that wrote the mapping."""
+    return _gate(mappings.get, mapping_id)
+
+
+@app.get("/api/mappings/{mapping_id}/file")
+def open_mapping_file(
+    mapping_id: str,
+    code: Literal["old", "new"],
+    path: str = Query(max_length=1024),
+    start: int = Query(0, ge=0),
+    claims: dict[str, Any] = Depends(require_scopes("mapping:write")),
+) -> dict[str, Any]:
+    """The agent's open_file: a file that EquivGate chose for this job."""
+    _mapper_for(mapping_id, claims)
+    return _gate(mappings.open_file, mapping_id, code, path, start)
+
+
+@app.post("/api/mappings/{mapping_id}/mapping")
+def write_mapping(
+    mapping_id: str, payload: MappingRequest, claims: dict[str, Any] = Depends(require_scopes("mapping:write")),
+) -> dict[str, Any]:
+    """The agent's write_mapping: refused with the reason, or locked and then tested."""
+    _mapper_for(mapping_id, claims)
+    return _gate(mappings.submit, mapping_id, payload.mappings)
 
 
 @app.post("/api/cutover/commit")

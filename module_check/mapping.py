@@ -568,6 +568,97 @@ def _read_output(given: Any, left_out: Any, calls: Sequence[dict[str, Any]],
     return {name: _source(value, f"output.{name}", _RESULT_PATH, files) for name, value in given.items()}, sorted(left_out)
 
 
+# --- what somebody who writes the mappings must know, and what is refused before anything runs --------------------
+
+MAX_REASON = 300
+MAX_PATHS = 60  # of the inputs of one old function
+
+
+def _old_kind(value: Any) -> str:
+    """What a recorded value is, in the words that the results use."""
+    if value is None:
+        return "nothing"
+    if isinstance(value, dict):
+        return next((_OLD_KINDS[k] for k in value if k in _OLD_KINDS), "object")
+    return ("true or false" if isinstance(value, bool) else "text" if isinstance(value, str) else
+            "list" if isinstance(value, list) else "number")
+
+
+def _paths(value: Any, path: str, depth: int, found: dict[str, set[str]]) -> None:
+    found.setdefault(path, set()).add(_old_kind(value))
+    for name, inner in ((_fields(value) if depth else None) or {}).items():
+        if _PATH.fullmatch(name):
+            _paths(inner, f"{path}.{name}", depth - 1, found)
+
+
+def to_map(old: OldCalls) -> list[dict[str, Any]]:
+    """The old functions whose calls can be compared, with the names and kinds of their inputs and answers. No values."""
+    functions = []
+    for legacy, calls in old.calls.items():
+        if _nothing_to_compare(legacy, old):
+            continue
+        inputs: dict[str, set[str]] = {}
+        for name in old.parameters[legacy]:
+            inputs.setdefault(name, set())
+            for call in calls:
+                value = _old_value(old.parameters[legacy], call, name)
+                if value is _ABSENT:
+                    inputs[name].add("not given")
+                else:
+                    _paths(value, name, 3, inputs)
+        answers = [c["legacy"]["result"] for c in calls if c["legacy"].get("result") is not None]
+        answer: dict[str, set[str]] = {}
+        whole = any(_fields(a) is None for a in answers)
+        for a in answers:
+            for name, value in ({"": a} if whole else _fields(a) or {}).items():
+                answer.setdefault(name, set()).add(_old_kind(value))
+        functions.append({"legacy": legacy, "inputs": _said(dict(list(inputs.items())[:MAX_PATHS])),
+                          "answer": _said(answer)[""] if whole else _said(answer)})
+    return functions
+
+
+def not_comparable(old: OldCalls) -> dict[str, str]:
+    """The other old functions, and why their recorded calls say nothing about new code."""
+    return {legacy: reason for legacy in old.calls if (reason := _nothing_to_compare(legacy, old))}
+
+
+def _said(kinds: Mapping[str, set[str]]) -> dict[str, str]:
+    return {name: " or ".join(sorted(seen)) or "not given" for name, seen in kinds.items()}
+
+
+def refusals(mappings: Any, old: OldCalls, files: Mapping[str, str]) -> list[str]:
+    """Why these mappings cannot be used, or nothing. It reads the new code but never runs it, so whoever writes them
+    does not learn whether the new code is right."""
+    wanted = [f["legacy"] for f in to_map(old)]
+    if not isinstance(mappings, list):
+        return ["mappings must be a list with one mapping for each old function"]
+    if len(mappings) > len(wanted):
+        return [f"There are {len(mappings)} mappings for {len(wanted)} old functions: write one for each"]
+    wrong, seen = [], set()
+    for mapping in mappings:
+        legacy = mapping.get("legacy") if isinstance(mapping, dict) else None
+        if not isinstance(legacy, str) or legacy not in wanted:
+            wrong.append(f"{str(legacy)[:100]!r} is not one of the old functions to map")
+            continue
+        if legacy in seen:
+            wrong.append(f"{legacy}: there is a mapping of it already")
+        seen.add(legacy)
+        reason = mapping.get("reason")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_REASON or not reason.isprintable()):
+            wrong.append(f"{legacy}: reason must be one line of at most {MAX_REASON} characters")
+        elif mapping.get("modern", "") is None:
+            if not reason or not reason.strip() or not set(mapping) <= {"legacy", "modern", "reason"}:
+                wrong.append(f"{legacy}: a mapping to nothing has only legacy, modern and a reason")
+        else:
+            try:
+                read(mapping, old, files)
+            except MappingError as exc:
+                wrong.append(f"{legacy}: {exc}")
+    if missing := [name for name in wanted if name not in seen]:
+        wrong.append(f"Nothing is said about {', '.join(missing)}: map it, or say with \"modern\": null and a reason that nothing fits")
+    return wrong
+
+
 # --- calling the new function and comparing ------------------------------------------------------------------
 
 
@@ -800,9 +891,7 @@ def _misfit(name: str | None, source: Source, i: int, calls: Sequence[dict[str, 
                 "another type" if part["wrong_type"] else "converted")
         if old is None or kind == "nothing":  # says nothing about the kind
             continue
-        olds.add(next(iter(_OLD_KINDS[k] for k in old if k in _OLD_KINDS)) if isinstance(old, dict) else
-                 "true or false" if isinstance(old, bool) else "text" if isinstance(old, str) else
-                 "list" if isinstance(old, list) else "number")
+        olds.add(_old_kind(old))
         news.add(kind)
     if news == {"nothing there"}:
         return f"The new answer has no {source.path}"

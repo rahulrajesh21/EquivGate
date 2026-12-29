@@ -279,9 +279,10 @@ impl ChecksModule {
     }
 }
 
-/// For the desktop app: its window and the daemon it starts are River Pilot with only this module, under our name.
+/// For the desktop app: its window and the daemon it starts are River Pilot with the checks and the mapper, under our name.
 pub fn register_product() -> Result<()> {
-    river_pilot_core::modules::register(std::sync::Arc::new(Checks(ChecksModule::new(Some(crate::FLAVOR)))))
+    river_pilot_core::modules::register(std::sync::Arc::new(Checks(ChecksModule::new(Some(crate::FLAVOR)))))?;
+    river_pilot_core::modules::register(std::sync::Arc::new(crate::mapper::Mapper))
 }
 
 /// Registered once per process and never dropped, so tasks can hold it.
@@ -564,6 +565,7 @@ fn judged(core: &Core, thread: &Thread) -> bool {
         && thread.role.is_none()
         && !thread.memory_agent
         && !thread.delegate
+        && !thread.flags.contains(crate::mapper::FLAG)
         && thread.placement != Placement::Retired
         && !started_by_an_agent(core, &thread.id)
 }
@@ -735,7 +737,7 @@ fn no_answer(reason: &str) -> Card {
 }
 
 /// EquivGate's API: `EQUIVGATE_URL` (default: this computer), with `EQUIVGATE_TOKEN` or a development token.
-struct Gate {
+pub(crate) struct Gate {
     url: String,
     token: String,
     http: reqwest::Client,
@@ -749,7 +751,7 @@ impl Gate {
         Self::open(url.trim_end_matches('/').to_owned(), set("EQUIVGATE_TOKEN"), persona, patience).await
     }
 
-    async fn open(url: String, token: Option<String>, persona: &str, patience: Duration) -> Result<Self> {
+    pub(crate) async fn open(url: String, token: Option<String>, persona: &str, patience: Duration) -> Result<Self> {
         let http = reqwest::Client::builder().timeout(patience).build()?;
         let mut gate = Self { url, token: token.unwrap_or_default(), http };
         if gate.token.is_empty() {
@@ -765,7 +767,7 @@ impl Gate {
         self.call("GET", &format!("/api/checks?{}", url.query().unwrap_or_default()), None).await
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let url = format!("{}{path}", self.url);
         let mut request = if method == "GET" { self.http.get(&url) } else { self.http.post(&url) };
         if let Some(body) = body {

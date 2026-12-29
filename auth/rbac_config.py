@@ -37,6 +37,10 @@ EQUIVGATE_SCOPE_MAPPINGS: dict[str, list[str]] = {
     "POST /api/checks": ["workflows:run"],
     "POST /api/checks/repository": ["workflows:run"],
     "POST /api/checks/*/rule": ["compliance:approve"],
+    "POST /api/mappings": ["workflows:run"],
+    "GET /api/mappings/*/file": ["mapping:write"],
+    "POST /api/mappings/*/mapping": ["mapping:write"],
+    "GET /api/mappings/*": ["replay:read"],
 }
 
 EQUIVGATE_EXCLUDED_PATHS: list[str] = [

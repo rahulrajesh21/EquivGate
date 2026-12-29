@@ -10,6 +10,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     // Before anything reads a directory, a keychain item or a service name: the module brings its flavor.
     river_pilot_core::modules::register(Arc::new(equivgate_pilot::EquivGateModule))?;
     river_pilot_core::modules::register(Arc::new(Checks(ChecksModule::new(None))))?;
+    river_pilot_core::modules::register(Arc::new(equivgate_pilot::mapper::Mapper))?;
     river_pilot_harness::tool_parent::run_or_enable();
     river_pilot_daemon::main()
 }

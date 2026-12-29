@@ -525,6 +525,10 @@ public final class Main {
     assert area["status"] == "not_checked" and "several functions with this name" in area["reason"]
     assert (twice["status"], twice["calls"]) == ("same", 2)
     assert rows["status"] == "not_checked" and "uses the database" in rows["reason"]
+    # An agent is asked only about the one that can be compared, and only a mapping of it is accepted.
+    assert mp.to_map(old) == [{"legacy": "Lib.java:twice", "inputs": {"n": "number"}, "answer": "number"}]
+    assert set(mp.not_comparable(old)) == {"Lib.java:area", "Lib.java:rows"}
+    assert mp.refusals([mappings[1]], old, new) == [] and "not one of the old functions" in mp.refusals([mappings[0]], old, new)[0]
 
 
 def test_a_web_app_gets_a_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -618,8 +618,8 @@ made 3 packages, 3 children worked in parallel, 2 reviewers read the result, and
 about 2 minutes; it was not taken further.
 
 `integrations/river-pilot/equivgate-pilot/` is one Rust crate: an `ExtensionModule` (`src/lib.rs`) and a binary
-that registers it, then runs River Pilot's own daemon and CLI (`src/bin/equivgate-pilot-daemon.rs`). It changes
-no River Pilot file. `build.sh` copies the crate into a River Pilot checkout as `crates/equivgate-pilot`, adds it
+that registers it, then runs River Pilot's own daemon and CLI (`src/bin/equivgate-pilot-daemon.rs`). It changed
+no River Pilot file then; `core.patch` now changes one, for the [mapping agent](function-mapping.md#the-agent). `build.sh` copies the crate into a River Pilot checkout as `crates/equivgate-pilot`, adds it
 to the workspace members, builds it with the checkout's pinned toolchain (Rust 1.97.1) and copies the binary,
 with River AI's `LICENSE`, `NOTICE` and `LICENSES/`, into `dist/`. It is pinned to commit `0ddf0a4`.
 

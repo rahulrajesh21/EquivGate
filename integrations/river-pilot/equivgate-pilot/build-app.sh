@@ -7,8 +7,7 @@
 #
 # Needs what build.sh needs, and Node with npx. The first run downloads the window's npm packages and the desktop's
 # Rust crates, both as River Pilot's lock files pin them. desktop.patch and the files of desktop/ are put on the
-# checkout for the build and taken off again; the patch is the only change to River Pilot's files besides the
-# workspace member (see NOTICE).
+# checkout for the build and taken off again; build.sh's two changes stay (see NOTICE).
 #
 # The app has the development identity: its data, settings and sign-ins are under equivgate-pilot-dev, apart from an
 # installed River Pilot, and it installs no login service. It carries no Linux daemons, so it cannot set up remote hosts.

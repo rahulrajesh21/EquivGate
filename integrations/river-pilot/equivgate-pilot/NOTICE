@@ -5,8 +5,10 @@ Copyright 2026 River AI Inc., licensed under the Apache License, Version 2.0,
 with the EquivGate extension module in this folder compiled in. The module
 uses River Pilot's public extension API (river_pilot_core::modules).
 
-The daemon and CLI (build.sh) change no River Pilot source file. The desktop app
-(build-app.sh) changes these, as listed in full in desktop.patch:
+Every build changes one River Pilot source file, as listed in full in core.patch:
+crates/core/src/agent.rs (a module can offer a thread no built-in tool at all).
+The desktop app (build-app.sh) also changes these, as listed in full in
+desktop.patch:
 apps/desktop/src/{App.tsx,RecordPane.tsx,ThreadLabel.tsx,extensions.ts,
 extensionsDefault.ts,workspace.ts} (an extension may have a view in the side
 pane, which its badge opens) and apps/desktop/src-tauri/{Cargo.toml,src/main.rs,
