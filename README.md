@@ -244,7 +244,7 @@ Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixture
 **A pass is not a proof.** It means that no difference was found in what ran. The Coverage part of the report shows what did not run.
 
 - **The activity log sends messages, not real clicks.** It finds a wrong answer or wrong data, but not a button that does nothing. Clicks find that.
-- **Small functions are not compared one by one.** EquivGate calls the main function, the program or the server, and counts which functions ran behind it.
+- **Small functions are not compared one by one.** EquivGate calls the main function, the program or the server, and counts which functions ran behind it. A [mapping](guide/function-mapping.md) can compare some of them, as an early hint.
 - **One window.** Pages are compared in one browser, at 1280 × 900 pixels, in the light colour scheme, and only where the steps lead.
 - **Web apps:** the old one in Node.js, the new one in Python, a SQLite database, and no planned rule changes.
 - **Other services** are not compared, for example a company's LDAP server or sending an e-mail. What the app records about them is.
@@ -257,6 +257,7 @@ Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixture
 |---|---|
 | [The project file](guide/project-file.md) | Every setting for web apps and for programs in any language |
 | [The activity log](guide/activity-log.md) | Recording, simulated people, privacy, sign-in, and what is not recorded |
+| [Mapping functions](guide/function-mapping.md) | Checking single functions of code whose author chose the names |
 | [A full run](guide/full-run.md) | From the first line of code to a signed certificate |
 | [Settings and API](guide/reference.md) | Environment variables, commands and endpoints |
 | [River Pilot and EquivGate](guide/river-pilot-plan.md) | The design, the security set-up and the results of every trial |

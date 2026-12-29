@@ -7,6 +7,7 @@
 | Command | What it does |
 |---|---|
 | `scripts/check_folder.py` | Checks a folder with finished code |
+| `scripts/check_functions.py` | Checks single functions through a [mapping](function-mapping.md): an early hint, not a verdict |
 | `scripts/check_pr.py` | The same for a pull request, with settings that the pull request cannot change |
 | `scripts/record_use.py` | Makes, lists, shows and removes [activity logs](activity-log.md) |
 | `scripts/reset_demo.py` | Makes the sample data of `EQUIVGATE_PROJECT` and deletes the control database |
