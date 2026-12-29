@@ -7,7 +7,8 @@
 //! * A rule of the business is approved or rejected on its card too, by the user only. The answer merely makes
 //!   EquivGate ask for a confirmation in a window of its own; an answer another thread gave for the user is ignored.
 //! * Agents work as in any River Pilot: no tool, instruction, skill or message comes from here, and no agent is
-//!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread.
+//!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread. (Bugs in single
+//!   functions, from recorded cases that agents may see, do go to a team's captain: captain.rs.)
 //! * Which repositories are checked, and how, is EquivGate's to say: it reads `.github/equivgate.json` from the
 //!   default branch. A repository without that file is left alone.
 //! * A team's work is checked once, when it is all there: the parts of a team are not checked while the others work, and
@@ -52,10 +53,10 @@ const RULE_CHOICES: [&str; 2] = ["Approve the rule", "Reject the rule"];
 const NOT_SETTLED_BY: [&str; 3] = ["Check again", "Fix it", "Fix the differences"];
 /// How long a thread may take to end its turn, and EquivGate to finish a check.
 const TURN_ENDS_WITHIN: Duration = Duration::from_secs(60);
-const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
+pub(crate) const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
 /// A team counts as done when nobody in it has worked for this long: whoever hands the work out needs a moment to start
 /// the next stage.
-const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
+pub(crate) const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
 /// How long a finished thread's check waits for the Chief of Staff that started it, which may be busy with other things.
 const CHIEF_ENDS_WITHIN: Duration = Duration::from_secs(600);
 /// In River Pilot's data folder: what was asked, so that a settled question stays settled when the app restarts.
@@ -444,7 +445,7 @@ fn path_of(check: &str) -> Result<String> {
 }
 
 /// What the window's report (desktop/CheckPanel.tsx) may ask EquivGate for: reading checks, running the old and the new
-/// web app to try them, and `rule`, which only makes EquivGate ask the person at this Mac in a window of its own.
+/// web app to try them, what is kept of a mapping, and `rule`, which only makes EquivGate ask the person at this Mac in a window of its own.
 pub async fn for_window(method: &str, params: &Value) -> Result<Value> {
     let text = |name: &str| params[name].as_str().with_context(|| format!("{name} is missing"));
     let patience = Duration::from_secs(30);
@@ -462,6 +463,7 @@ pub async fn for_window(method: &str, params: &Value) -> Result<Value> {
             let gate = Gate::connect("compliance_officer", PERSON_ANSWERS_WITHIN).await?;
             gate.call("POST", &format!("{path}/rule"), Some(ruling)).await
         }
+        "mapping" => crate::mapper::kept(&river_pilot_daemon::dirs::Dirs::from_env()?.root, text("thread")?),
         _ => bail!("{method} is not something the report asks for"),
     }
 }
@@ -477,10 +479,15 @@ fn ended_well(thread: &Value) -> bool {
 }
 
 fn set(core: &Core, id: &str, flag: Option<&str>) -> Result<()> {
+    set_one_of(core, id, &FLAGS, flag)
+}
+
+/// Makes `flag` the only one of `ours` on the thread.
+pub(crate) fn set_one_of(core: &Core, id: &str, ours: &[&str], flag: Option<&str>) -> Result<()> {
     let thread = {
         let mut store = core.state.store.lock();
         let mut thread = store.thread(id)?;
-        for own in FLAGS {
+        for &own in ours {
             let wanted = flag == Some(own);
             if thread.flags.contains(own) != wanted {
                 thread = store.set_flag(id, own, wanted)?;
@@ -546,7 +553,7 @@ fn withdraw(core: &Core, id: &str) -> Result<bool> {
 }
 
 /// The thread once its turn has ended: a request settles a moment before that.
-async fn idle(core: &Core, id: &str) -> Option<Thread> {
+pub(crate) async fn idle(core: &Core, id: &str) -> Option<Thread> {
     let started = tokio::time::Instant::now();
     while started.elapsed() < TURN_ENDS_WITHIN {
         let thread = core.state.store.lock().thread(id).ok()?;
@@ -616,7 +623,7 @@ fn team_of(core: &Core, id: &str) -> Team {
 }
 
 /// A captain is told of everything that happens in its own group.
-fn leads(store: &Store, thread: &Thread) -> bool {
+pub(crate) fn leads(store: &Store, thread: &Thread) -> bool {
     thread.warp.as_ref().is_some_and(|warp| {
         let watches = store.watches(&thread.id).unwrap_or_default();
         !thread.delegate && watches.iter().any(|watch| watch.scope == WatchScope::Warp && watch.target == *warp)
@@ -648,7 +655,7 @@ fn works(thread: &Thread) -> bool {
 }
 
 /// The `.git` folder that all worktrees of a repository share.
-fn repository_of(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
     let git = folder.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
     if git.is_dir() {
         return git.canonicalize().ok();
@@ -661,7 +668,7 @@ fn repository_of(folder: &Path) -> Option<PathBuf> {
 
 /// A lead that waits for its team ends its turn too, but gets another one when they report back. A captain hears from
 /// everyone in its group, also from those the Chief of Staff started.
-fn waits_for_others(core: &Core, thread: &Thread) -> bool {
+pub(crate) fn waits_for_others(core: &Core, thread: &Thread) -> bool {
     let store = core.state.store.lock();
     let asked = store.outstanding_requests().unwrap_or_default();
     asked.iter().any(|request| request["callerId"] == thread.id.as_str())
@@ -745,7 +752,7 @@ pub(crate) struct Gate {
 
 impl Gate {
     /// `persona` names the development token to use.
-    async fn connect(persona: &str, patience: Duration) -> Result<Self> {
+    pub(crate) async fn connect(persona: &str, patience: Duration) -> Result<Self> {
         let set = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
         let url = set("EQUIVGATE_URL").unwrap_or_else(|| "http://127.0.0.1:7777".into());
         Self::open(url.trim_end_matches('/').to_owned(), set("EQUIVGATE_TOKEN"), persona, patience).await

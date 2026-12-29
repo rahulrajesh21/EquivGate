@@ -17,6 +17,7 @@
 //!
 //! EquivGate stays the only judge: these tools call its API; nothing here decides equivalence.
 
+pub mod captain;
 pub mod checks;
 pub mod mapper;
 

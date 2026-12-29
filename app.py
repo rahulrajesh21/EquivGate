@@ -569,6 +569,16 @@ def write_mapping(
     return _gate(mappings.submit, mapping_id, payload.mappings)
 
 
+@app.post("/api/mappings/{mapping_id}/again")
+def test_mapping_again(mapping_id: str, claims: dict[str, Any] = Depends(require_scopes("workflows:run"))) -> dict[str, bool]:
+    """Test the folder's code as it is now with the locked mapping. ``testing`` is false when nothing changed (dev only)."""
+    _require_dev("Mapping a folder")
+    try:
+        return _gate(mappings.again, mapping_id)
+    except (FolderError, ProjectConfigError, MappingError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/cutover/commit")
 def commit_cutover(
     payload: CutoverCommitRequest,

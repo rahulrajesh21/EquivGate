@@ -165,7 +165,7 @@ function Compared({ result, hasApp }: { result: Result; hasApp: boolean }) {
 }
 
 /** One value the old and the new code disagree on. */
-function Values({ name, old, now, oldName = 'Old' }: { name: string; old: unknown; now: unknown; oldName?: string }) {
+export function Values({ name, old, now, oldName = 'Old' }: { name: string; old: unknown; now: unknown; oldName?: string }) {
   const [before, after] = showBoth(old, now);
   return (
     <dl className="equivgate-values">

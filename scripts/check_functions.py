@@ -65,10 +65,7 @@ def render(result: dict[str, Any]) -> str:
 
 
 def exit_status(result: dict[str, Any]) -> int:
-    found = {one["status"] for one in result["functions"]}
-    if mp.DIFFERENT in found:
-        return 1
-    return 2 if mp.REFUSED in found or mp.SAME not in found or not all(one["ran"] for one in result["functions"]) else 0
+    return {mp.SAME: 0, mp.DIFFERENT: 1, mp.NOT_CHECKED: 2}[mp.outcome(result)]
 
 
 def main(argv: list[str] | None = None) -> int:

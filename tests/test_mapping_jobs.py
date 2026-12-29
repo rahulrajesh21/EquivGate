@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,7 +79,7 @@ def test_a_mapping_is_locked_and_then_tested(client: TestClient, folder: Path) -
     job = agent.result()
     assert job["status"] == "DONE" and job["mappings"] == sent and len(job["mapping_sha256"]) == 64
     by_name = {f["legacy"]: f["status"] for f in job["result"]["functions"]}
-    assert [by_name[m["legacy"]] for m in MAPPINGS if m["modern"]] == ["same"] * 8
+    assert [by_name[m["legacy"]] for m in MAPPINGS if m["modern"]] == ["same"] * 8 and job["outcome"] == "same"
     assert job["result"]["not_comparable"]["page_store.js:recordLedger"] == "The old function uses the database"
     again = agent.write(sent)
     assert again.status_code == 409 and "locked" in again.text and agent.open("new", QUOTA).status_code == 409
@@ -136,7 +137,7 @@ def test_a_mapping_that_does_not_fit_is_refused_and_nothing_is_tested(client: Te
     assert job["status"] == mappings.WAITING and job["result"] is None and job["mappings"] is None
     ended = agent.write([])
     assert ended.status_code == 409 and agent.write(good).status_code == 409
-    assert agent.result()["status"] == mappings.NOT_CHECKED
+    assert agent.result()["status"] == mappings.NOT_CHECKED and agent.result()["outcome"] is None
 
 
 @pytest.mark.parametrize("given, says", [({"reason": "two\nlines"}, "one line"), ({"reason": "\x1b[2J"}, "one line"), (7, "not one of")])
@@ -189,7 +190,7 @@ def test_the_agent_is_not_told_that_the_code_is_wrong(client: TestClient, folder
     assert (answer.status_code, answer.json()) == (said.status_code, said.json())
     assert client.get(f"/api/mappings/{wrong.id}", headers=wrong.auth).status_code == 403
     [bad] = [f for f in wrong.result()["result"]["functions"] if f["status"] == "different"]
-    assert bad["legacy"] == "quota.js:checkBlockQuota"
+    assert bad["legacy"] == "quota.js:checkBlockQuota" and wrong.result()["outcome"] == "different"
     assert all(f["status"] != "different" for f in right.result()["result"]["functions"])
 
 
@@ -202,6 +203,92 @@ def test_the_code_that_was_read_is_the_code_that_is_tested(client: TestClient, f
     job = agent.result()
     assert all(f["status"] != "different" for f in job["result"]["functions"])
     assert job["code_sha256"] != client.get(f"/api/mappings/{Agent(client, folder).id}", headers=ENGINEER).json()["code_sha256"]
+
+
+def git(folder: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(folder), "-c", "user.name=x", "-c", "user.email=x@x", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_changed_code_is_tested_again_with_the_locked_mapping(client: TestClient, folder: Path) -> None:
+    good = (folder / QUOTA).read_text()
+    assert "used + extra <=" in good
+    git(folder, "init", "-q")
+    git(folder, "add", QUOTA)
+    git(folder, "commit", "-qm", "limits")
+    first = git(folder, "rev-parse", "HEAD")
+    (folder / QUOTA).write_text("# a new first line\n" + good.replace("used + extra <=", "used <="))
+    agent = Agent(client, folder)
+    url = f"/api/mappings/{agent.id}/again"
+    assert client.post(url, headers=ENGINEER).status_code == 409  # no mapping yet
+    agent.write(complete(agent))
+    found = agent.result()
+    bad = next(f for f in found["result"]["functions"] if f["status"] == "different")
+    assert found["outcome"] == "different" and bad["commits"][""] == 1 and bad["commits"][first] >= 1
+    assert client.post(url, headers=agent.auth).status_code == 403  # not the agent's to ask for
+    assert client.post(url, headers=ENGINEER).json() == {"testing": False} and agent.result() == found
+    (folder / QUOTA).write_text(good)
+    assert client.post(url, headers=ENGINEER).json() == {"testing": True}
+    fixed = agent.result()
+    assert fixed["outcome"] == "same" and fixed["mapping_sha256"] == found["mapping_sha256"]
+    assert not any("commits" in f for f in fixed["result"]["functions"])
+    (folder / QUOTA).write_text(good.replace("def can_add_blocks", "def another_name"))
+    client.post(url, headers=ENGINEER)
+    gone = agent.result()
+    assert gone["status"] == "NOT_CHECKED" and "no longer fits" in gone["error"] and gone["result"] is None
+    (folder / QUOTA).write_text(good)
+    client.post(url, headers=ENGINEER)
+    assert agent.result()["outcome"] == "same"
+
+
+def test_a_bug_that_can_no_longer_be_tested_is_not_fixed(client: TestClient, folder: Path) -> None:
+    good = (folder / QUOTA).read_text()
+    bad = good.replace("used + extra <=", "used <=")
+    (folder / QUOTA).write_text(bad)
+    agent = Agent(client, folder)
+    agent.write(complete(agent))
+    assert agent.result()["outcome"] == "different"
+
+    def change(text: str) -> tuple[str, dict[str, Any]]:
+        (folder / QUOTA).write_text(text)
+        assert client.post(f"/api/mappings/{agent.id}/again", headers=ENGINEER).json() == {"testing": True}
+        job = agent.result()
+        return job["outcome"], next(f for f in job["result"]["functions"] if f["legacy"] == "quota.js:checkBlockQuota")
+
+    words = "\n\n_right = can_add_blocks\n\n\ndef can_add_blocks(plan, used, extra):\n    return 'yes' if _right(plan=plan, used=used, extra=extra) else 'no'\n"
+    outcome, found = change(bad + words)
+    assert outcome == "not_checked" and found["status"] == "not_checked" and found["lost"]
+    assert change(bad)[0] == "different"
+    outcome, found = change(good)
+    assert outcome == "same" and "lost" not in found
+
+
+def test_a_function_with_fewer_calls_than_before_is_not_the_same() -> None:
+    job = SimpleNamespace(tested={})
+    one = lambda status, calls: {"legacy": "a.js:f", "status": status, "calls": calls, "reason": None}  # noqa: E731
+    first, fewer, all_again = one("different", 6), one("same", 4), one("same", 6)
+    for result in (first, fewer, all_again):
+        mappings._still_tested(job, result)
+    assert "lost" not in first and "lost" not in all_again and all_again["status"] == "same"
+    assert fewer["status"] == "not_checked" and fewer["lost"] and "4 of the 6" in fewer["reason"]
+
+
+def test_looking_up_the_writer_runs_nothing_that_the_folder_configures(folder: Path, tmp_path: Path) -> None:
+    git(folder, "init", "-q")
+    git(folder, "add", QUOTA)
+    git(folder, "commit", "-qm", "limits")
+    first, text = git(folder, "rev-parse", "HEAD"), (folder / QUOTA).read_text()
+    ran = tmp_path / "ran"
+    (folder / ".gitattributes").write_text("*.py filter=evil diff=evil\n")
+    for key in ("filter.evil.clean", "filter.evil.smudge", "filter.evil.process", "diff.evil.textconv", "diff.evil.command", "diff.external",
+                "core.fsmonitor", "core.pager", "core.sshCommand"):
+        git(folder, "config", key, f"touch {ran}; cat")
+    changed = "x = 1\n" + text
+    (folder / QUOTA).write_text(changed)
+    ran.unlink(missing_ok=True)
+    lines = mappings._line_commits(str(folder), QUOTA, changed)
+    assert lines[0] == "" and set(lines[1:-1]) == {first} and len(lines) == len(changed.split("\n"))
+    assert not ran.exists()
+    assert mappings._line_commits(str(tmp_path), QUOTA, text) == [] == mappings._line_commits(str(folder), "none.py", text)
 
 
 def test_a_token_is_for_one_job_and_two_things(client: TestClient, folder: Path) -> None:

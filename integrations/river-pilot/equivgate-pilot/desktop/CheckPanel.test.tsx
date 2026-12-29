@@ -7,7 +7,7 @@ import { act } from '../src/api';
 import { OpenBrowserTab } from '../src/hooks';
 import { openLink } from '../src/openLink';
 import { CheckPanel } from '../src/equivgate/CheckPanel';
-import type { Apps, Check, Counts, Coverage } from '../src/equivgate/check';
+import type { Apps, Check, Counts, Coverage, MappingJob } from '../src/equivgate/check';
 import { duration, gist, percent, when } from '../src/equivgate/words';
 import type { Thread } from '../src/types';
 
@@ -58,6 +58,8 @@ let root: Root;
 let stored: Record<string, Check[]> | Error;
 /** What EquivGate answers about the folder's web app, by method. */
 let apps: Record<string, Apps | string>;
+/** What is kept of a mapping agent's job. */
+let mapping: MappingJob | Error | null;
 const asked: { method: string; params: Record<string, string> }[] = [];
 
 beforeEach(() => {
@@ -72,6 +74,7 @@ beforeEach(() => {
     asked.push({ method, params });
     if (stored instanceof Error) return Promise.reject(stored);
     if (method in apps) return typeof apps[method] === 'string' ? Promise.reject(apps[method]) : Promise.resolve(apps[method]);
+    if (method === 'mapping') return mapping instanceof Error ? Promise.reject(mapping) : Promise.resolve(mapping);
     if (method === 'checks') return Promise.resolve({ checks: stored[params.folder] ?? [] });
     return Promise.resolve(Object.values(stored).flat().find((one) => one.check_id === params.check));
   });
@@ -108,6 +111,72 @@ it('shows the newest check of the folder with its numbers, and stops asking once
   const reads = asked.length;
   await wait(10_000);
   expect(asked).toHaveLength(reads);
+});
+
+it('shows what the mapping of an agent found, function by function, and looks for no check of its folder', async () => {
+  const one = { modern: 'limits.py:can_add', reason: null, calls: 6, different: 0, differences: [], not_compared: [], converted: [], notes: [] };
+  const job: MappingJob = {
+    folder: '/work/new-app',
+    error: null,
+    told: { id: 'c', title: 'Quota captain', last: false },
+    result: {
+      functions: [
+        { ...one, legacy: 'trash.js:evaluate', status: 'same', notes: ['An input had its default'] },
+        {
+          ...one,
+          legacy: 'quota.js:check',
+          status: 'different',
+          different: 1,
+          written_by: [{ id: 'w', title: 'Domain rules' }],
+          differences: [{ old_call: 'check(967, 50)', new_call: 'can_add(967, 50)', fields: { allowed: { old: 'False', new: 'True' } } }],
+        },
+        { ...one, legacy: 'role.js:normalize', modern: null, status: 'not_checked', reason: 'No match: nothing fits' },
+      ],
+      not_comparable: { 'store.js:save': 'The old function uses the database' },
+    },
+  };
+  const mapper = (...flags: string[]) => ({ ...thread('m'), flags: ['equivgate-mapper', ...flags] }) as Thread;
+  mapping = job;
+  await draw(mapper());
+  expect(text()).toContain('No result yet');
+  await draw(mapper('equivgate-functions-testing'));
+  expect(asked).toHaveLength(0);
+  await draw(mapper('equivgate-functions-differ'));
+  expect(asked).toEqual([{ method: 'mapping', params: { thread: 'm' } }]);
+  expect([...host.querySelectorAll('h3')].map((one) => one.textContent)).toEqual(['Different (1)', 'The same (1)', 'Not tested (2)']);
+  expect(text()).toContain('quota.js:check → limits.py:can_add5 of 6 calls the same');
+  expect(text()).toContain('allowedOldFalseNewTrue');
+  expect(text()).toContain('Old  check(967, 50)');
+  expect(text()).toContain('Written by: Domain rules');
+  expect(text()).toContain('Sent to Quota captain, who decides which agent fixes it.');
+  expect(text()).toContain('No match: nothing fits');
+  expect(text()).toContain('The old function uses the database');
+  mapping = { error: 'The agent sent 10 mappings that do not fit.', result: null };
+  await draw(mapper('equivgate-functions-untested'));
+  expect(text()).toContain('10 mappings that do not fit');
+  expect(text()).not.toContain('quota.js');
+  mapping = null;
+  await draw(mapper('equivgate-functions-match'));
+  expect(text()).toContain('No details of this run were kept');
+  expect(text()).toContain('Only a check of the whole app can pass it.');
+});
+
+it('never shows the result of one mapping agent under another, also when reading fails', async () => {
+  const job = (folder: string): MappingJob => ({ folder, error: null, result: { functions: [], not_comparable: {} } });
+  const mapper = (id: string) => ({ ...thread(id), flags: ['equivgate-mapper', 'equivgate-functions-differ'] }) as Thread;
+  mapping = { ...job('/work/first'), told: { id: 'c', title: 'Quota captain', last: false, failed: 'too long' } };
+  await draw(mapper('a'));
+  expect(text()).toContain('/work/first');
+  expect(text()).toContain('The captain Quota captain was not told, because sending failed: too long');
+  mapping = new Error('no such file');
+  await draw(mapper('b'));
+  expect(text()).toContain('no such file');
+  expect(text()).not.toContain('/work/first');
+  mapping = { ...job('/work/third'), told: null };
+  await draw(mapper('c'));
+  expect(text()).toContain('/work/third');
+  expect(text()).toContain('No captain of the agents that wrote this code was found');
+  expect(text()).not.toContain('no such file');
 });
 
 it('starts both web apps on the first click and opens the one that was clicked', async () => {

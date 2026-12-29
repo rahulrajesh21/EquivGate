@@ -139,3 +139,28 @@ export interface Check extends CheckSummary {
   /** By rule, as it stands now: it can be newer than the check. */
   rule_decisions?: Record<string, { decision: Ruling; by: string; reason: string; at: string }>;
 }
+
+/** One old function and the new one that a mapping names for it (`_result` in module_check/mapping.py). */
+export interface FunctionResult {
+  legacy: string;
+  modern: string | null;
+  status: 'same' | 'different' | 'not_checked' | 'refused';
+  reason: string | null;
+  calls: number;
+  different: number;
+  differences: { old_call: string; new_call: string; fields: Record<string, { old: string; new: string }> }[];
+  not_compared: string[];
+  converted: string[];
+  notes: string[];
+  /** Of a function that differs: the agents whose folder its lines come from. */
+  written_by?: { id: string; title: string }[];
+}
+
+/** The job of one mapping agent, as src/mapper.rs kept it. */
+export interface MappingJob {
+  folder?: string;
+  error: string | null;
+  /** The captain that was told of what differs or could not be tested again; null when none was found. */
+  told?: { id: string; title: string; last: boolean; failed?: string } | null;
+  result: { functions: FunctionResult[]; not_comparable: Record<string, string> } | null;
+}

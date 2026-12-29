@@ -6,6 +6,7 @@ import { BADGES, badgeOf, type Badge } from './extension';
 import type { Check, CheckSummary, Ruling } from './check';
 import { judged, Overview, Tests, type ReportTab } from './CheckReport';
 import { Coverage } from './Coverage';
+import { MappingReport } from './MappingReport';
 import { Mark, Problem } from './parts';
 import { Tabs } from './Tabs';
 import { useApps } from './TryApps';
@@ -16,6 +17,8 @@ import './checkPanel.css';
 // and judges nothing itself. "Check again" goes through src/checks.rs, so the badge and the card follow.
 
 const CHECKING = 'equivgate-checking';
+/** The flag of the agent that writes a mapping (src/mapper.rs). */
+const MAPPER = 'equivgate-mapper';
 /** How often a running check is read again. */
 const POLL_MS = 1_000;
 /** How long to wait before trying again when EquivGate gave no answer. */
@@ -42,6 +45,10 @@ const TONES: Record<Badge['flag'], string> = {
   'equivgate-decide': 'good',
   'equivgate-bugs': 'bad',
   'equivgate-not-checked': 'warn',
+  'equivgate-functions-testing': 'quiet',
+  'equivgate-functions-match': 'good',
+  'equivgate-functions-differ': 'bad',
+  'equivgate-functions-untested': 'warn',
 };
 
 /** What the verdict means, in a sentence. */
@@ -103,7 +110,11 @@ export function CheckPanel({ thread, visible }: ExtensionPanelProps) {
   const which = `${thread?.id} ${thread?.cwd}`;
   return (
     <RenderFailure part="EquivGate report" resetKey={which}>
-      <FolderReport key={which} thread={thread} visible={visible} />
+      {thread?.flags?.includes(MAPPER) ? (
+        <MappingReport key={`${thread?.id} ${badgeOf(thread)?.flag}`} thread={thread} visible={visible} />
+      ) : (
+        <FolderReport key={which} thread={thread} visible={visible} />
+      )}
     </RenderFailure>
   );
 }
