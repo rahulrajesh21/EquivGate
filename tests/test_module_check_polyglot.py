@@ -22,8 +22,8 @@ from scripts.reset_demo import reset_demo_state
 from module_check import polyglot as pg
 from module_check.planner import plan_migration
 from module_check.verifier import ModuleVerifier
-from tests.polyglot_ports import LOAN_PORT, NOTION_PORT
-from tests.reference_port import planted
+from tests.polyglot_ports import NOTION_PORT
+from tests.reference_port import merged, planted, reference_port
 from tests.river import ENGINEER, OFFICER, approve, generator_headers, start, submit, wait_for, work_in_background
 
 SECOND = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='release-approver')}"}
@@ -107,62 +107,53 @@ def test_polyglot_names_and_cross_language_value_normalization() -> None:
     assert pg.normalize({"__state__": "DatabaseSync"}) == {"__state__": ""}
 
 
-# --- Java loan_origination ------------------------------------------------------------------------------
+# --- Java: the small shop in tests/samples --------------------------------------------------------------
+
+SHOP_JAVA = "tests/samples/shop/java.yaml"
 
 
-def test_java_loan_verifier_catches_constant_row_and_entry_bugs_and_passes_clean_port(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/loan_origination/project.yaml")
-    project = load_project()
+def shop_port() -> dict[str, str]:
+    return merged(reference_port(load_project("tests/samples/shop/python.yaml")))  # the same program, already in Python
+
+
+def test_java_verifier_catches_constant_row_and_entry_bugs_and_passes_a_clean_port(tmp_path: Path) -> None:
+    project, port = load_project(SHOP_JAVA), shop_port()
+    project.seed()
     plan = plan_migration(project)
-    cases = project.inputs.cases("train")
-
-    mv = ModuleVerifier(project, plan, cases, project.baseline_path, tmp_path / "mv")
+    mv = ModuleVerifier(project, plan, project.inputs.cases("train"), project.baseline_path, tmp_path / "mv")
     ref = mv.prepare()
-    assert ref["language"] == "java" and ref["cases"] == 40
-    assert ref["probes"] > 300 and ref["stateful_probes"] > 50 and ref["entry_cases"] == 40
+    assert ref["language"] == "java" and ref["cases"] == ref["entry_cases"] == 20
+    assert ref["probes"] > 90 and ref["stateful_probes"] > 50
 
-    # All 7 tasks pass cleanly on LOAN_PORT.
-    for task in plan.tasks:
-        path = task.owned_files[0]
-        verdict = mv.verify(task, {path: LOAN_PORT[path]}, 1)
-        assert verdict.ok, f"{path} failed: {verdict.critique}"
+    def check(path: str, old: str = "", new: str = "") -> Any:
+        assert not old or port[path].count(old) == 1
+        return mv.verify(next(t for t in plan.tasks if t.owned_files == (path,)), {path: port[path].replace(old, new) if old else port[path]}, 1)
+
+    for path in port:
+        assert check(path).ok, f"{path} failed: {check(path).critique}"
 
     # 1. Constant scale bug (ZERO = Decimal("0") instead of Decimal("0.00")) is caught.
-    money_task = next(t for t in plan.tasks if t.owned_files == ("modern_loans/money.py",))
-    bad_zero = LOAN_PORT["modern_loans/money.py"].replace('Decimal("0.00")', 'Decimal("0")', 1)
-    v_const = mv.verify(money_task, {"modern_loans/money.py": bad_zero}, 1)
-    assert not v_const.ok and v_const.critique is not None
-    assert v_const.critique.function == "ZERO" and v_const.critique.check == "probe"
+    constant = check("shop_parts/money.py", 'Decimal("0.00")', 'Decimal("0")')
+    assert not constant.ok and constant.critique.function == "ZERO" and constant.critique.check == "probe"
 
-    # 2. Stateful DB row bug in LoanLedger is caught with table + row diff evidence.
-    ledger_task = next(t for t in plan.tasks if t.owned_files == ("modern_loans/ledger.py",))
-    bad_ledger = LOAN_PORT["modern_loans/ledger.py"].replace('int(account["loans_count"]) + 1', 'int(account["loans_count"]) + 2', 1)
-    v_rows = mv.verify(ledger_task, {"modern_loans/ledger.py": bad_ledger}, 1)
-    assert not v_rows.ok and v_rows.critique is not None
-    assert v_rows.critique.check == "probe" and v_rows.critique.function == "update_account"
-    assert v_rows.critique.evidence.get("table") == "borrower_accounts"
+    # 2. A wrong database row is caught with table and row evidence.
+    rows = check("shop_parts/store.py", "(stock, orders, sku)", "(stock, orders + 1, sku)")
+    assert not rows.ok and rows.critique.check == "probe" and rows.critique.function == "take_stock"
+    assert rows.critique.evidence.get("table") == "items"
 
     # 3. Entry-point divergence (stub_miss) is caught without any other module present.
-    entry_task = next(t for t in plan.tasks if t.is_entry)
-    bad_entry = LOAN_PORT["modern_loan_engine.py"].replace("apr_bps(credit_score, term_months, tier)",
-                                                          "apr_bps(credit_score, term_months + 12, tier)", 1)
-    v_entry = mv.verify(entry_task, {"modern_loan_engine.py": bad_entry}, 1)
-    assert not v_entry.ok and v_entry.critique is not None
-    assert v_entry.critique.check == "replay" and "apr_bps" in v_entry.critique.observed_divergence
+    entry = check("new_shop.py", 'total_price(Decimal(item["price"]), quantity)', 'total_price(Decimal(item["price"]), quantity + 1)')
+    assert not entry.ok and entry.critique.check == "replay" and "total_price" in entry.critique.observed_divergence
 
-    # 4. Training never hits a half-cent fee, so ROUND_HALF_UP passes deterministic training checks (holdout catches it).
-    pricing_task = next(t for t in plan.tasks if t.owned_files == ("modern_loans/pricing.py",))
-    half_up_pricing = LOAN_PORT["modern_loans/pricing.py"].replace("ROUND_HALF_EVEN", "ROUND_HALF_UP")
-    assert mv.verify(pricing_task, {"modern_loans/pricing.py": half_up_pricing}, 1).ok
+    # 4. No known order reaches the largest discount, so a wrong one passes here.
+    assert check("shop_parts/pricing.py", 'Decimal("0.50")', 'Decimal("0.60")').ok
 
 
-def test_java_loan_run_certifies_and_releases_through_loop1_and_loop2(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EQUIVGATE_PROJECT", "plugins/loan_origination/project.yaml")
+def test_java_run_certifies_and_releases_through_loop1_and_loop2(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EQUIVGATE_PROJECT", SHOP_JAVA)
     reset_demo_state()
-    whole_run(TestClient(app), LOAN_PORT, {"modern_loans/money.py": ('Decimal("0.00")', 'Decimal("0")')}, "ZERO",
-              "FCAD-2026-09-S2.1", {"modern_loan_engine.py": ("MIN_CREDIT_SCORE = 680", "MIN_CREDIT_SCORE = 640")})
+    whole_run(TestClient(app), shop_port(), {"shop_parts/money.py": ('Decimal("0.00")', 'Decimal("0")')}, "ZERO",
+              "SHOP-LIMIT-20", {"new_shop.py": ("'max_quantity': 10", "'max_quantity': 20")})
 
 
 # --- Node.js notion_workspace ---------------------------------------------------------------------------

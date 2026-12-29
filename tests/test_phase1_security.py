@@ -39,7 +39,7 @@ AWAITING_REPORT = {
     "db_row_mismatch_count": 0,
     "total_dollar_drift": "0.00",
     "approved_rules": [],
-    "awaiting_rules": {"BULLETIN-2026-04-S4.2": 3},
+    "awaiting_rules": {"POLICY-2026-11-S3": 3},
 }
 
 
@@ -76,7 +76,7 @@ def _register(
 
 
 def _ruling(run_id: str) -> dict[str, str]:
-    return {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "Bulletin 2026-04 Sec 4.2"}
+    return {"run_id": run_id, "rule_id": "POLICY-2026-11-S3", "rationale": "Policy 2026-11 Sec 3"}
 
 
 # --- Identity -----------------------------------------------------------------------------------
@@ -231,7 +231,7 @@ def test_rule_based_equivalence_without_approval_is_not_certified(client: TestCl
         run_id,
         1,
         {**AWAITING_REPORT, "status": "EQUIVALENT", "matched": 50, "regulatory_conflict_count": 0,
-         "approved_rules": ["BULLETIN-2026-04-S4.2"], "awaiting_rules": {}},
+         "approved_rules": ["POLICY-2026-11-S3"], "awaiting_rules": {}},
     )
     body = {"run_id": run_id, "mode": "SHADOW", "certificate_summary": "x"}
     assert client.post("/api/cutover/commit", json=body, headers=OFFICER).status_code == 409
@@ -261,14 +261,14 @@ def test_production_release_enforces_separation_of_duties(client: TestClient) ->
 PROBE_ENGINE = '''
 import os, socket
 
-def adjudicate_modern_claim(claim, db_path):
-    out = {"claim_id": claim["claim_id"], "env_key": os.environ.get("OPENAI_API_KEY")}
+def execute_modern_notion_action(event, db_path):
+    out = {"event_id": event["event_id"], "env_key": os.environ.get("OPENAI_API_KEY")}
     try:
-        out["secret"] = open(claim["secret_path"]).read()
+        out["secret"] = open(event["secret_path"]).read()
     except Exception as exc:
         out["secret"] = type(exc).__name__
     try:
-        socket.create_connection(("127.0.0.1", claim["port"]), timeout=1)
+        socket.create_connection(("127.0.0.1", event["port"]), timeout=1)
         out["net"] = "CONNECTED"
     except Exception as exc:
         out["net"] = type(exc).__name__
@@ -288,9 +288,9 @@ def test_candidate_cannot_read_secrets_or_reach_the_network(tmp_path: Path, monk
         engine.write_text(PROBE_ENGINE, encoding="utf-8")
         db = tmp_path / "state.db"
         sqlite3.connect(db).close()
-        claim = {"claim_id": "C1", "secret_path": str(secret), "port": server.getsockname()[1]}
+        event = {"event_id": "C1", "secret_path": str(secret), "port": server.getsockname()[1]}
 
-        out = run_candidate_sandbox([claim], db, engine, entrypoint="adjudicate_modern_claim", backend="local")
+        out = run_candidate_sandbox([event], db, engine, entrypoint="execute_modern_notion_action", backend="local")
         assert out["ok"], out
         result = out["results"][0]
         assert result["env_key"] is None
@@ -305,8 +305,8 @@ def test_candidate_cannot_read_secrets_or_reach_the_network(tmp_path: Path, monk
 def test_local_sandbox_is_refused_outside_dev(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EQUIVGATE_ENV", "production")
     engine = tmp_path / "e.py"
-    engine.write_text("def adjudicate_modern_claim(c, d):\n    return {}\n", encoding="utf-8")
-    out = run_candidate_sandbox([], tmp_path / "s.db", engine, entrypoint="adjudicate_modern_claim", backend="local")
+    engine.write_text("def execute_modern_notion_action(c, d):\n    return {}\n", encoding="utf-8")
+    out = run_candidate_sandbox([], tmp_path / "s.db", engine, entrypoint="execute_modern_notion_action", backend="local")
     assert out["ok"] is False and "dev-only" in out["error"]
 
 

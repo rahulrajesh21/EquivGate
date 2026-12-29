@@ -108,9 +108,9 @@ def test_editing_the_certified_artifact_blocks_release(client: TestClient, certi
 def test_new_candidate_after_certification_is_refused_or_detected(client: TestClient, certified: str) -> None:
     # Through the registry: a certified run's code is frozen.
     with pytest.raises(CandidateRejected):
-        CandidateRegistry().submit(certified, ENGINE_30D + "\n# v2\n", source="late_generator")
+        CandidateRegistry().submit(certified, {**ENGINE_30D, "extra.py": "# v2\n"}, source="late_generator")
     # Around the registry, straight into the database and ledger: the release controller notices.
-    digest = ArtifactStore().put(b"def adjudicate_modern_claim(c, d):\n    return {}\n")
+    digest = ArtifactStore().put(b"def execute_modern_notion_action(c, d):\n    return {}\n")
     engine = db.get_engine()
     with ledger.transaction(engine) as conn:
         conn.execute(insert(db.candidates).values(
@@ -141,7 +141,7 @@ def test_forged_certificate_is_rejected(client: TestClient, certified: str) -> N
 def test_editing_a_ledger_entry_breaks_the_chain_and_blocks_release(client: TestClient, certified: str) -> None:
     replay_entry = next(e for e in ledger.entries(db.get_engine(), run_id=certified) if e["kind"] == "REPLAY_RECORDED")
     _as_superuser(
-        f"UPDATE ledger_entries SET payload_json = REPLACE(payload_json, '\"matched\":47', '\"matched\":50') "
+        f"UPDATE ledger_entries SET payload_json = REPLACE(payload_json, '\"matched\":34', '\"matched\":40') "
         f"WHERE id = {replay_entry['id']}",
         "ledger_entries",
     )
@@ -236,7 +236,7 @@ def test_run_is_not_certified_without_a_signature(client: TestClient, monkeypatc
     run_id = res.json()["run_id"]
     worker = Worker(generator())
     worker.run_once()
-    ruling = {"run_id": run_id, "rule_id": "BULLETIN-2026-04-S4.2", "rationale": "ok"}
+    ruling = {"run_id": run_id, "rule_id": "POLICY-2026-11-S3", "rationale": "ok"}
     assert client.post("/api/compliance/ruling", json=ruling, headers=OFFICER).status_code == 200
     monkeypatch.setattr(signing, "get_signer", no_key)
     worker.run_once()

@@ -30,36 +30,13 @@ from engine.artifacts import ArtifactStore
 from engine.audit_store import AuditStore
 from engine.sandbox_runner import run_candidate_sandbox
 from scripts.reset_demo import reset_demo_state
-from tests.fakes import ENGINE_15D, ENGINE_30D, RULE_ID, generator
+from tests.fakes import ENGINE_15D, ENGINE_30D, ENGINE_BUGGY, ENTRY, RULE_ID, STORAGE, generator, one_file
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
 
-ENTRY = "modern_claims_engine.py"
-MONEY = "modern_claims/money.py"
-FILES = sorted([ENTRY, MONEY])  # manifests list files in path order
-MONEY_SRC = '''from decimal import Decimal, ROUND_DOWN
-
-CENT = Decimal("0.01")
-
-
-def _q(val: Decimal) -> Decimal:
-    return val.quantize(CENT, rounding=ROUND_DOWN)
-'''
-_HELPERS = '''from decimal import Decimal, ROUND_DOWN
-
-CENT = Decimal("0.01")
-
-def _q(val: Decimal) -> Decimal:
-    return val.quantize(CENT, rounding=ROUND_DOWN)
-'''
-
-
-def split(engine_src: str) -> dict[str, str]:
-    """The fake engine as two modules: rounding helpers in a package, the entry point importing them."""
-    assert _HELPERS in engine_src
-    entry = engine_src.replace(_HELPERS, "from decimal import Decimal\n\nfrom modern_claims.money import _q\n")
-    return {ENTRY: entry, MONEY: MONEY_SRC}
+FILES = sorted(ENGINE_15D)  # manifests list files in path order
+STORAGE_SRC = ENGINE_15D[STORAGE]
 
 
 @pytest.fixture()
@@ -72,7 +49,7 @@ def certify_bundle(client: TestClient) -> str:
     res = client.post("/api/runs/start", json={"mode": "SHADOW"}, headers=ENGINEER)
     assert res.status_code == 200, res.text
     run_id = res.json()["run_id"]
-    worker = Worker(generator(split(ENGINE_15D), split(ENGINE_30D)))  # type: ignore[arg-type]
+    worker = Worker(generator())
     assert worker.run_once()
     res = client.post("/api/compliance/ruling", json={"run_id": run_id, "rule_id": RULE_ID, "rationale": "x"},
                       headers=OFFICER)
@@ -106,17 +83,17 @@ def test_multi_module_candidate_is_certified_and_released(client: TestClient) ->
     assert doc["verification"]["ok"] is True, doc["verification"]
     art = doc["json"]["modern_artifact"]
     assert [f["path"] for f in art["files"]] == FILES
-    assert art["entry"] == {"path": ENTRY, "module": "modern_claims_engine", "function": "adjudicate_modern_claim"}
+    assert art["entry"] == {"path": ENTRY, "module": "modern_notion_engine", "function": "execute_modern_notion_action"}
     assert art["line_count"] == sum(f["lines"] for f in art["files"])
-    assert "modern_claims/money.py" in doc["markdown"]
+    assert STORAGE in doc["markdown"]
 
     code = client.get(f"/api/workspace/modern-code?run_id={run_id}", headers=ENGINEER).json()
     assert code["entry"] == ENTRY and [f["path"] for f in code["files"]] == FILES
-    assert code["code"] == split(ENGINE_30D)[ENTRY]
+    assert code["code"] == ENGINE_30D[ENTRY]
     # The readable workspace copy is the package tree, with no file left over from earlier candidates.
     workspace = run_workspace(run_id)
-    assert sorted(str(p.relative_to(workspace)) for p in workspace.rglob("*.py")) == FILES
-    assert (workspace / MONEY).read_text() == MONEY_SRC
+    assert sorted(p.relative_to(workspace).as_posix() for p in workspace.rglob("*") if p.is_file()) == FILES
+    assert (workspace / STORAGE).read_text() == STORAGE_SRC
 
     assert _shadow(client, run_id).status_code == 200
 
@@ -124,9 +101,9 @@ def test_multi_module_candidate_is_certified_and_released(client: TestClient) ->
 def test_editing_one_module_after_certification_blocks_release(client: TestClient) -> None:
     run_id = certify_bundle(client)
     manifest = CandidateRegistry().manifest(CandidateRegistry().latest(run_id)["sha256"])
-    path = ArtifactStore().path(manifest["files"][MONEY])  # not the entry module
+    path = ArtifactStore().path(manifest["files"][STORAGE])  # not the entry module
     os.chmod(path, 0o644)
-    path.write_text(MONEY_SRC.replace("ROUND_DOWN)", "ROUND_HALF_UP)"))
+    path.write_text(ENGINE_BUGGY[STORAGE])
     result = verify_run_certificate(db.get_engine(), run_id)
     assert not result["ok"]
     assert any("artifact is missing or altered" in p for p in result["problems"])
@@ -136,11 +113,8 @@ def test_editing_one_module_after_certification_blocks_release(client: TestClien
 
 def test_a_broken_helper_module_is_a_migration_failure_not_a_pass() -> None:
     run_id = _new_run()
-    bundle = split(ENGINE_15D)
-    # A rounding bug hidden in a non-entry module.
-    bundle[MONEY] = MONEY_SRC.replace("ROUND_DOWN\n", "ROUND_DOWN, ROUND_UP\n").replace("ROUND_DOWN)", "ROUND_UP)")
     registry = CandidateRegistry()
-    registry.submit(run_id, bundle, source="test")
+    registry.submit(run_id, ENGINE_BUGGY, source="test")
     from control.verification import replay_latest_candidate
 
     report = replay_latest_candidate(run_id, apply_approved_rules=False)
@@ -154,21 +128,22 @@ def test_a_broken_helper_module_is_a_migration_failure_not_a_pass() -> None:
 def test_candidate_identity_covers_every_module() -> None:
     run_id = _new_run()
     registry = CandidateRegistry()
-    first = registry.submit(run_id, split(ENGINE_15D), source="test")
-    same = registry.submit(run_id, split(ENGINE_15D), source="test")
-    changed = registry.submit(run_id, {**split(ENGINE_15D), MONEY: MONEY_SRC + "\n# tweak\n"}, source="test")
+    first = registry.submit(run_id, ENGINE_15D, source="test")
+    same = registry.submit(run_id, ENGINE_15D, source="test")
+    changed = registry.submit(run_id, {**ENGINE_15D, STORAGE: STORAGE_SRC + "\n# tweak\n"}, source="test")
     assert first["sha256"] == same["sha256"]
     assert changed["sha256"] != first["sha256"]
-    assert first["file_count"] == 2 and first["files"] == FILES
-    assert (registry.latest(run_id)["seq"], registry.latest(run_id)["file_count"]) == (3, 2)
+    assert first["file_count"] == len(FILES) and first["files"] == FILES
+    assert (registry.latest(run_id)["seq"], registry.latest(run_id)["file_count"]) == (3, len(FILES))
 
 
 def test_single_file_candidates_still_work_as_one_module_bundles() -> None:
     run_id = _new_run()
     registry = CandidateRegistry()
-    info = registry.submit(run_id, ENGINE_15D, source="test")
+    code = one_file(ENGINE_15D)
+    info = registry.submit(run_id, code, source="test")
     assert info["files"] == [ENTRY] and info["file_count"] == 1
-    assert registry.files(info["sha256"]) == {ENTRY: ENGINE_15D}
+    assert registry.files(info["sha256"]) == {ENTRY: code}
 
 
 # --- Validation --------------------------------------------------------------------------------------
@@ -181,21 +156,21 @@ def test_single_file_candidates_still_work_as_one_module_bundles() -> None:
 )
 def test_unsafe_or_unimportable_paths_are_rejected(path: str) -> None:
     with pytest.raises(CandidateRejected):
-        check_bundle({ENTRY: ENGINE_15D, path: "X = 1\n"})
+        check_bundle({ENTRY: ENGINE_15D[ENTRY], path: "X = 1\n"})
 
 
 def test_bundle_rules() -> None:
     with pytest.raises(CandidateRejected, match="entry module"):
-        check_bundle({MONEY: MONEY_SRC})
+        check_bundle({STORAGE: STORAGE_SRC})
     with pytest.raises(CandidateRejected, match="does not parse"):
-        check_bundle({ENTRY: ENGINE_15D, MONEY: "def broken(:\n"})
+        check_bundle({ENTRY: ENGINE_15D[ENTRY], STORAGE: "def broken(:\n"})
     with pytest.raises(CandidateRejected, match="same module"):
-        check_bundle({ENTRY: ENGINE_15D, "pkg/__init__.py": "", "pkg.py": ""})
+        check_bundle({ENTRY: ENGINE_15D[ENTRY], "pkg/__init__.py": "", "pkg.py": ""})
     with pytest.raises(CandidateRejected, match="at most"):
-        check_bundle({ENTRY: ENGINE_15D, **{f"m{i}.py": "" for i in range(MAX_BUNDLE_FILES)}})
+        check_bundle({ENTRY: ENGINE_15D[ENTRY], **{f"m{i}.py": "" for i in range(MAX_BUNDLE_FILES)}})
     with pytest.raises(CandidateRejected):
         check_bundle({})
-    assert module_name("modern_loans/engine.py") == "modern_loans.engine"
+    assert module_name("pkg/engine.py") == "pkg.engine"
     assert module_name("pkg/__init__.py") == "pkg"
 
 
@@ -226,11 +201,12 @@ def test_sandbox_imports_across_modules_and_copies_only_python(tmp_path) -> None
 
 from engine.project import load_project  # noqa: E402
 
-# Programs in any other language are only checked as finished folders: tests/test_any_language.py.
+# Web apps and programs in any other language are only checked as finished folders.
 PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").glob("*/project.yaml") if not load_project(p).folder_only)
+SHOPS = {"tests/samples/shop/python.yaml": "pricing.py:12", "tests/samples/shop/java.yaml": "shop/Pricing.java:11"}
 
 
-@pytest.mark.parametrize("project_file", PROJECTS)
+@pytest.mark.parametrize("project_file", [*PROJECTS, *SHOPS])
 def test_legacy_systems_span_several_files_and_are_traced_across_all(project_file: str, monkeypatch, tmp_path) -> None:
     from engine.coverage import coverage_report
     from engine.project import load_project
@@ -241,7 +217,7 @@ def test_legacy_systems_span_several_files_and_are_traced_across_all(project_fil
     code_dir = project.legacy.code_dir
     sources = [p.relative_to(code_dir).as_posix() for p in project.legacy.source_files()]
     logic = [s for s in sources if not s.endswith("__init__.py")]
-    assert len(logic) >= 5, logic
+    assert len(logic) >= 4, logic
 
     # Coverage is traced in every legacy file, not just the entry point's.
     cases = project.inputs.cases("holdout", seed=7, baseline=project.baseline_path,
@@ -261,3 +237,15 @@ def test_legacy_systems_span_several_files_and_are_traced_across_all(project_fil
     assert {item["legacy"].rpartition("/")[2] for item in layout} == {s.rpartition("/")[2] for s in logic}
     modern = [normalize_path(item["modern"]) for item in layout]
     assert project.candidate.filename in modern and len(set(modern)) == len(modern)
+
+
+@pytest.mark.parametrize("project_file, not_run", SHOPS.items())
+def test_the_line_of_a_python_or_java_program_that_no_case_ran_is_named(project_file: str, not_run: str, tmp_path) -> None:
+    from engine.coverage import coverage_report
+
+    project = load_project(project_file)
+    project.seed()
+    cases = project.inputs.cases("train")
+    state = project.state.fork(project.baseline_path, tmp_path / "state.db")
+    report = coverage_report(cases, *project.legacy.run_batch_with_coverage(cases, state), {})
+    assert report["legacy_lines"]["uncovered"] == [not_run]  # no known order is large enough for the largest discount

@@ -96,12 +96,12 @@ def test_true_is_not_one_and_large_numbers_are_equal() -> None:
 
 def test_a_changed_table_is_judged_as_the_codes_fault(port: Path) -> None:  # noqa: F811
     (port / "drops.py").write_text(
-        "import sqlite3\nfrom run import decide as real\n\ndef decide(claim, db_path):\n    out = real(claim, db_path)\n"
-        "    if claim['claim_id'] == LAST:\n        db = sqlite3.connect(db_path)\n        db.execute('DROP TABLE claim_ledger')\n"
+        "import sqlite3\nfrom run import decide as real\n\ndef decide(event, db_path):\n    out = real(event, db_path)\n"
+        "    if event['event_id'] == LAST:\n        db = sqlite3.connect(db_path)\n        db.execute('DROP TABLE activity_ledger')\n"
         "        db.close()\n    return out\n"
-        f"\nLAST = {load_project().inputs.cases('train')[-1]['claim_id']!r}\n", encoding="utf-8")
+        f"\nLAST = {load_project().inputs.cases('train')[-1]['event_id']!r}\n", encoding="utf-8")
     result = fc.check_folder(port, "drops.py:decide", seed=SEED)
-    assert result["verdict"] == fc.CANNOT_RUN and "no such table: claim_ledger" in result["error"]
+    assert result["verdict"] == fc.CANNOT_RUN and "no such table: activity_ledger" in result["error"]
 
 
 def test_odd_files_in_the_folder_do_not_stop_the_check(port: Path) -> None:  # noqa: F811
@@ -113,7 +113,6 @@ def test_odd_files_in_the_folder_do_not_stop_the_check(port: Path) -> None:  # n
     assert not files["run.py"].startswith("\ufeff") and {"pipe.py", "package-lock.json"} <= set(left_out["not_importable"])
     assert fc.find_entry(files, load_project(), "run.py:decide") == ("run.py", "decide")
 
-    (port / "web").mkdir()
     (port / "web/bundle.js").write_text(" " * 600_000, encoding="utf-8")  # left out, the page would look broken
     with pytest.raises(fc.FolderError, match="web/bundle.js is larger than 512 KB"):
         fc.read_folder(port, load_project())

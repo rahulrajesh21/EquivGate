@@ -1,14 +1,12 @@
 """Phase 4 ("Make verification honest") acceptance tests.
 
-Done when: a candidate that hard-codes claim IDs fails the holdout.
+Done when: a candidate that hard-codes event IDs fails the holdout.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +28,9 @@ from engine.audit_store import AuditStore
 from engine.coverage import coverage_report
 from engine.inputs import load_cases, pinned_inputs
 from engine.project import load_project
-from plugins.insurance_claims.legacy.entrypoint import adjudicate_legacy_claim
 from scripts.reset_demo import reset_demo_state
-from tests.fakes import ENGINE_15D, certify_run, generator, latest_replay
+from tests.fakes import ENGINE_15D, ENTRY, certify_run, generator, latest_replay
+from tests.test_phase5_plugins import temp_project
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
@@ -52,67 +50,62 @@ def _start(client: TestClient, headers: dict[str, str] = ENGINEER) -> str:
 
 
 def hard_coded_candidate(tmp_path: Path) -> str:
-    """A candidate that memorised the training set: exact outputs and DB writes per claim ID,
+    """A candidate that memorised the training set: exact outputs and DB writes per event ID,
     learned from the feedback, with a plausible guess for anything it has not seen."""
-    baseline = tmp_path / "baseline.db"
-    shutil.copyfile(load_project().baseline_path, baseline)
-    table: dict[str, Any] = {}
-    for claim in load_project().inputs.cases("train"):
-        result = adjudicate_legacy_claim(claim, str(baseline))
-        conn = sqlite3.connect(baseline)
-        conn.row_factory = sqlite3.Row
-        acc = dict(conn.execute("SELECT * FROM policy_accumulators WHERE policy_id = ?", (claim["policy_id"],)).fetchone())
-        row = dict(conn.execute("SELECT * FROM claim_ledger WHERE claim_id = ?", (claim["claim_id"],)).fetchone())
-        conn.close()
-        table[claim["claim_id"]] = {"result": result, "acc": acc, "row": row}
+    project = load_project()
+    state = project.state.fork(project.baseline_path, tmp_path / "memory.db")
+    before, table = project.state.snapshot(state), {}
+    for event in project.inputs.cases("train"):
+        [result] = project.legacy.run_batch([event], state)
+        after = project.state.snapshot(state)
+        rows = {name: [row for row in after[name] if row not in before[name]] for name in after}
+        table[event["event_id"]] = {"result": result, "rows": rows}
+        before = after
     return f'''
 import json
 import sqlite3
 
 TABLE = json.loads({json.dumps(json.dumps(table))})
 
-def adjudicate_modern_claim(claim, db_path):
+def execute_modern_notion_action(event, db_path):
+    known = TABLE.get(event["event_id"])
+    if known is None:
+        result = {{"event_id": event["event_id"], "workspace_id": "WS-101", "page_id": event["page_id"], "status": "APPLIED",
+                  "reason_code": "PAGE_UPDATED", "resulting_role": event["actor_role"], "block_delta": 0, "storage_kb_delta": "0.10"}}
+        known = {{"result": result, "rows": {{"activity_ledger": [
+            {{**result, "action": event["action"], "actor_role": event["actor_role"]}}]}}}}
     conn = sqlite3.connect(db_path)
     try:
-        known = TABLE.get(claim["claim_id"])
-        if known is None:
-            result = {{"claim_id": claim["claim_id"], "policy_id": claim["policy_id"], "status": "APPROVED",
-                      "payout_amount": "250.00", "deductible_applied": "0.00", "reason_code": "APPROVED_STANDARD"}}
-            row = {{**result, "filing_lag_days": claim["filing_lag_days"], "state": claim["state"],
-                   "storm_tier": claim.get("storm_tier", "NONE")}}
-        else:
-            result, row, acc = known["result"], known["row"], known["acc"]
-            conn.execute(
-                "UPDATE policy_accumulators SET annual_payout_used=?, deductible_remaining=?, claims_count=?, "
-                "last_claim_id=? WHERE policy_id=?",
-                (acc["annual_payout_used"], acc["deductible_remaining"], acc["claims_count"], acc["last_claim_id"],
-                 acc["policy_id"]),
-            )
-        conn.execute(
-            "INSERT INTO claim_ledger (claim_id, policy_id, status, payout_amount, deductible_applied, reason_code, "
-            "filing_lag_days, state, storm_tier) VALUES (:claim_id, :policy_id, :status, :payout_amount, "
-            ":deductible_applied, :reason_code, :filing_lag_days, :state, :storm_tier)",
-            row,
-        )
+        for table, rows in known["rows"].items():
+            for row in rows:
+                names = list(row)
+                conn.execute(f"INSERT OR IGNORE INTO {{table}} ({{', '.join(names)}}) VALUES ({{', '.join('?' * len(names))}})",
+                             [row[n] for n in names])
+                key = names[0]
+                conn.execute(f"UPDATE {{table}} SET {{', '.join(n + ' = ?' for n in names)}} WHERE {{key}} = ?",
+                             [*(row[n] for n in names), row[key]])
         conn.commit()
-        return result
+        return known["result"]
     finally:
         conn.close()
 '''
 
 
-# --- Done when: a candidate that hard-codes claim IDs fails the holdout -------------------------------
+# --- Done when: a candidate that hard-codes event IDs fails the holdout -------------------------------
 
 
-def test_hard_coded_candidate_passes_training_but_fails_the_holdout(client: TestClient, tmp_path: Path) -> None:
+def test_hard_coded_candidate_passes_training_but_fails_the_holdout(client: TestClient, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without its web app, whose requests are new events and would give the candidate away at once.
+    monkeypatch.setenv("EQUIVGATE_PROJECT", str(temp_project(tmp_path, web_app=False)))
     run_id = _start(client)
     assert Worker(generator(loop1_code=hard_coded_candidate(tmp_path))).run_once()
 
     replays = AuditStore().get_replay_runs(run_id)
     train, holdout = latest_replay(replays, "train"), latest_replay(replays, "holdout")
     # On the training set it looks perfect: the same result the honest candidate gets.
-    assert (train["matched"], train["migration_bug_count"], train["db_row_mismatch_count"]) == (47, 0, 0)
-    # On hidden claims it falls apart, and the run fails instead of reaching the approval gate.
+    assert (train["matched"], train["migration_bug_count"], train["db_row_mismatch_count"]) == (34, 0, 0)
+    # On hidden events it falls apart, and the run fails instead of reaching the approval gate.
     assert holdout["migration_bug_count"] > 0
     run = RunStore().get(run_id)
     assert run["state"] == rs.FAILED
@@ -136,20 +129,20 @@ def test_honest_candidate_passes_both_and_is_certified(client: TestClient) -> No
 
 def test_generator_feedback_contains_training_cases_only(client: TestClient) -> None:
     run_id = _start(client)
-    wrong = ENGINE_15D.replace('"LATE_FILING_15D"', '"LATE"')
+    wrong = {**ENGINE_15D, ENTRY: ENGINE_15D[ENTRY].replace('"BLOCK_CREATED"', '"CREATED"')}
     RunStore().transition(run_id, rs.GENERATING, "test", "waiting for code")
     CandidateRegistry().submit(run_id, wrong, source="test")
     replay_latest_candidate(run_id, False, split="holdout")  # a holdout result exists for this candidate...
     replay_latest_candidate(run_id, False)
     # ...but both things the generator can ask for show training only
-    check = ext.check_candidate(run_id, {load_project().candidate.filename: wrong})
+    check = ext.check_candidate(run_id, wrong)
     progress = ext.progress(run_id)
     assert check["replay"]["migration_bug_count"] > 0 and progress["latest_training_replay"]["migration_bug_count"] > 0
     assert progress["holdout_replays"] == 1
     feedback = json.dumps([check, progress])
-    holdout_ids = {c["claim_id"] for c in load_cases(pinned_inputs(db.get_engine(), run_id), "holdout")}
+    holdout_ids = {c["event_id"] for c in load_cases(pinned_inputs(db.get_engine(), run_id), "holdout")}
     assert not any(cid in feedback for cid in holdout_ids)
-    assert "HX-" not in feedback and "_case" not in feedback
+    assert "NX-" not in feedback and "_case" not in feedback
 
 
 def test_systems_under_test_never_receive_case_tags(client: TestClient) -> None:
@@ -173,7 +166,7 @@ def test_holdout_details_are_hidden_from_generators_in_the_api(client: TestClien
     assert hidden["details_hidden"] is True and hidden["migration_bugs"] == []
     assert "case_tags" not in hidden and "legacy_results" not in hidden
     assert hidden["coverage"]["boundary_cases_complete"] is True  # counts and coverage stay visible
-    assert "HX-" not in client.get(path, headers=ENGINEER).text
+    assert "NX-" not in client.get(path, headers=ENGINEER).text
     shown = holdout_row(OFFICER, path)  # an approver who did not submit the run
     assert shown.get("details_hidden") is None and shown["case_tags"]
 
@@ -192,12 +185,11 @@ def test_each_run_gets_its_own_pinned_holdout(client: TestClient) -> None:
     pa, pb = pinned_inputs(engine, a), pinned_inputs(engine, b)
     assert pa["train_sha256"] == pb["train_sha256"]
     assert pa["holdout_sha256"] != pb["holdout_sha256"]  # fresh random seed per run
-    train_ids = {c["claim_id"] for c in load_cases(pa, "train")}
+    train_ids = {c["event_id"] for c in load_cases(pa, "train")}
     for pinned in (pa, pb):
         holdout = load_cases(pinned, "holdout")
-        assert train_ids.isdisjoint(c["claim_id"] for c in holdout)
-        lags = {c["filing_lag_days"] for c in holdout}
-        assert {15, 16, 30, 31} <= lags
+        assert train_ids.isdisjoint(c["event_id"] for c in holdout)
+        assert {15, 16, 30, 31} <= {c["days_in_trash"] for c in holdout if c["action"] == "RESTORE_PAGE"}
         assert ledger.sha256_hex(ArtifactStore().read(pinned["holdout_sha256"])) == pinned["holdout_sha256"]
     kinds = [e["kind"] for e in ledger.entries(engine, run_id=a)]
     assert kinds[:2] == ["RUN_CREATED", "INPUTS_PINNED"]
@@ -222,18 +214,18 @@ def test_coverage_report_shows_what_the_cases_exercise(client: TestClient) -> No
     CandidateRegistry().submit(run_id, ENGINE_15D, source="test")
     train = replay_latest_candidate(run_id, False, split="train")["coverage"]
     holdout = replay_latest_candidate(run_id, False, split="holdout")["coverage"]
-    reachable = {"APPROVED_STANDARD", "APPROVED_FL_H2", "BELOW_DEDUCTIBLE", "ANNUAL_CAP_EXHAUSTED", "LATE_FILING_15D"}
-    assert set(holdout["outcomes"]) == reachable
+    assert set(holdout["outcomes"]) == {
+        "BLOCK_CREATED", "PAGE_UPDATED", "SHARE_UPDATED", "MOVED_TO_TRASH", "RESTORED", "PERMISSION_DENIED", "PAGE_LOCKED", "PAGE_IN_TRASH",
+        "ALREADY_IN_TRASH", "NOT_IN_TRASH", "TRASH_EXPIRED_15D", "FREE_BLOCK_LIMIT", "FREE_GUEST_LIMIT", "INVALID_ACTION", "INVALID_EVENT"}
     assert holdout["boundary_cases_complete"] is True
     assert holdout["legacy_lines"]["percent"] >= 95.0
-    # Only the unknown-policy error path is unreachable with valid inputs.
-    assert len(holdout["legacy_lines"]["uncovered"]) <= 1
-    # The report exposes a real gap in the fixed training set, which the holdout closes.
-    assert "BELOW_DEDUCTIBLE" not in train["outcomes"]
+    # The report names the lines that no case ran: of the known events, only a default value and the unknown-page error.
+    gaps = {"entrypoint.js:48", "page_store.js:17"}
+    assert set(train["legacy_lines"]["uncovered"]) == gaps <= set(holdout["legacy_lines"]["uncovered"])
 
 
 def test_missing_boundary_case_is_reported() -> None:
-    cases = [{"claim_id": "x", "filing_lag_days": lag, "state": "TX", "storm_tier": "NONE"} for lag in (15, 16, 30)]
-    report = coverage_report(cases, [], adjudicate_legacy_claim, set(), {"filing_lag_days": [15, 16, 30, 31]})
+    cases = [{"event_id": "x", "days_in_trash": days} for days in (15, 16, 30)]
+    report = coverage_report(cases, [], set(), set(), {"days_in_trash": [15, 16, 30, 31]})
     assert report["boundary_cases_complete"] is False
-    assert report["required_boundary_cases"]["filing_lag_days"]["missing"] == [31]
+    assert report["required_boundary_cases"]["days_in_trash"]["missing"] == [31]

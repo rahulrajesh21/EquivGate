@@ -1,6 +1,7 @@
-"""Stand-in for River Pilot: a mechanical, correct port of a Python legacy system, with bugs planted on request.
+"""Stand-in for River Pilot: a correct port of the project, with bugs planted on request. No model is involved.
 
-Relative legacy imports become imports of the modern modules, plus an entry point wrapper. No model is involved."""
+That of a Python legacy system is mechanical: relative legacy imports become imports of the modern modules, plus an entry
+point wrapper. That of the notion sample is tests/polyglot_ports.py."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 from engine.project import Project, load_project
 from module_check.planner import _dotted, legacy_sources, plan_migration
 from module_check.tasks import Task
+from tests.polyglot_ports import NOTION_PORT
 
 Bugs = dict[str, tuple[str, str]]  # modern file -> (old text, new text)
 
@@ -72,9 +74,14 @@ def reference_port(project: Project | None = None, params: dict[str, Any] | None
                    bugs: Bugs | None = None) -> dict[str, dict[str, str]]:
     """Every task's files, by task id. ``params``: the approved rules' parameters."""
     project = project or load_project()
+    tasks = plan_migration(project).tasks
+    if project.id == "notion-workspace":
+        rule = {"modern_notion_engine.py": ("TRASH_RETENTION_DAYS = 15", f"TRASH_RETENTION_DAYS = {params['trash_retention_days']}")} if params else {}
+        files = planted(planted(NOTION_PORT, rule), bugs or {})
+        return {task.id: {path: files[path] for path in task.owned_files} for task in tasks}
     sources = legacy_sources(project)
     return {task.id: planted({task.owned_files[0]: port_module(task, sources[task.legacy_files[0]], params)}, bugs or {})
-            for task in plan_migration(project).tasks}
+            for task in tasks}
 
 
 def merged(by_task: dict[str, dict[str, str]]) -> dict[str, str]:

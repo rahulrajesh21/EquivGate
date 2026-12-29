@@ -1,0 +1,46 @@
+# The shop with its old program in Java. See tests/samples/shop/__init__.py.
+id: test-shop-java
+title: Shop orders (Java legacy -> Python)
+case: { id_field: order_id, noun: order, noun_plural: orders }
+
+systems:
+  legacy:
+    type: java_method
+    main_class: shop.Shop
+    method: placeOrder
+    code_dir: tests/samples/shop/java
+    params: { max_quantity: 10 }
+  candidate:
+    type: sandboxed_python
+    filename: new_shop.py
+    entrypoint: place_new_order
+    signature: place_new_order(order, db_path)
+    layout:
+      - { legacy: Shop.java, modern: new_shop.py }
+      - { legacy: Money.java, modern: shop_parts/money.py }
+      - { legacy: Pricing.java, modern: shop_parts/pricing.py }
+      - { legacy: Store.java, modern: shop_parts/store.py }
+
+state:
+  type: sqlite_file
+  baseline: data/test_shop.db
+  seed: tests.samples.shop.data:seed
+  tables:
+    items: { key: sku, columns: [sku, price, stock, orders] }
+    orders: { key: order_id, case_key: order_id, columns: [order_id, sku, quantity, status, reason, total] }
+
+inputs:
+  train: tests/samples/shop/orders.json
+  holdout_generator: tests.samples.shop.data:hidden_orders
+
+comparison:
+  outputs:
+    fields: { status: exact, reason: exact, total: decimal(places=2) }
+    drift_field: total
+  tables: { default: exact }
+
+coverage:
+  outcome_field: reason
+  categorical: [sku]
+
+rules_dir: tests/samples/shop/rules

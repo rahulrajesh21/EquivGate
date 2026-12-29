@@ -27,7 +27,7 @@ from engine import ledger
 from tests.test_folder_check import add_rounding_bug, port  # noqa: F401  (a fixture)
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
-PROJECT = "insurance-claims"
+PROJECT = "notion-workspace"
 
 
 @pytest.fixture()
@@ -132,12 +132,12 @@ def test_a_repository_is_checked_by_its_committed_settings_only(client: TestClie
         return client.post("/api/checks/repository", json={"folder": str(folder)}, headers=ENGINEER)
 
     assert start(port).json() == {"check": None}  # not a repository
-    good = {"project": "plugins/insurance_claims/project.yaml", "entry": "run.py:decide",
-            "approved_rules": ["BULLETIN-2026-04-S4.2"]}
+    good = {"project": "plugins/notion_workspace/project.yaml", "entry": "run.py:decide",
+            "approved_rules": ["POLICY-2026-11-S3"]}
     commit_settings(port, good)
     # What an agent does to the settings, on disk or on its own branch, changes nothing.
     git(port, "checkout", "-b", "agent")
-    commit_settings(port, {"project": "plugins/notion_workspace/project.yaml"})
+    commit_settings(port, {"project": "plugins/timeoff/project.yaml"})
     (port / fc.SETTINGS).unlink()
     (port / "deep").mkdir()
 
@@ -249,7 +249,7 @@ def test_code_that_was_not_checked_leaves_a_question_with_the_reason(
             time.sleep(0.25)
         raise AssertionError("the check never finished")
 
-    commit_settings(port, {"project": "plugins/insurance_claims/project.yaml", "entry": "later.py:decide"})
+    commit_settings(port, {"project": "plugins/notion_workspace/project.yaml", "entry": "later.py:decide"})
     git(port, "checkout", "-b", "agent")
     planned, card = ask()
     assert "later.py is not among" in planned["error"] and card is None  # only a plan so far: nothing to ask about
@@ -280,13 +280,13 @@ def test_a_check_that_has_nothing_to_say_asks_nothing() -> None:
     assert checks.decision(judged("SOMETHING_NEW")) is None
 
 
-RULE = "BULLETIN-2026-04-S4.2"
+RULE = "POLICY-2026-11-S3"
 OFFICER = {"Authorization": f"Bearer {mint_persona_token('compliance_officer', sub='demo-compliance_officer')}"}
 
 
 def test_only_the_person_at_the_screen_can_decide_a_rule(
         client: TestClient, port: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    commit_settings(port, {"project": "plugins/insurance_claims/project.yaml", "entry": "run.py:decide"})
+    commit_settings(port, {"project": "plugins/notion_workspace/project.yaml", "entry": "run.py:decide"})
     body = {"folder": str(port), "project": PROJECT, "entry": "run.py:decide"}
     held = finished(client, body)
     assert held["result"]["rules_to_approve"] == [RULE] and held["rule_decisions"] == {}
