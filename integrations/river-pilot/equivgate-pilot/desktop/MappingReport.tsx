@@ -39,6 +39,9 @@ function Different({ of }: { of: FunctionResult }) {
     <li>
       <p>{name(of)}</p>
       <p className="equivgate-bad">{counted(of)}</p>
+      {of.written_by && (
+        <p>Written by: {of.written_by.map(({ title }) => title).join(' or ') || 'not known'}</p>
+      )}
       {of.differences.map((found, at) => (
         <div key={at}>
           {Object.entries(found.fields).map(([field, { old, new: now }]) => (
@@ -55,6 +58,18 @@ function Different({ of }: { of: FunctionResult }) {
   );
 }
 
+/** Who hears of the bugs. */
+function Told({ told }: Pick<MappingJob, 'told'>) {
+  if (told === undefined) return null;
+  if (!told) return <p>No captain leads this code, so no agent was told.</p>;
+  return (
+    <p>
+      Sent to <strong>{told.title}</strong>,{' '}
+      {told.last ? 'who was asked to turn to you: the team tried three times.' : 'who decides which agent fixes it.'}
+    </p>
+  );
+}
+
 function Functions({ job }: { job: MappingJob }) {
   const all = job.result?.functions ?? [];
   const different = all.filter((of) => of.status === 'different');
@@ -68,6 +83,7 @@ function Functions({ job }: { job: MappingJob }) {
       {different.length > 0 && (
         <section>
           <h3>Different ({different.length})</h3>
+          <Told told={job.told} />
           <ul className="equivgate-cards">
             {different.map((of) => (
               <Different key={of.legacy} of={of} />
@@ -157,7 +173,7 @@ export function MappingReport({ thread, visible }: ExtensionPanelProps) {
       {job?.error && <Problem text={job.error} mild />}
       {job && <Functions job={job} />}
       {job === null && <p className="equivgate-quiet">No details of this run were kept.</p>}
-      <p className="equivgate-quiet">The agent never sees this.</p>
+      <p className="equivgate-quiet">The agent that matched the functions never sees this.</p>
     </div>
   );
 }

@@ -12,7 +12,8 @@
 //!
 //! When the agent's turn has ended, the thread gets a badge with what EquivGate found, for the user. This module asks for
 //! the result with the user's own token; the job's token cannot read it. The result is kept in River Pilot's data folder,
-//! where the window's report (desktop/MappingReport.tsx) finds it also after EquivGate forgot the job.
+//! where the window's report (desktop/MappingReport.tsx) finds it also after EquivGate forgot the job. A function that
+//! differs also goes to the captain of the team that wrote it (captain.rs), but never to this agent.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -116,6 +117,7 @@ impl ExtensionModule for Mapper {
             let (core, thread) = (core.clone(), thread.to_owned());
             core.clone().runtime().spawn(async move { badge(&core, &thread, &job).await });
         }
+        crate::captain::turn_ended(core, thread);
     }
 
     fn session_profile(&self, _core: &Core, thread: &Thread) -> Option<SessionProfile> {
@@ -154,11 +156,9 @@ fn show(core: &Core, thread: &str, badge: &str) {
     }
 }
 
-/// Shows that EquivGate tests the functions, and then what it found.
-async fn badge(core: &Core, thread: &str, job: &str) {
-    if idle(core, thread).await.is_none() {
-        return;
-    }
+/// Shows that EquivGate tests the functions, and then what it found: the badge, which is also returned.
+pub(crate) async fn badge(core: &Core, thread: &str, job: &str) -> Option<&'static str> {
+    idle(core, thread).await?;
     let found = async {
         let gate = Gate::connect("engineer", Duration::from_secs(30)).await?;
         let started = tokio::time::Instant::now();
@@ -178,15 +178,20 @@ async fn badge(core: &Core, thread: &str, job: &str) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
-    let found = found.await.unwrap_or_else(|error: anyhow::Error| {
+    let mut found = found.await.unwrap_or_else(|error: anyhow::Error| {
         eprintln!("equivgate: no result for thread {thread}: {error:#}");
         json!({"error": format!("{error:#}")})
     });
+    let badge = badge_for(&found).unwrap_or(UNTESTED);
+    if badge == DIFFER {
+        crate::captain::tell(core, thread, job, &mut found);
+    }
     // Before the badge: the report reads it as soon as the badge changes.
     if let Err(error) = keep(&core.state.root, thread, &found) {
         eprintln!("equivgate: the result of thread {thread} was not kept: {error:#}");
     }
-    show(core, thread, badge_for(&found).unwrap_or(UNTESTED));
+    show(core, thread, badge);
+    Some(badge)
 }
 
 fn result_file(root: &Path, thread: &str) -> Result<PathBuf> {

@@ -152,11 +152,15 @@ export interface FunctionResult {
   not_compared: string[];
   converted: string[];
   notes: string[];
+  /** Of a function that differs: the agents whose folder its lines come from. */
+  written_by?: { id: string; title: string }[];
 }
 
 /** The job of one mapping agent, as src/mapper.rs kept it. */
 export interface MappingJob {
   folder?: string;
   error: string | null;
+  /** The captain that was told of the bugs; null when there is none. */
+  told?: { id: string; title: string; last: boolean } | null;
   result: { functions: FunctionResult[]; not_comparable: Record<string, string> } | null;
 }

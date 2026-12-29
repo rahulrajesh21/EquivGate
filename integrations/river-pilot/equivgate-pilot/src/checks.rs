@@ -7,7 +7,8 @@
 //! * A rule of the business is approved or rejected on its card too, by the user only. The answer merely makes
 //!   EquivGate ask for a confirmation in a window of its own; an answer another thread gave for the user is ignored.
 //! * Agents work as in any River Pilot: no tool, instruction, skill or message comes from here, and no agent is
-//!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread.
+//!   told that a check ran or what it found. Only the user's own answer to a card reaches the thread. (Bugs in single
+//!   functions, from recorded cases that agents may see, do go to a team's captain: captain.rs.)
 //! * Which repositories are checked, and how, is EquivGate's to say: it reads `.github/equivgate.json` from the
 //!   default branch. A repository without that file is left alone.
 //! * A team's work is checked once, when it is all there: the parts of a team are not checked while the others work, and
@@ -55,7 +56,7 @@ const TURN_ENDS_WITHIN: Duration = Duration::from_secs(60);
 pub(crate) const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
 /// A team counts as done when nobody in it has worked for this long: whoever hands the work out needs a moment to start
 /// the next stage.
-const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
+pub(crate) const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
 /// How long a finished thread's check waits for the Chief of Staff that started it, which may be busy with other things.
 const CHIEF_ENDS_WITHIN: Duration = Duration::from_secs(600);
 /// In River Pilot's data folder: what was asked, so that a settled question stays settled when the app restarts.
@@ -622,7 +623,7 @@ fn team_of(core: &Core, id: &str) -> Team {
 }
 
 /// A captain is told of everything that happens in its own group.
-fn leads(store: &Store, thread: &Thread) -> bool {
+pub(crate) fn leads(store: &Store, thread: &Thread) -> bool {
     thread.warp.as_ref().is_some_and(|warp| {
         let watches = store.watches(&thread.id).unwrap_or_default();
         !thread.delegate && watches.iter().any(|watch| watch.scope == WatchScope::Warp && watch.target == *warp)
@@ -654,7 +655,7 @@ fn works(thread: &Thread) -> bool {
 }
 
 /// The `.git` folder that all worktrees of a repository share.
-fn repository_of(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
     let git = folder.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
     if git.is_dir() {
         return git.canonicalize().ok();
@@ -667,7 +668,7 @@ fn repository_of(folder: &Path) -> Option<PathBuf> {
 
 /// A lead that waits for its team ends its turn too, but gets another one when they report back. A captain hears from
 /// everyone in its group, also from those the Chief of Staff started.
-fn waits_for_others(core: &Core, thread: &Thread) -> bool {
+pub(crate) fn waits_for_others(core: &Core, thread: &Thread) -> bool {
     let store = core.state.store.lock();
     let asked = store.outstanding_requests().unwrap_or_default();
     asked.iter().any(|request| request["callerId"] == thread.id.as_str())

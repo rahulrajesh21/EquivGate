@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -202,6 +203,41 @@ def test_the_code_that_was_read_is_the_code_that_is_tested(client: TestClient, f
     job = agent.result()
     assert all(f["status"] != "different" for f in job["result"]["functions"])
     assert job["code_sha256"] != client.get(f"/api/mappings/{Agent(client, folder).id}", headers=ENGINEER).json()["code_sha256"]
+
+
+def git(folder: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(folder), "-c", "user.name=x", "-c", "user.email=x@x", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_changed_code_is_tested_again_with_the_locked_mapping(client: TestClient, folder: Path) -> None:
+    good = (folder / QUOTA).read_text()
+    assert "used + extra <=" in good
+    git(folder, "init", "-q")
+    git(folder, "add", QUOTA)
+    git(folder, "commit", "-qm", "limits")
+    first = git(folder, "rev-parse", "HEAD")
+    (folder / QUOTA).write_text("# a new first line\n" + good.replace("used + extra <=", "used <="))
+    agent = Agent(client, folder)
+    url = f"/api/mappings/{agent.id}/again"
+    assert client.post(url, headers=ENGINEER).status_code == 409  # no mapping yet
+    agent.write(complete(agent))
+    found = agent.result()
+    bad = next(f for f in found["result"]["functions"] if f["status"] == "different")
+    assert found["outcome"] == "different" and bad["commits"][""] == 1 and bad["commits"][first] >= 1
+    assert client.post(url, headers=agent.auth).status_code == 403  # not the agent's to ask for
+    assert client.post(url, headers=ENGINEER).json() == {"testing": False} and agent.result() == found
+    (folder / QUOTA).write_text(good)
+    assert client.post(url, headers=ENGINEER).json() == {"testing": True}
+    fixed = agent.result()
+    assert fixed["outcome"] == "same" and fixed["mapping_sha256"] == found["mapping_sha256"]
+    assert not any("commits" in f for f in fixed["result"]["functions"])
+    (folder / QUOTA).write_text(good.replace("def can_add_blocks", "def another_name"))
+    client.post(url, headers=ENGINEER)
+    gone = agent.result()
+    assert gone["status"] == "NOT_CHECKED" and "no longer fits" in gone["error"] and gone["result"] is None
+    (folder / QUOTA).write_text(good)
+    client.post(url, headers=ENGINEER)
+    assert agent.result()["outcome"] == "same"
 
 
 def test_a_token_is_for_one_job_and_two_things(client: TestClient, folder: Path) -> None:

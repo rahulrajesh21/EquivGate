@@ -9,18 +9,22 @@ writes it (the ``equivgate-mapper`` thread of our River Pilot build) to that one
 * it can send one mapping. A mapping that does not fit is refused with the reason, at most MAX_REFUSALS times. That
   check reads the new code and never runs it, so the agent is not told whether the new code is right;
 * once accepted, the mapping is locked and its fingerprint is kept. Only then is anything tested, and the result goes to
-  whoever started the job: the agent's token cannot read it.
+  whoever started the job: the agent's token cannot read it;
+* when the new code has changed, ``again`` tests it with the same locked mapping. No agent is asked for another one.
 
 Jobs are kept in memory only. Like the check itself they are a hint, never evidence.
 """
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import logging
+import subprocess
 import threading
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +60,8 @@ class Job:
     shown: dict[str, dict[str, str]]  # "old" and "new" -> the files that the agent may open
     functions: list[dict[str, Any]]
     old: mp.OldCalls
+    legacy: str | None = None  # the old code's folder inside ``folder``, which is not new code
+    params: dict[str, Any] = field(default_factory=dict)  # of the approved rules the old calls were recorded with
     status: str = WAITING
     refused: int = 0
     mappings: list[Any] | None = None
@@ -79,24 +85,14 @@ def start(folder: str, project_id: str | None, requested_by: str) -> dict[str, A
         _, root, legacy, settings = found
         project_id = fc.settings_project(settings).id
     project = checks.ready_project(project_id)
-    files, _ = fc.read_folder(root, project, [legacy] if legacy else [])
-    new = {rel: text for rel, text in files.items() if rel.endswith(".py")}
-    if not new:
-        raise fc.FolderError(f"{root} has no Python code to map to")
-    params: dict[str, Any] = {}
-    for rule_id, said in checks.CheckStore().rule_decisions(project, root).items():
-        if said["decision"] == checks.APPROVED:
-            params.update(project.rules[rule_id].params)
-    try:
-        old = mp.OldCalls.record(project, project.baseline_path, params)
-    except SystemRunError as exc:
-        raise fc.NotReady(f"The old app did not run: {exc}") from exc
+    new, params = _new_code(root, project, legacy), _approved(root, project)
+    old = _record(project, params)
     functions = mp.to_map(old)
     if not functions:
         raise fc.FolderError("The old app has no function that can be checked one by one, only the whole app")
     rels = dict.fromkeys(f["legacy"].partition(":")[0] for f in functions)
-    job = Job(f"mapping-{uuid.uuid4().hex[:12]}", str(root), project, requested_by, files,
-              {"old": {rel: old.codebase.sources[rel] for rel in rels}, "new": new}, functions, old)
+    job = Job(f"mapping-{uuid.uuid4().hex[:12]}", str(root), project, requested_by, new,
+              {"old": {rel: old.codebase.sources[rel] for rel in rels}, "new": new}, functions, old, legacy, params)
     with _LOCK:
         while len(_JOBS) >= MAX_JOBS:
             idle = sorted((key for key, j in _JOBS.items() if j.status != CHECKING), key=lambda key: _JOBS[key].status == WAITING)
@@ -105,6 +101,29 @@ def start(folder: str, project_id: str | None, requested_by: str) -> dict[str, A
             del _JOBS[idle[0]]
         _JOBS[job.mapping_id] = job
     return {"mapping_id": job.mapping_id, "prompt": prompt(job), "functions": len(functions)}
+
+
+def _new_code(root: Path, project: Project, legacy: str | None) -> dict[str, str]:
+    files, _ = fc.read_folder(root, project, [legacy] if legacy else [])
+    new = {rel: text for rel, text in files.items() if rel.endswith(".py")}
+    if not new:
+        raise fc.FolderError(f"{root} has no Python code to map to")
+    return new
+
+
+def _approved(root: Path, project: Project) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    for rule_id, said in checks.CheckStore().rule_decisions(project, root).items():
+        if said["decision"] == checks.APPROVED:
+            params.update(project.rules[rule_id].params)
+    return params
+
+
+def _record(project: Project, params: dict[str, Any]) -> mp.OldCalls:
+    try:
+        return mp.OldCalls.record(project, project.baseline_path, params)
+    except SystemRunError as exc:
+        raise fc.NotReady(f"The old app did not run: {exc}") from exc
 
 
 def prompt(job: Job) -> str:
@@ -167,11 +186,73 @@ def submit(mapping_id: str, mappings: Any) -> dict[str, Any]:
 def _check(job: Job) -> None:
     try:
         result = mp.check_functions(job.files, job.mappings or [], job.old, job.project.state, job.project.baseline_path)
+        for one in result["functions"]:
+            if one["status"] == mp.DIFFERENT:
+                one["commits"] = _commits(job, one["modern"])
         job.result = {"functions": result["functions"], "unmapped": [], "not_comparable": mp.not_comparable(job.old)}
         job.status = DONE
     except Exception as exc:  # the caller polls the job, so it must always end
         log.exception("mapping check %s failed", job.mapping_id)
         job.error, job.status = f"EquivGate could not finish the check ({type(exc).__name__}: {exc})", NOT_CHECKED
+
+
+def _commits(job: Job, modern: str) -> dict[str, int]:
+    """The commits the lines of a new function come from, the one with most lines first; "" for lines in no commit. Empty
+    when git cannot say it."""
+    rel, _, name = modern.partition(":")
+    text = job.files[rel]
+    found = [node for node in ast.parse(text).body if getattr(node, "name", None) == name]
+    if not found:
+        return {}
+    first = min([found[-1].lineno, *(d.lineno for d in getattr(found[-1], "decorator_list", []))])
+    try:  # blame of the text that was tested; the file may have changed since. Nothing the repository configures is run
+        done = subprocess.run(["git", "-C", job.folder, "-c", "core.fsmonitor=false", "blame", "--no-textconv", "--line-porcelain",
+                               "--contents", "-", "-L", f"{first},{found[-1].end_lineno}", "--", rel],
+                              input=text.encode(), capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if done.returncode:
+        return {}
+    # Every line of code comes after a tab; the line that starts its block has the commit and three numbers.
+    heads = [line.split(b" ") for line in done.stdout.split(b"\n") if not line.startswith(b"\t")]
+    shas = [head[0].decode() for head in heads if len(head) in (3, 4) and len(head[0]) in (40, 64) and head[1].isdigit()]
+    return dict(Counter("" if set(sha) == {"0"} else sha for sha in shas).most_common())
+
+
+def again(mapping_id: str) -> dict[str, bool]:
+    """Test the folder as it is now with the mapping that is locked already, unless nothing has changed."""
+    job = _job(mapping_id)
+    with _LOCK:
+        if job.mappings is None:
+            raise GateError(409, "This job has no mapping to test with")
+        if job.status == CHECKING:
+            raise GateError(409, "The functions are being tested")
+        before, job.status = job.status, CHECKING
+    testing = False
+    try:
+        files, params = _new_code(Path(job.folder), job.project, job.legacy), _approved(Path(job.folder), job.project)
+        if files != job.files or params != job.params:
+            if params != job.params:
+                job.old, job.params = _record(job.project, params), params
+            job.files, job.error, job.result, testing = files, None, None, True
+    finally:
+        if not testing:
+            job.status = before
+    if testing:
+        _POOL.submit(_check_again, job)
+    return {"testing": testing}
+
+
+def _check_again(job: Job) -> None:
+    try:
+        wrong = mp.refusals(job.mappings, job.old, job.files)
+    except (RecursionError, MemoryError):
+        wrong = ["The new code is nested too deeply to read"]
+    if wrong:
+        job.error = "The code has changed so much that the locked mapping no longer fits. Start a new one.\n- " + "\n- ".join(wrong)[:2000]
+        job.status = NOT_CHECKED
+    else:
+        _check(job)
 
 
 def get(mapping_id: str) -> dict[str, Any]:

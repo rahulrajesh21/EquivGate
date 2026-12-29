@@ -118,6 +118,7 @@ it('shows what the mapping of an agent found, function by function, and looks fo
   const job: MappingJob = {
     folder: '/work/new-app',
     error: null,
+    told: { id: 'c', title: 'Quota captain', last: false },
     result: {
       functions: [
         { ...one, legacy: 'trash.js:evaluate', status: 'same', notes: ['An input had its default'] },
@@ -126,6 +127,7 @@ it('shows what the mapping of an agent found, function by function, and looks fo
           legacy: 'quota.js:check',
           status: 'different',
           different: 1,
+          written_by: [{ id: 'w', title: 'Domain rules' }],
           differences: [{ old_call: 'check(967, 50)', new_call: 'can_add(967, 50)', fields: { allowed: { old: 'False', new: 'True' } } }],
         },
         { ...one, legacy: 'role.js:normalize', modern: null, status: 'not_checked', reason: 'No match: nothing fits' },
@@ -145,6 +147,8 @@ it('shows what the mapping of an agent found, function by function, and looks fo
   expect(text()).toContain('quota.js:check → limits.py:can_add5 of 6 calls the same');
   expect(text()).toContain('allowedOldFalseNewTrue');
   expect(text()).toContain('Old  check(967, 50)');
+  expect(text()).toContain('Written by: Domain rules');
+  expect(text()).toContain('Sent to Quota captain, who decides which agent fixes it.');
   expect(text()).toContain('No match: nothing fits');
   expect(text()).toContain('The old function uses the database');
   mapping = { error: 'The agent sent 10 mappings that do not fit.', result: null };

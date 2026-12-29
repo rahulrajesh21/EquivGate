@@ -32,7 +32,7 @@ It has two tools and no others: no shell, no search, and none of River Pilot's o
 1. EquivGate copies the new code. The agent reads that copy, and the same copy is tested.
 2. The agent sends the mapping. EquivGate checks that it fits, without running the new code.
 3. EquivGate locks the mapping, keeps its fingerprint, and only then tests the functions.
-4. The result goes to you. The agent is never told what was found.
+4. The result goes to you, and a function that differs also to the captain. The mapping agent is never told what was found.
 5. The agent's thread in EquivGate Pilot gets a badge, once the agent's turn has ended:
 
 | Badge | Meaning |
@@ -46,7 +46,30 @@ They look like the badges of a check of the whole app, but only that check says 
 
 A click on the badge opens the result beside the chat: what each function was called with and what differs, which ones are the same, and why the others were not tested. The app keeps it until you delete the thread. The terminal shows the same.
 
-Other agents cannot write to it or read it. The new code can still hold a comment that tries to mislead it, and an agent can be wrong, so a function can be left out or matched badly. The result shows both, and the check of the whole app does not depend on it.
+## When a function differs
+
+EquivGate sends the bug to the captain of the team, and the captain decides who fixes it: the same agent, another one, or the captain.
+
+```mermaid
+flowchart LR
+  E[EquivGate finds a bug] --> C[Captain]
+  C -->|decides| A[Same agent]
+  C -->|decides| B[Another agent]
+  A --> T[EquivGate tests again]
+  B --> T
+  T -->|still differs| C
+```
+
+- The captain gets the function, both calls, the old and the new answer, and the name of the agent that wrote it. The name comes from git: EquivGate looks in whose folder the commit was made.
+- When the team is done and the code in the tested folder has changed, EquivGate tests again with the same locked mapping. The captain hears of it only when something still differs.
+- After three tries the captain is asked to turn to you.
+- The message says that the mapping may be wrong. It has only recorded cases that agents may see, never hidden ones.
+- Without a captain nobody is told. The report behind the badge says who was.
+- Closing the app or restarting the server ends this. Start the mapping again then.
+
+## What it cannot do
+
+Other agents cannot write to the mapping agent or read it. The new code can still hold a comment that tries to mislead it, and an agent can be wrong, so a function can be left out or matched badly. The result shows both, and the check of the whole app does not depend on it.
 
 Jobs are kept in memory: they end when the server restarts.
 
