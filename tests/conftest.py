@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 # Tests reset the demo state again and again (dropping every table, emptying the artifact, clone and run
@@ -33,10 +35,17 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
-def starting_database() -> None:
-    """git does not store the sample database, so a new clone has none."""
+def starting_database() -> Iterator[None]:
+    """A new sample database. The old sample app saves into the same file, so the developer's is put back afterwards."""
     from engine.project import load_project
 
-    project = load_project()
-    if not project.baseline_path.is_file():
+    project, kept = load_project(), _SCRATCH / "developers_sample.db"
+    path = project.baseline_path
+    if path.is_file():
+        shutil.move(path, kept)
+    try:
         project.seed()
+        yield
+    finally:
+        if kept.is_file():
+            shutil.move(kept, path)

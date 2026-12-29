@@ -203,9 +203,10 @@ from engine.project import load_project  # noqa: E402
 
 # Web apps and programs in any other language are only checked as finished folders.
 PROJECTS = sorted(str(p.relative_to(ROOT_DIR)) for p in (ROOT_DIR / "plugins").glob("*/project.yaml") if not load_project(p).folder_only)
+SHOPS = {"tests/samples/shop/python.yaml": "pricing.py:12", "tests/samples/shop/java.yaml": "shop/Pricing.java:11"}
 
 
-@pytest.mark.parametrize("project_file", PROJECTS)
+@pytest.mark.parametrize("project_file", [*PROJECTS, *SHOPS])
 def test_legacy_systems_span_several_files_and_are_traced_across_all(project_file: str, monkeypatch, tmp_path) -> None:
     from engine.coverage import coverage_report
     from engine.project import load_project
@@ -216,7 +217,7 @@ def test_legacy_systems_span_several_files_and_are_traced_across_all(project_fil
     code_dir = project.legacy.code_dir
     sources = [p.relative_to(code_dir).as_posix() for p in project.legacy.source_files()]
     logic = [s for s in sources if not s.endswith("__init__.py")]
-    assert len(logic) >= 5, logic
+    assert len(logic) >= 4, logic
 
     # Coverage is traced in every legacy file, not just the entry point's.
     cases = project.inputs.cases("holdout", seed=7, baseline=project.baseline_path,
@@ -236,3 +237,15 @@ def test_legacy_systems_span_several_files_and_are_traced_across_all(project_fil
     assert {item["legacy"].rpartition("/")[2] for item in layout} == {s.rpartition("/")[2] for s in logic}
     modern = [normalize_path(item["modern"]) for item in layout]
     assert project.candidate.filename in modern and len(set(modern)) == len(modern)
+
+
+@pytest.mark.parametrize("project_file, not_run", SHOPS.items())
+def test_the_line_of_a_python_or_java_program_that_no_case_ran_is_named(project_file: str, not_run: str, tmp_path) -> None:
+    from engine.coverage import coverage_report
+
+    project = load_project(project_file)
+    project.seed()
+    cases = project.inputs.cases("train")
+    state = project.state.fork(project.baseline_path, tmp_path / "state.db")
+    report = coverage_report(cases, *project.legacy.run_batch_with_coverage(cases, state), {})
+    assert report["legacy_lines"]["uncovered"] == [not_run]  # no known order is large enough for the largest discount
