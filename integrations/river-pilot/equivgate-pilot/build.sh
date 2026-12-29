@@ -6,8 +6,9 @@
 #
 # RIVER_PILOT_SRC is a git checkout of https://github.com/riverai-org/river-pilot at PINNED (the commit this module
 # was built and tested against; another commit may change the extension API). Needs rustup; the checkout's
-# rust-toolchain.toml picks the compiler. The module is copied in as crates/equivgate-pilot, a workspace member;
-# no River Pilot file is changed except the workspace member list in Cargo.toml.
+# rust-toolchain.toml picks the compiler. The module is copied in as crates/equivgate-pilot, a workspace member. Two
+# River Pilot files are changed, and stay so in the checkout: the member list in Cargo.toml, and core.patch, without which
+# the mapper's agent would keep River Pilot's own tools for reading files.
 set -eu
 PINNED=0ddf0a45cf84bc33a65c93eb3af2b9c015d90662
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +22,8 @@ mkdir -p "$SRC/crates/equivgate-pilot"
 rsync -a --delete --exclude dist --exclude target "$HERE/" "$SRC/crates/equivgate-pilot/"
 grep -q '"crates/equivgate-pilot"' "$SRC/Cargo.toml" ||
     perl -0pi -e 's/(\nmembers = \[\n)/$1    "crates\/equivgate-pilot",\n/' "$SRC/Cargo.toml"
+
+git -C "$SRC" apply --reverse --check "$HERE/core.patch" 2>/dev/null || git -C "$SRC" apply "$HERE/core.patch"
 
 cd "$SRC"
 if [ "${1:-build}" = test ]; then

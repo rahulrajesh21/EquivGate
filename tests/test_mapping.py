@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import sqlite3
@@ -88,7 +89,7 @@ INPUTS = MAPPINGS[0]["inputs"]
     (changed(0, inputs={**INPUTS, "used": "workspace.blocks"}), "no recorded call has a value"),
     (changed(0, inputs={**INPUTS, "used": "event.used"}), "the old function has no input"),
     (changed(0, inputs={"plan": "workspace.plan_tier"}), "nothing is given for used, extra"),
-    (changed(0, inputs={**INPUTS, "more": "blockDelta"}), "has no parameter more"),
+    (changed(0, inputs={**INPUTS, "more": "blockDelta"}), "has no parameter 'more'"),
     (changed(0, code="lambda x: x"), "an object with only"),
     (changed(0, not_compared=[]), "says nothing about reason"),
     (changed(0, output={}, not_compared=["allowed", "reason"]), "at least one"),
@@ -525,6 +526,17 @@ public final class Main {
     assert area["status"] == "not_checked" and "several functions with this name" in area["reason"]
     assert (twice["status"], twice["calls"]) == ("same", 2)
     assert rows["status"] == "not_checked" and "uses the database" in rows["reason"]
+    # An agent is asked only about the one that can be compared, and only a mapping of it is accepted.
+    assert mp.to_map(old) == [{"legacy": "Lib.java:twice", "inputs": {"n": "number"}, "answer": "number"}]
+    assert set(mp.not_comparable(old)) == {"Lib.java:area", "Lib.java:rows"}
+    assert mp.refusals([mappings[1]], old, new) == [] and "not one of the old functions" in mp.refusals([mappings[0]], old, new)[0]
+
+
+def test_a_position_nobody_can_count_to_is_refused(old: mp.OldCalls) -> None:
+    quota = next(m for m in MAPPINGS if m["legacy"] == "quota.js:checkBlockQuota")
+    for digits, fits in (("9", True), ("9" * 5000, False)):
+        with contextlib.nullcontext() if fits else pytest.raises(mp.MappingError, match="is not a name"):
+            mp.read({**quota, "output": {"allowed": f"result.{digits}"}}, old, REDESIGNED)
 
 
 def test_a_web_app_gets_a_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

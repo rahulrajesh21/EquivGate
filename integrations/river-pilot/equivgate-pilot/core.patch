@@ -1,0 +1,19 @@
+diff --git a/crates/core/src/agent.rs b/crates/core/src/agent.rs
+index c99ff68..a4f4026 100644
+--- a/crates/core/src/agent.rs
++++ b/crates/core/src/agent.rs
+@@ -3675,7 +3675,13 @@ impl Host for RiverPilotHost {
+     }
+ 
+     fn allow_builtin(&self, name: &str) -> bool {
+-        !self.external_team || crate::team_sharing::is_external_team_tool_allowed(name)
++        // A module that allows no built-in tool at all means the harness's own ones too.
++        let none = self
++            .session_profile
++            .as_ref()
++            .and_then(|profile| profile.allowed_builtin_tools.as_ref())
++            .is_some_and(Vec::is_empty);
++        !none && (!self.external_team || crate::team_sharing::is_external_team_tool_allowed(name))
+     }
+ 
+     fn confine_workspace(&self) -> bool {

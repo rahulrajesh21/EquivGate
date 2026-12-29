@@ -18,6 +18,7 @@
 //! EquivGate stays the only judge: these tools call its API; nothing here decides equivalence.
 
 pub mod checks;
+pub mod mapper;
 
 use std::{
     collections::{BTreeSet, HashSet},

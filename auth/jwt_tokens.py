@@ -33,6 +33,8 @@ PERSONA_SCOPES: dict[str, list[str]] = {
 
 GENERATOR_ROLE = "generator"
 GENERATOR_SCOPES = ["generator:run"]  # tasks, module and candidate checks, one final submission: nothing else
+MAPPER_ROLE = "mapper"
+MAPPER_SCOPES = ["mapping:write"]  # open the files of one mapping job and send its mapping: not even read the result
 
 
 class JwtConfigError(RuntimeError):
@@ -96,6 +98,21 @@ def mint_generator_token(run_id: str, issued_by: str, expires_hours: int = 8) ->
         "issued_by": issued_by,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=max(1, min(int(expires_hours), 24)))).timestamp()),
+    }
+    return jwt.encode(payload, get_jwt_verification_key(), algorithm="HS256")
+
+
+def mint_mapper_token(mapping_id: str, issued_by: str) -> str:
+    """A token for the agent that writes one mapping (control/mappings.py), bound to that job, for one hour."""
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {
+        "sub": f"mapper:{mapping_id}",
+        "role": MAPPER_ROLE,
+        "scopes": MAPPER_SCOPES,
+        "mapping_id": mapping_id,
+        "issued_by": issued_by,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=1)).timestamp()),
     }
     return jwt.encode(payload, get_jwt_verification_key(), algorithm="HS256")
 

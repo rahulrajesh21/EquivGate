@@ -8,6 +8,7 @@
 |---|---|
 | `scripts/check_folder.py` | Checks a folder with finished code |
 | `scripts/check_functions.py` | Checks single functions through a [mapping](function-mapping.md): an early hint, not a verdict |
+| `scripts/map_functions.py` | Lets an agent of EquivGate Pilot write that mapping, then checks the functions with it |
 | `scripts/check_pr.py` | The same for a pull request, with settings that the pull request cannot change |
 | `scripts/record_use.py` | Makes, lists, shows and removes [activity logs](activity-log.md) |
 | `scripts/reset_demo.py` | Makes the sample data of `EQUIVGATE_PROJECT` and deletes the control database |
@@ -31,6 +32,7 @@ Almost all need a bearer token. The server lists every endpoint at http://localh
 | `GET /api/project` | Active domain summary, candidate contract, fields, tables, and rules |
 | `POST /api/checks` | Dev only: check a finished folder (`folder`, `project`, optional `entry` and `legacy`); `POST /api/checks/repository` checks the repository a `folder` is in by its committed `.github/equivgate.json`; `GET /api/checks` lists checks (`?folder=` for one folder), `GET /api/checks/{check_id}` returns one with its result, `POST /api/checks/{check_id}/apps` runs the legacy and the modernized web app and returns their addresses (`GET` only looks, `…/apps/stop` ends both), `GET /api/check-projects` lists the projects |
 | `POST /api/checks/{check_id}/rule` | Dev only: asks the person at this Mac, in a window, to approve or reject a rule (`rule_id`, `decision`, optional `reason` to fill in). Only the button they press decides |
+| `POST /api/mappings` | Dev only: prepare a [mapping](function-mapping.md) job for a `folder` (optional `project`). Returns the agent's task and a token for `GET /api/mappings/{id}/file` and `POST /api/mappings/{id}/mapping` of this job only. `GET /api/mappings/{id}` returns the locked mapping and the result, not for the agent |
 | `POST /api/runs/start` | Pin inputs & start Loop 1 (`mode`: `"SHADOW"` / `"PRODUCTION"`) |
 | `POST /api/runs/{run_id}/generator-token` | A token for an outside generator, valid for this one run. With it: `GET …/tasks` and `…/progress`, `POST …/split`, `…/check-module`, `…/check-candidate` and `…/candidates` |
 | `GET /api/runs/{run_id}/status` | Run state machine metadata, jobs, and redacted/visible replay reports |
