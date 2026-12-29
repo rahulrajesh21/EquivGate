@@ -11,16 +11,17 @@
 //! * other agents cannot write to the thread or read it, so whoever wrote the new code cannot talk to it.
 //!
 //! When the agent's turn has ended, the thread gets a badge with what EquivGate found, for the user. This module asks for
-//! the result with the user's own token; the job's token cannot read it.
+//! the result with the user's own token; the job's token cannot read it. The result is kept in River Pilot's data folder,
+//! where the window's report (desktop/MappingReport.tsx) finds it also after EquivGate forgot the job.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use river_pilot_core::{
     app::Core,
     model::Thread,
@@ -41,6 +42,7 @@ pub const MATCH: &str = "equivgate-functions-match";
 pub const DIFFER: &str = "equivgate-functions-differ";
 pub const UNTESTED: &str = "equivgate-functions-untested";
 pub const BADGES: [&str; 4] = [TESTING, MATCH, DIFFER, UNTESTED];
+const RESULTS: &str = "equivgate-mappings";
 const INSTRUCTIONS: &str = include_str!("../instructions/MAPPER.md");
 
 /// The job of each thread at work. Its file may be gone by the time the turn has ended.
@@ -93,6 +95,13 @@ impl ExtensionModule for Mapper {
         let threads = core.state.store.lock().threads().unwrap_or_default();
         for thread in threads.iter().filter(|t| t.host == core.state.host && t.flags.contains(TESTING)) {
             show(core, &thread.id, UNTESTED);
+        }
+    }
+
+    fn on_thread_purged(&self, root: &Path, thread_id: &str) -> Result<()> {
+        match std::fs::remove_file(result_file(root, thread_id)?) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
         }
     }
 
@@ -156,8 +165,8 @@ async fn badge(core: &Core, thread: &str, job: &str) {
         let mut shown = false;
         loop {
             let found = gate.call("GET", &format!("/api/mappings/{job}"), None).await?;
-            if let Some(badge) = badge_for(&found) {
-                return Ok(badge);
+            if badge_for(&found).is_some() {
+                return Ok(found);
             }
             if started.elapsed() > CHECK_ENDS_WITHIN {
                 bail!("the test did not end");
@@ -169,11 +178,37 @@ async fn badge(core: &Core, thread: &str, job: &str) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
-    let badge = found.await.unwrap_or_else(|error: anyhow::Error| {
+    let found = found.await.unwrap_or_else(|error: anyhow::Error| {
         eprintln!("equivgate: no result for thread {thread}: {error:#}");
-        UNTESTED
+        json!({"error": format!("{error:#}")})
     });
-    show(core, thread, badge);
+    // Before the badge: the report reads it as soon as the badge changes.
+    if let Err(error) = keep(&core.state.root, thread, &found) {
+        eprintln!("equivgate: the result of thread {thread} was not kept: {error:#}");
+    }
+    show(core, thread, badge_for(&found).unwrap_or(UNTESTED));
+}
+
+fn result_file(root: &Path, thread: &str) -> Result<PathBuf> {
+    ensure!(!thread.is_empty() && thread.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "not a thread: {thread:?}");
+    Ok(root.join(RESULTS).join(format!("{thread}.json")))
+}
+
+fn keep(root: &Path, thread: &str, found: &Value) -> Result<()> {
+    let file = result_file(root, thread)?;
+    std::fs::create_dir_all(root.join(RESULTS))?;
+    let new = file.with_extension("new");
+    std::fs::write(&new, serde_json::to_vec(found)?)?;
+    Ok(std::fs::rename(new, file)?)
+}
+
+/// What was found with the mapping of this thread, or null when nothing was kept.
+pub fn kept(root: &Path, thread: &str) -> Result<Value> {
+    match std::fs::read(result_file(root, thread)?) {
+        Ok(text) => Ok(serde_json::from_slice(&text)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Nothing while EquivGate still tests. A word that this build does not know is no result.
@@ -316,6 +351,23 @@ mod tests {
             assert_eq!(badge(status, outcome), Some(UNTESTED), "{status}");
         }
         assert_eq!(badge_for(&Value::Null), Some(UNTESTED));
+    }
+
+    #[test]
+    fn a_result_is_kept_for_its_thread_until_the_thread_is_deleted() {
+        let root = std::env::temp_dir().join(format!("eg-mapper-kept-{}", std::process::id()));
+        assert_eq!(kept(&root, "t-1").unwrap(), Value::Null);
+        keep(&root, "t-1", &json!({"outcome": "same"})).unwrap();
+        keep(&root, "t-1", &json!({"outcome": "different"})).unwrap();
+        assert_eq!(kept(&root, "t-1").unwrap(), json!({"outcome": "different"}));
+        assert_eq!(kept(&root, "t-2").unwrap(), Value::Null);
+        for id in ["", "../t-1", "a/b", "t-1.json"] {
+            assert!(kept(&root, id).is_err() && keep(&root, id, &json!({})).is_err(), "{id}");
+        }
+        Mapper.on_thread_purged(&root, "t-1").unwrap();
+        Mapper.on_thread_purged(&root, "t-1").unwrap();
+        assert_eq!(kept(&root, "t-1").unwrap(), Value::Null);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

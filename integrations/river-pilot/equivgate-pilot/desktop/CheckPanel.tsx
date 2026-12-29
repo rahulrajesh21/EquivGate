@@ -6,6 +6,7 @@ import { BADGES, badgeOf, type Badge } from './extension';
 import type { Check, CheckSummary, Ruling } from './check';
 import { judged, Overview, Tests, type ReportTab } from './CheckReport';
 import { Coverage } from './Coverage';
+import { MappingReport } from './MappingReport';
 import { Mark, Problem } from './parts';
 import { Tabs } from './Tabs';
 import { useApps } from './TryApps';
@@ -110,25 +111,11 @@ export function CheckPanel({ thread, visible }: ExtensionPanelProps) {
   return (
     <RenderFailure part="EquivGate report" resetKey={which}>
       {thread?.flags?.includes(MAPPER) ? (
-        <MappingNote thread={thread} />
+        <MappingReport key={badgeOf(thread)?.flag} thread={thread} visible={visible} />
       ) : (
         <FolderReport key={which} thread={thread} visible={visible} />
       )}
     </RenderFailure>
-  );
-}
-
-/** The agent's folder is empty, so there is no check to report: only what its badge means. */
-function MappingNote({ thread }: Pick<ExtensionPanelProps, 'thread'>) {
-  const found = badgeOf(thread);
-  return (
-    <div className="equivgate-panel">
-      <h2>{found?.label ?? 'No result yet'}</h2>
-      <p>{found ? `${found.tooltip}.` : 'EquivGate tests the functions when this agent has sent its mapping.'}</p>
-      <p className="equivgate-quiet">
-        The command that started this agent shows the result of each function. The agent never sees it.
-      </p>
-    </div>
   );
 }
 
