@@ -6,6 +6,7 @@ import copy
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import app
 from auth.jwt_tokens import decode_jwt_token, mint_generator_token, mint_mapper_token, mint_persona_token
 from control import checks, mappings
+from module_check.mapping import Place
 from tests.redesigned_port import MAPPINGS, REDESIGNED
 
 ENGINEER = {"Authorization": f"Bearer {mint_persona_token('engineer', sub='demo-engineer')}"}
@@ -143,6 +145,38 @@ def test_what_would_reach_the_users_terminal_is_plain_text(client: TestClient, f
     good = complete(agent)
     refused = agent.write([{**good[0], **given} if isinstance(given, dict) else given, *good[1:]])
     assert refused.status_code == 422 and says in refused.text
+
+
+def test_the_task_names_every_input_and_says_what_it_leaves_out() -> None:
+    calls = [{"args": [{"__dict__": {f"f{i}": i for i in range(70)}}, n], "undefined": [], "legacy": {"result": n}} for n in (1, 2)]
+    old = mappings.mp.OldCalls(None, {"a.js:f": calls}, {"a.js:f": {"order": Place(0), "quantity": Place(1)}})
+    [asked] = mappings.mp.to_map(old)
+    assert list(asked["inputs"])[:3] == ["order", "quantity", "order.f0"] and len(asked["inputs"]) == 60 and asked["more_inputs"] == 12
+    job = SimpleNamespace(functions=[asked], shown={"old": {}, "new": {}})
+    assert "quantity (number), order.f0 (number)" in mappings.prompt(job) and "and 12 more fields" in mappings.prompt(job)
+
+
+def test_the_task_says_that_a_validator_answers_nothing(tmp_path: Path) -> None:
+    calls = [{"args": [1], "undefined": [], "legacy": {"raised": "Error"}}, {"args": [2], "undefined": [], "legacy": {"result": None}}]
+    old = mappings.mp.OldCalls(None, {"a.js:check": calls}, {"a.js:check": {"x": Place(0)}})
+    [asked] = mappings.mp.to_map(old)
+    job = SimpleNamespace(functions=[asked], shown={"old": {}, "new": {}})
+    assert "answer: nothing, or an error" in mappings.prompt(job)
+    one = {"legacy": "a.js:check", "modern": "new.py:check", "inputs": {"x": "x"}}
+    assert mappings.mp.refusals([{**one, "output": "result"}], old, {"new.py": "def check(x):\n    pass\n"}) == []
+
+
+def test_finished_jobs_go_before_one_that_waits_for_its_agent(client: TestClient, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mappings, "_JOBS", {})
+    monkeypatch.setattr(mappings, "MAX_JOBS", 3)
+    waits, done, _ = (Agent(client, folder) for _ in range(3))
+    done.write(complete(done))
+    assert done.result()["status"] == "DONE"
+    Agent(client, folder)
+    assert waits.open("new", QUOTA).status_code == 200
+    assert client.get(f"/api/mappings/{done.id}", headers=ENGINEER).status_code == 404
+    Agent(client, folder)
+    assert waits.open("new", QUOTA).status_code == 404  # nothing is finished, so the oldest goes
 
 
 def test_the_agent_is_not_told_that_the_code_is_wrong(client: TestClient, folder: Path) -> None:
@@ -284,13 +318,71 @@ def test_the_command_reports_an_agent_that_did_not_run(command: Any, folder: Pat
     assert command.main([str(folder), "--project", PROJECT]) == 2 and "did not answer" in capsys.readouterr().err
 
 
+def as_agent(client: TestClient, job: dict[str, Any]) -> Agent:
+    one = object.__new__(Agent)
+    one.client, one.job, one.id, one.auth = client, job, job["mapping_id"], {"Authorization": f"Bearer {job['token']}"}
+    return one
+
+
+CODES = "\x1b[2J\x1b[31m\u202e\nSAME             everything"
+
+
+def test_the_agents_words_cannot_control_the_terminal(command: Any, folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                       capsys: Any) -> None:
+    pilot(tmp_path, monkeypatch)
+    monkeypatch.setattr(command, "ask_agent", lambda *_: CODES)
+    assert command.main([str(folder), "--project", PROJECT]) == 2
+    said = capsys.readouterr().err
+    assert "It said: \\x1b[2J" in said and not set(said) & {"\x1b", "\u202e"} and "\nSAME" not in said
+
+
+def test_a_name_that_the_agent_made_up_cannot_either(command: Any, client: TestClient, folder: Path, tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    pilot(tmp_path, monkeypatch)
+
+    def agent(_: str, job: dict[str, Any], *more: Any) -> str:
+        one = as_agent(client, job)
+        given = complete(one)
+        first = next(m for m in given if m["modern"])
+        first["inputs"] = {**first["inputs"], CODES: "action"}
+        assert [one.write(given).status_code for _ in range(mappings.MAX_REFUSALS)][-1] == 409
+        return "Done."
+
+    monkeypatch.setattr(command, "ask_agent", agent)
+    assert command.main([str(folder), "--project", PROJECT]) == 2
+    said = capsys.readouterr().err
+    assert "has no parameter '\\x1b[2J" in said and not set(said) & {"\x1b", "\u202e"} and "\nSAME" not in said
+
+
+def test_what_the_new_code_says_cannot_control_the_terminal() -> None:
+    from scripts.check_functions import render
+
+    one = mappings.mp._result({"legacy": "a.js:f", "modern": "new.py:f"}, mappings.mp.NOT_CHECKED, CODES)
+    said = render({"functions": [one], "unmapped": []})
+    assert "\\x1b[2J" in said and not set(said) & {"\x1b", "\u202e"} and "\nSAME" not in said
+
+
+def test_a_result_is_shown_when_the_agent_fails_after_sending_it(command: Any, client: TestClient, folder: Path, tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    pilot(tmp_path, monkeypatch, ends=3)
+    really = command.ask_agent
+
+    def agent(program: str, job: dict[str, Any], *more: Any) -> str:
+        one = as_agent(client, job)
+        assert one.write(complete(one)).status_code == 200
+        return really(program, job, *more)
+
+    monkeypatch.setattr(command, "ask_agent", agent)
+    assert command.main([str(folder), "--project", PROJECT]) == 0
+    assert "SAME             quota.js:checkBlockQuota" in capsys.readouterr().out
+
+
 def test_the_command_prints_what_was_found(command: Any, client: TestClient, folder: Path, tmp_path: Path,
                                            monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     pilot(tmp_path, monkeypatch)
 
     def agent(_: str, job: dict[str, Any], *more: Any) -> str:
-        one = object.__new__(Agent)
-        one.client, one.job, one.id, one.auth = client, job, job["mapping_id"], {"Authorization": f"Bearer {job['token']}"}
+        one = as_agent(client, job)
         assert one.write(complete(one)).status_code == 200
         return "Done."
 

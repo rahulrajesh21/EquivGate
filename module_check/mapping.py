@@ -60,7 +60,7 @@ MAX_CALLS = 500  # of one old function
 
 KEYS = {"legacy", "modern", "inputs", "output", "not_compared", "reason"}
 _PATH = re.compile(r"[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*")
-_RESULT_PATH = re.compile(r"result(\.([A-Za-z]\w*|\d+))*")
+_RESULT_PATH = re.compile(r"result(\.([A-Za-z]\w*|\d{1,9}))*")
 
 # Runs on the host (to try a converter on the recorded inputs) and in the sandbox.
 CONVERT_SOURCE = r'''
@@ -522,7 +522,7 @@ def _read_inputs(given: Any, new: ast.arguments, name: str, parameters: Mapping[
     known = [a.arg for a in [*new.args, *new.kwonlyargs]]
     needed = [name for name in known if name not in _with_default(new)]
     if unknown := [k for k in given if k not in known]:
-        raise MappingError(f"inputs: {name} has no parameter {', '.join(unknown)}")
+        raise MappingError(f"inputs: {name} has no parameter {', '.join(map(repr, unknown))}")
     if missing := [k for k in needed if k not in given]:
         raise MappingError(f"inputs: nothing is given for {', '.join(missing)}, which {name} needs")
     inputs = {}
@@ -612,8 +612,11 @@ def to_map(old: OldCalls) -> list[dict[str, Any]]:
         for a in answers:
             for name, value in ({"": a} if whole else _fields(a) or {}).items():
                 answer.setdefault(name, set()).add(_old_kind(value))
-        functions.append({"legacy": legacy, "inputs": _said(dict(list(inputs.items())[:MAX_PATHS])),
-                          "answer": _said(answer)[""] if whole else _said(answer)})
+        listed = sorted(inputs, key=lambda path: "." in path)  # every input itself, then their fields
+        listed = listed[:max(MAX_PATHS, len(old.parameters[legacy]))]
+        functions.append({"legacy": legacy, "inputs": _said({path: inputs[path] for path in listed}),
+                          "answer": "nothing, or an error" if not answers else _said(answer)[""] if whole else _said(answer)}
+                         | ({"more_inputs": len(inputs) - len(listed)} if len(listed) < len(inputs) else {}))
     return functions
 
 

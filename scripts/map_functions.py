@@ -31,7 +31,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from scripts.check_functions import exit_status, render  # noqa: E402
+from scripts.check_functions import exit_status, failure, render  # noqa: E402
 
 FLAG, CONFIG = "equivgate-mapper", ".equivgate-mapping.json"  # as in the Pilot's src/mapper.rs
 DIST = ROOT_DIR / "integrations/river-pilot/equivgate-pilot/dist"
@@ -104,13 +104,17 @@ def main(argv: list[str] | None = None) -> int:
         folder = str(Path(args.folder).expanduser().resolve())
         job = call("POST", "/api/mappings", token, {"folder": folder, **({"project": args.project} if args.project else {})})
         print(f"The agent maps {job['functions']} old functions...", file=sys.stderr)
-        said = ask_agent(pilot, job, args.model, args.effort, args.timeout)
+        failed, said = None, ""
+        try:
+            said = ask_agent(pilot, job, args.model, args.effort, args.timeout)
+        except Failed as exc:  # it may have sent the mapping before it failed
+            failed = exc
         while (found := call("GET", f"/api/mappings/{job['mapping_id']}", token))["status"] == "CHECKING":
             time.sleep(0.5)
         if found["status"] != "DONE":
-            raise Failed(found["error"] or f"The agent sent no mapping that fits. It said: {said[-600:] or 'nothing'}")
+            raise Failed(found["error"] or failed or f"The agent sent no mapping that fits. It said: {said[-600:] or 'nothing'}")
     except Failed as exc:
-        print(f"Not checked: {exc}", file=sys.stderr)
+        print(failure(exc), file=sys.stderr)
         return 2
     print(json.dumps(found, indent=2) if args.json else render(found["result"]))
     return exit_status(found["result"])

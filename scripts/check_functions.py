@@ -28,6 +28,16 @@ from module_check import mapping as mp  # noqa: E402
 WORDS = {mp.SAME: "SAME", mp.DIFFERENT: "DIFFERENT", mp.NOT_CHECKED: "NOT CHECKED", mp.REFUSED: "MAPPING REFUSED"}
 
 
+def plain(text: Any) -> str:
+    """One line in which new code, or an agent, cannot hide anything that a terminal would obey."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in str(text))
+
+
+def failure(why: Any) -> str:
+    """The reason that nothing was checked. Only its first line begins at the left, so that none can pass for a result."""
+    return "Not checked: " + "\n    ".join(plain(line) for line in str(why).split("\n"))
+
+
 def render(result: dict[str, Any]) -> str:
     lines = []
     for one in result["functions"]:
@@ -50,7 +60,7 @@ def render(result: dict[str, Any]) -> str:
     if result.get("not_comparable"):
         lines += ["", "Old functions that cannot be checked one by one:"]
         lines += [f"  {name}: {reason}" for name, reason in result["not_comparable"].items()]
-    return "\n".join([*lines, "", "Only answers and errors are compared, not what a function changes in its inputs.",
+    return "\n".join([*map(plain, lines), "", "Only answers and errors are compared, not what a function changes in its inputs.",
                       "This is a hint, not a verdict. Check the whole app with scripts/check_folder.py."])
 
 
@@ -80,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         old = mp.OldCalls.record(project, project.baseline_path)
         result = mp.check_functions(files, mappings, old, project.state, project.baseline_path)
     except (OSError, ValueError, ProjectConfigError, SystemRunError) as exc:
-        print(f"Not checked: {exc}", file=sys.stderr)
+        print(failure(exc), file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2) if args.json else render(result))
     return exit_status(result)

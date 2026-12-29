@@ -99,7 +99,7 @@ def start(folder: str, project_id: str | None, requested_by: str) -> dict[str, A
               {"old": {rel: old.codebase.sources[rel] for rel in rels}, "new": new}, functions, old)
     with _LOCK:
         while len(_JOBS) >= MAX_JOBS:
-            idle = [key for key, j in _JOBS.items() if j.status != CHECKING]
+            idle = sorted((key for key, j in _JOBS.items() if j.status != CHECKING), key=lambda key: _JOBS[key].status == WAITING)
             if not idle:
                 raise GateError(429, "Too many mappings are being checked. Try again in a minute.")
             del _JOBS[idle[0]]
@@ -113,7 +113,8 @@ def prompt(job: Job) -> str:
     for f in job.functions:
         answer = f["answer"] if isinstance(f["answer"], str) else \
             ", ".join(f"{name} ({kind})" for name, kind in f["answer"].items()) + " (fields)"
-        lines += [f"- {f['legacy']}", "  inputs: " + (", ".join(f"{path} ({kind})" for path, kind in f["inputs"].items()) or "none"),
+        more = f", and {f['more_inputs']} more fields that are not listed" if "more_inputs" in f else ""
+        lines += [f"- {f['legacy']}", "  inputs: " + (", ".join(f"{path} ({kind})" for path, kind in f["inputs"].items()) or "none") + more,
                   f"  answer: {answer}"]
     for side, name in (("old", "Old"), ("new", "New")):
         lines += ["", f"{name} files you can open:", *(f"- {rel}" for rel in job.shown[side])]
