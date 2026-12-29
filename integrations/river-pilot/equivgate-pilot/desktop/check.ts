@@ -160,7 +160,7 @@ export interface FunctionResult {
 export interface MappingJob {
   folder?: string;
   error: string | null;
-  /** The captain that was told of the bugs; null when there is none. */
-  told?: { id: string; title: string; last: boolean } | null;
+  /** The captain that was told of what differs or could not be tested again; null when none was found. */
+  told?: { id: string; title: string; last: boolean; failed?: string } | null;
   result: { functions: FunctionResult[]; not_comparable: Record<string, string> } | null;
 }

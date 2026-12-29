@@ -67,7 +67,7 @@ export const BADGES = [
   {
     flag: 'equivgate-functions-untested',
     label: 'Functions not tested',
-    tooltip: 'EquivGate could not test the functions: no mapping fits, the new code did not run, or there is no result',
+    tooltip: 'EquivGate could not test the functions: no mapping fits, the new code did not run, or a function can no longer be tested',
     color: 'var(--warning)',
     paths: [CIRCLE, 'M4.8 7.2h6.4v1.6H4.8Z'],
   },

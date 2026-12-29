@@ -111,7 +111,7 @@ export function CheckPanel({ thread, visible }: ExtensionPanelProps) {
   return (
     <RenderFailure part="EquivGate report" resetKey={which}>
       {thread?.flags?.includes(MAPPER) ? (
-        <MappingReport key={badgeOf(thread)?.flag} thread={thread} visible={visible} />
+        <MappingReport key={`${thread?.id} ${badgeOf(thread)?.flag}`} thread={thread} visible={visible} />
       ) : (
         <FolderReport key={which} thread={thread} visible={visible} />
       )}

@@ -18,9 +18,11 @@ Jobs are kept in memory only. Like the check itself they are a hint, never evide
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import json
 import logging
+import os
 import subprocess
 import threading
 import uuid
@@ -43,6 +45,7 @@ WAITING, CHECKING, DONE, NOT_CHECKED = "WAITING_FOR_MAPPING", "CHECKING", "DONE"
 MAX_REFUSALS = 10
 MAX_JOBS = 20
 MAX_MAPPING_BYTES = 256 * 1024
+MAX_BLAMED_LINES = 20_000
 PAGE = 12_000  # characters of a file in one answer: River Pilot cuts a tool's answer at 20,000, as JSON
 
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapping-check")
@@ -69,6 +72,7 @@ class Job:
     error: str | None = None
     result: dict[str, Any] | None = None
     opened: list[str] = field(default_factory=list)
+    tested: dict[str, int] = field(default_factory=dict)  # an old function -> how many of its calls could be compared
 
 
 def start(folder: str, project_id: str | None, requested_by: str) -> dict[str, Any]:
@@ -187,6 +191,7 @@ def _check(job: Job) -> None:
     try:
         result = mp.check_functions(job.files, job.mappings or [], job.old, job.project.state, job.project.baseline_path)
         for one in result["functions"]:
+            _still_tested(job, one)
             if one["status"] == mp.DIFFERENT:
                 one["commits"] = _commits(job, one["modern"])
         job.result = {"functions": result["functions"], "unmapped": [], "not_comparable": mp.not_comparable(job.old)}
@@ -196,27 +201,63 @@ def _check(job: Job) -> None:
         job.error, job.status = f"EquivGate could not finish the check ({type(exc).__name__}: {exc})", NOT_CHECKED
 
 
+def _still_tested(job: Job, one: dict[str, Any]) -> None:
+    """Changed code can put a function, or some of its calls, out of the test's reach. That is ``lost`` and no pass."""
+    legacy, before = one["legacy"], job.tested.get(one["legacy"], 0)
+    now = one["calls"] if one["status"] in (mp.SAME, mp.DIFFERENT) else 0
+    job.tested[legacy] = max(before, now)
+    if now < before and one["status"] != mp.DIFFERENT:
+        one["lost"] = True
+        if one["status"] == mp.SAME:
+            one["status"], one["reason"] = mp.NOT_CHECKED, f"Only {now} of the {before} calls that were compared before still can be"
+
+
+def _outcome(job: Job) -> str | None:
+    if not job.result:
+        return None
+    found = mp.outcome(job.result)
+    return mp.NOT_CHECKED if found == mp.SAME and any(one.get("lost") for one in job.result["functions"]) else found
+
+
 def _commits(job: Job, modern: str) -> dict[str, int]:
     """The commits the lines of a new function come from, the one with most lines first; "" for lines in no commit. Empty
     when git cannot say it."""
     rel, _, name = modern.partition(":")
-    text = job.files[rel]
-    found = [node for node in ast.parse(text).body if getattr(node, "name", None) == name]
-    if not found:
+    found = [node for node in ast.parse(job.files[rel]).body if getattr(node, "name", None) == name]
+    lines = _line_commits(job.folder, rel, job.files[rel]) if found else []
+    if not lines:
         return {}
     first = min([found[-1].lineno, *(d.lineno for d in getattr(found[-1], "decorator_list", []))])
-    try:  # blame of the text that was tested; the file may have changed since. Nothing the repository configures is run
-        done = subprocess.run(["git", "-C", job.folder, "-c", "core.fsmonitor=false", "blame", "--no-textconv", "--line-porcelain",
-                               "--contents", "-", "-L", f"{first},{found[-1].end_lineno}", "--", rel],
-                              input=text.encode(), capture_output=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
+    return dict(Counter(lines[first - 1:found[-1].end_lineno]).most_common())
+
+
+def _line_commits(folder: str, rel: str, text: str) -> list[str]:
+    """For each line of ``text`` the commit it comes from, or "". Empty when git cannot say it.
+
+    git reads only what is committed, and the lines are matched here: for a file in the folder, git would run the filters
+    that the repository's own settings name."""
+    try:
+        done = subprocess.run(["git", "-C", folder, "-c", "core.fsmonitor=false", "blame", "--no-textconv", "--line-porcelain", "HEAD", "--", rel],
+                              capture_output=True, timeout=20, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
     if done.returncode:
-        return {}
-    # Every line of code comes after a tab; the line that starts its block has the commit and three numbers.
-    heads = [line.split(b" ") for line in done.stdout.split(b"\n") if not line.startswith(b"\t")]
-    shas = [head[0].decode() for head in heads if len(head) in (3, 4) and len(head[0]) in (40, 64) and head[1].isdigit()]
-    return dict(Counter("" if set(sha) == {"0"} else sha for sha in shas).most_common())
+        return []
+    shas, committed = [], []
+    head = True  # each line of code comes after a tab; what follows it starts the next one, with its commit
+    for line in done.stdout.split(b"\n")[:-1]:
+        if head:
+            shas.append(line.split(b" ")[0].decode())
+        head = line.startswith(b"\t")
+        if head:
+            committed.append(line[1:].rstrip(b"\r"))
+    tested = [line.rstrip(b"\r") for line in text.encode("utf-8", "surrogateescape").split(b"\n")]
+    if max(len(tested), len(committed)) > MAX_BLAMED_LINES:
+        return []
+    from_commit = [""] * len(tested)
+    for at, new, size in difflib.SequenceMatcher(None, committed, tested, autojunk=False).get_matching_blocks():
+        from_commit[new:new + size] = shas[at:at + size]
+    return from_commit
 
 
 def again(mapping_id: str) -> dict[str, bool]:
@@ -261,4 +302,4 @@ def get(mapping_id: str) -> dict[str, Any]:
     return {"mapping_id": job.mapping_id, "status": job.status, "project": job.project.id, "folder": job.folder,
             "code_sha256": fc.code_sha256(job.files), "mapping_sha256": job.mapping_sha256, "mappings": job.mappings,
             "opened": list(dict.fromkeys(job.opened)), "refused": job.refused, "error": job.error, "result": job.result,
-            "outcome": mp.outcome(job.result) if job.result else None}
+            "outcome": _outcome(job)}

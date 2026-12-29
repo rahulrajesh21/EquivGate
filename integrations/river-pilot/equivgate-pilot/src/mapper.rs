@@ -156,9 +156,17 @@ fn show(core: &Core, thread: &str, badge: &str) {
     }
 }
 
-/// Shows that EquivGate tests the functions, and then what it found: the badge, which is also returned.
-pub(crate) async fn badge(core: &Core, thread: &str, job: &str) -> Option<&'static str> {
-    idle(core, thread).await?;
+/// The first test of a mapping: its result goes to the captain of the team, and then to the badge and the report.
+async fn badge(core: &Core, thread: &str, job: &str) {
+    if idle(core, thread).await.is_some() {
+        let mut found = result_of(core, thread, job).await;
+        crate::captain::first_result(core, thread, job, &mut found);
+        publish(core, thread, &found);
+    }
+}
+
+/// Waits for the test to end, which the badge shows. A test without a result has an `error`.
+pub(crate) async fn result_of(core: &Core, thread: &str, job: &str) -> Value {
     let found = async {
         let gate = Gate::connect("engineer", Duration::from_secs(30)).await?;
         let started = tokio::time::Instant::now();
@@ -171,27 +179,32 @@ pub(crate) async fn badge(core: &Core, thread: &str, job: &str) -> Option<&'stat
             if started.elapsed() > CHECK_ENDS_WITHIN {
                 bail!("the test did not end");
             }
-            if !shown {
+            if !shown && exists(core, thread) {
                 show(core, thread, TESTING);
-                shown = true;
             }
+            shown = true;
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
-    let mut found = found.await.unwrap_or_else(|error: anyhow::Error| {
+    found.await.unwrap_or_else(|error: anyhow::Error| {
         eprintln!("equivgate: no result for thread {thread}: {error:#}");
         json!({"error": format!("{error:#}")})
-    });
-    let badge = badge_for(&found).unwrap_or(UNTESTED);
-    if badge == DIFFER {
-        crate::captain::tell(core, thread, job, &mut found);
+    })
+}
+
+/// The report first: it is read as soon as the badge changes. The user may have deleted the thread in the meantime.
+pub(crate) fn publish(core: &Core, thread: &str, found: &Value) {
+    if !exists(core, thread) {
+        return;
     }
-    // Before the badge: the report reads it as soon as the badge changes.
-    if let Err(error) = keep(&core.state.root, thread, &found) {
+    if let Err(error) = keep(&core.state.root, thread, found) {
         eprintln!("equivgate: the result of thread {thread} was not kept: {error:#}");
     }
-    show(core, thread, badge);
-    Some(badge)
+    show(core, thread, badge_for(found).unwrap_or(UNTESTED));
+}
+
+fn exists(core: &Core, thread: &str) -> bool {
+    core.state.store.lock().thread(thread).is_ok_and(|thread| !thread.deleted)
 }
 
 fn result_file(root: &Path, thread: &str) -> Result<PathBuf> {
@@ -217,7 +230,7 @@ pub fn kept(root: &Path, thread: &str) -> Result<Value> {
 }
 
 /// Nothing while EquivGate still tests. A word that this build does not know is no result.
-fn badge_for(job: &Value) -> Option<&'static str> {
+pub(crate) fn badge_for(job: &Value) -> Option<&'static str> {
     match (job["status"].as_str(), job["outcome"].as_str()) {
         (Some("CHECKING"), _) => None,
         (Some("DONE"), Some("same")) => Some(MATCH),

@@ -240,6 +240,57 @@ def test_changed_code_is_tested_again_with_the_locked_mapping(client: TestClient
     assert agent.result()["outcome"] == "same"
 
 
+def test_a_bug_that_can_no_longer_be_tested_is_not_fixed(client: TestClient, folder: Path) -> None:
+    good = (folder / QUOTA).read_text()
+    bad = good.replace("used + extra <=", "used <=")
+    (folder / QUOTA).write_text(bad)
+    agent = Agent(client, folder)
+    agent.write(complete(agent))
+    assert agent.result()["outcome"] == "different"
+
+    def change(text: str) -> tuple[str, dict[str, Any]]:
+        (folder / QUOTA).write_text(text)
+        assert client.post(f"/api/mappings/{agent.id}/again", headers=ENGINEER).json() == {"testing": True}
+        job = agent.result()
+        return job["outcome"], next(f for f in job["result"]["functions"] if f["legacy"] == "quota.js:checkBlockQuota")
+
+    words = "\n\n_right = can_add_blocks\n\n\ndef can_add_blocks(plan, used, extra):\n    return 'yes' if _right(plan=plan, used=used, extra=extra) else 'no'\n"
+    outcome, found = change(bad + words)
+    assert outcome == "not_checked" and found["status"] == "not_checked" and found["lost"]
+    assert change(bad)[0] == "different"
+    outcome, found = change(good)
+    assert outcome == "same" and "lost" not in found
+
+
+def test_a_function_with_fewer_calls_than_before_is_not_the_same() -> None:
+    job = SimpleNamespace(tested={})
+    one = lambda status, calls: {"legacy": "a.js:f", "status": status, "calls": calls, "reason": None}  # noqa: E731
+    first, fewer, all_again = one("different", 6), one("same", 4), one("same", 6)
+    for result in (first, fewer, all_again):
+        mappings._still_tested(job, result)
+    assert "lost" not in first and "lost" not in all_again and all_again["status"] == "same"
+    assert fewer["status"] == "not_checked" and fewer["lost"] and "4 of the 6" in fewer["reason"]
+
+
+def test_looking_up_the_writer_runs_nothing_that_the_folder_configures(folder: Path, tmp_path: Path) -> None:
+    git(folder, "init", "-q")
+    git(folder, "add", QUOTA)
+    git(folder, "commit", "-qm", "limits")
+    first, text = git(folder, "rev-parse", "HEAD"), (folder / QUOTA).read_text()
+    ran = tmp_path / "ran"
+    (folder / ".gitattributes").write_text("*.py filter=evil diff=evil\n")
+    for key in ("filter.evil.clean", "filter.evil.smudge", "filter.evil.process", "diff.evil.textconv", "diff.evil.command", "diff.external",
+                "core.fsmonitor", "core.pager", "core.sshCommand"):
+        git(folder, "config", key, f"touch {ran}; cat")
+    changed = "x = 1\n" + text
+    (folder / QUOTA).write_text(changed)
+    ran.unlink(missing_ok=True)
+    lines = mappings._line_commits(str(folder), QUOTA, changed)
+    assert lines[0] == "" and set(lines[1:-1]) == {first} and len(lines) == len(changed.split("\n"))
+    assert not ran.exists()
+    assert mappings._line_commits(str(tmp_path), QUOTA, text) == [] == mappings._line_commits(str(folder), "none.py", text)
+
+
 def test_a_token_is_for_one_job_and_two_things(client: TestClient, folder: Path) -> None:
     one, two = Agent(client, folder), Agent(client, folder)
     one.id, own = two.id, one.id

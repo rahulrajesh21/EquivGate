@@ -40,7 +40,7 @@ It has two tools and no others: no shell, no search, and none of River Pilot's o
 | Testing functions… | EquivGate is testing |
 | Functions match | Every function that could be tested answers as the old one did |
 | Functions differ | At least one does not, or its mapping is wrong |
-| Functions not tested | The agent sent no mapping that fits, the new code did not run, or there is no result |
+| Functions not tested | No mapping that fits, the new code did not run, or a function that was tested before no longer can be |
 
 They look like the badges of a check of the whole app, but only that check says "Passed" and can pass the app. Neither you nor an agent can set one by hand.
 
@@ -60,11 +60,14 @@ flowchart LR
   T -->|still differs| C
 ```
 
-- The captain gets the function, both calls, the old and the new answer, and the name of the agent that wrote it. The name comes from git: EquivGate looks in whose folder the commit was made.
-- When the team is done and the code in the tested folder has changed, EquivGate tests again with the same locked mapping. The captain hears of it only when something still differs.
+- The captain gets the function, both calls, the old and the new answer, and the name of the agent that wrote it. The name comes from git: EquivGate looks in whose folder the commit was made, also after a merge, a rebase or a cherry-pick.
+- The captain is the one of the agent that wrote the code, not of whoever else works in the folder.
+- When the team is done and the code in the tested folder has changed, EquivGate tests again with the same locked mapping. The captain hears nothing only when everything that was tested before now matches. It is told when something still differs, and also when a function, some of its calls or the whole folder could not be tested any more.
+- A turn that you stopped, or that failed, does not count as done.
 - After three tries the captain is asked to turn to you.
 - The message says that the mapping may be wrong. It has only recorded cases that agents may see, never hidden ones.
-- Without a captain nobody is told. The report behind the badge says who was.
+- Without a captain nobody is told. The report behind the badge says who was, and when sending failed.
+- A new mapping of the same folder that gives a result takes the place of the old one.
 - Closing the app or restarting the server ends this. Start the mapping again then.
 
 ## What it cannot do

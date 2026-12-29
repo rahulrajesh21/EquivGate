@@ -59,7 +59,7 @@ let stored: Record<string, Check[]> | Error;
 /** What EquivGate answers about the folder's web app, by method. */
 let apps: Record<string, Apps | string>;
 /** What is kept of a mapping agent's job. */
-let mapping: MappingJob | null;
+let mapping: MappingJob | Error | null;
 const asked: { method: string; params: Record<string, string> }[] = [];
 
 beforeEach(() => {
@@ -74,7 +74,7 @@ beforeEach(() => {
     asked.push({ method, params });
     if (stored instanceof Error) return Promise.reject(stored);
     if (method in apps) return typeof apps[method] === 'string' ? Promise.reject(apps[method]) : Promise.resolve(apps[method]);
-    if (method === 'mapping') return Promise.resolve(mapping);
+    if (method === 'mapping') return mapping instanceof Error ? Promise.reject(mapping) : Promise.resolve(mapping);
     if (method === 'checks') return Promise.resolve({ checks: stored[params.folder] ?? [] });
     return Promise.resolve(Object.values(stored).flat().find((one) => one.check_id === params.check));
   });
@@ -159,6 +159,24 @@ it('shows what the mapping of an agent found, function by function, and looks fo
   await draw(mapper('equivgate-functions-match'));
   expect(text()).toContain('No details of this run were kept');
   expect(text()).toContain('Only a check of the whole app can pass it.');
+});
+
+it('never shows the result of one mapping agent under another, also when reading fails', async () => {
+  const job = (folder: string): MappingJob => ({ folder, error: null, result: { functions: [], not_comparable: {} } });
+  const mapper = (id: string) => ({ ...thread(id), flags: ['equivgate-mapper', 'equivgate-functions-differ'] }) as Thread;
+  mapping = { ...job('/work/first'), told: { id: 'c', title: 'Quota captain', last: false, failed: 'too long' } };
+  await draw(mapper('a'));
+  expect(text()).toContain('/work/first');
+  expect(text()).toContain('The captain Quota captain was not told, because sending failed: too long');
+  mapping = new Error('no such file');
+  await draw(mapper('b'));
+  expect(text()).toContain('no such file');
+  expect(text()).not.toContain('/work/first');
+  mapping = { ...job('/work/third'), told: null };
+  await draw(mapper('c'));
+  expect(text()).toContain('/work/third');
+  expect(text()).toContain('No captain of the agents that wrote this code was found');
+  expect(text()).not.toContain('no such file');
 });
 
 it('starts both web apps on the first click and opens the one that was clicked', async () => {

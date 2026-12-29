@@ -61,7 +61,9 @@ function Different({ of }: { of: FunctionResult }) {
 /** Who hears of the bugs. */
 function Told({ told }: Pick<MappingJob, 'told'>) {
   if (told === undefined) return null;
-  if (!told) return <p>No captain leads this code, so no agent was told.</p>;
+  if (!told) return <p>No captain of the agents that wrote this code was found, so no agent was told.</p>;
+  if (told.failed)
+    return <Problem text={`The captain ${told.title} was not told, because sending failed: ${told.failed}`} mild />;
   return (
     <p>
       Sent to <strong>{told.title}</strong>,{' '}
@@ -80,10 +82,10 @@ function Functions({ job }: { job: MappingJob }) {
   ];
   return (
     <>
+      <Told told={job.told} />
       {different.length > 0 && (
         <section>
           <h3>Different ({different.length})</h3>
-          <Told told={job.told} />
           <ul className="equivgate-cards">
             {different.map((of) => (
               <Different key={of.legacy} of={of} />
@@ -146,9 +148,14 @@ export function MappingReport({ thread, visible }: ExtensionPanelProps) {
   useEffect(() => {
     if (!visible || !id || !finished) return;
     let stopped = false;
+    const show = (kept: MappingJob | null | undefined, problem?: string) => {
+      if (stopped) return;
+      setJob(kept);
+      setFailed(problem);
+    };
     ask<MappingJob | null>('mapping', { thread: id }).then(
-      (kept) => !stopped && setJob(kept),
-      (error: unknown) => !stopped && setFailed(wordsOf(error)),
+      (kept) => show(kept),
+      (error: unknown) => show(undefined, wordsOf(error)),
     );
     return () => {
       stopped = true;
