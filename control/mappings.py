@@ -179,4 +179,5 @@ def get(mapping_id: str) -> dict[str, Any]:
     job = _job(mapping_id)
     return {"mapping_id": job.mapping_id, "status": job.status, "project": job.project.id, "folder": job.folder,
             "code_sha256": fc.code_sha256(job.files), "mapping_sha256": job.mapping_sha256, "mappings": job.mappings,
-            "opened": list(dict.fromkeys(job.opened)), "refused": job.refused, "error": job.error, "result": job.result}
+            "opened": list(dict.fromkeys(job.opened)), "refused": job.refused, "error": job.error, "result": job.result,
+            "outcome": mp.outcome(job.result) if job.result else None}

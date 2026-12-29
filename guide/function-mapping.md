@@ -33,6 +33,16 @@ It has two tools and no others: no shell, no search, and none of River Pilot's o
 2. The agent sends the mapping. EquivGate checks that it fits, without running the new code.
 3. EquivGate locks the mapping, keeps its fingerprint, and only then tests the functions.
 4. The result goes to you. The agent is never told what was found.
+5. The agent's thread in EquivGate Pilot gets a badge, once the agent's turn has ended:
+
+| Badge | Meaning |
+|---|---|
+| Testing functions… | EquivGate is testing |
+| Functions match | Every function that could be tested answers as the old one did |
+| Functions differ | At least one does not, or its mapping is wrong |
+| Functions not tested | The agent sent no mapping that fits, the new code did not run, or there is no result |
+
+These badges are square, and those of a check of the whole app are round: only that check can pass the app. Neither you nor an agent can set one by hand. The result of each function is in the terminal.
 
 Other agents cannot write to it or read it. The new code can still hold a comment that tries to mislead it, and an agent can be wrong, so a function can be left out or matched badly. The result shows both, and the check of the whole app does not depend on it.
 

@@ -110,6 +110,20 @@ it('shows the newest check of the folder with its numbers, and stops asking once
   expect(asked).toHaveLength(reads);
 });
 
+it('says what the badge of the mapping agent means, and looks for no check of its folder', async () => {
+  const mapper = (...flags: string[]) => ({ ...thread('m'), flags: ['equivgate-mapper', ...flags] }) as Thread;
+  await draw(mapper());
+  expect(text()).toContain('No result yet');
+  await draw(mapper('equivgate-functions-match'));
+  expect(text()).toContain('Functions match');
+  expect(text()).toContain('Only a check of the whole app can pass it.');
+  expect(text()).not.toContain('Passed');
+  await draw(mapper('equivgate-functions-differ'));
+  expect(text()).toContain('Functions differ');
+  expect(asked).toHaveLength(0);
+  expect(button('Check')).toBeUndefined();
+});
+
 it('starts both web apps on the first click and opens the one that was clicked', async () => {
   stored = { '/work/app': [made('check-1')] };
   const running = { legacy: 'http://127.0.0.1:5001', modernized: 'http://127.0.0.1:5002', code_sha256: 'a' };

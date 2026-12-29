@@ -680,6 +680,15 @@ def check_functions(files: Mapping[str, str], mappings: Sequence[Any], old: OldC
     return {"functions": results, "unmapped": [name for name in old.calls if name not in seen]}
 
 
+def outcome(result: Mapping[str, Any]) -> str:
+    """All the results in one word: DIFFERENT when one function is, SAME when every function that was tested is, and
+    NOT_CHECKED when none was, or when new code did not run or a mapping was refused."""
+    found = {one["status"] for one in result["functions"]}
+    if DIFFERENT in found:
+        return DIFFERENT
+    return NOT_CHECKED if REFUSED in found or SAME not in found or not all(one["ran"] for one in result["functions"]) else SAME
+
+
 def _result(mapping: Any, status: str, reason: str | None = None, **more: Any) -> dict[str, Any]:
     """``ran``: False when the new code itself is the reason that it was not checked."""
     named = mapping if isinstance(mapping, dict) else {}

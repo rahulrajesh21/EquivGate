@@ -539,6 +539,17 @@ def test_a_position_nobody_can_count_to_is_refused(old: mp.OldCalls) -> None:
             mp.read({**quota, "output": {"allowed": f"result.{digits}"}}, old, REDESIGNED)
 
 
+@pytest.mark.parametrize("functions, word, status", [
+    ([(mp.SAME, True), (mp.NOT_CHECKED, True)], mp.SAME, 0), ([(mp.SAME, True), (mp.DIFFERENT, True)], mp.DIFFERENT, 1),
+    ([(mp.SAME, True), (mp.REFUSED, True)], mp.NOT_CHECKED, 2), ([(mp.SAME, True), (mp.NOT_CHECKED, False)], mp.NOT_CHECKED, 2),
+    ([(mp.NOT_CHECKED, True)], mp.NOT_CHECKED, 2), ([], mp.NOT_CHECKED, 2)])
+def test_all_results_in_one_word(functions: list[tuple[str, bool]], word: str, status: int) -> None:
+    from scripts.check_functions import exit_status
+
+    result = {"functions": [{"status": s, "ran": ran} for s, ran in functions]}
+    assert (mp.outcome(result), exit_status(result)) == (word, status)
+
+
 def test_a_web_app_gets_a_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from scripts.check_functions import main
 

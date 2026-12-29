@@ -52,7 +52,7 @@ const RULE_CHOICES: [&str; 2] = ["Approve the rule", "Reject the rule"];
 const NOT_SETTLED_BY: [&str; 3] = ["Check again", "Fix it", "Fix the differences"];
 /// How long a thread may take to end its turn, and EquivGate to finish a check.
 const TURN_ENDS_WITHIN: Duration = Duration::from_secs(60);
-const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
+pub(crate) const CHECK_ENDS_WITHIN: Duration = Duration::from_secs(900);
 /// A team counts as done when nobody in it has worked for this long: whoever hands the work out needs a moment to start
 /// the next stage.
 const TEAM_IS_QUIET_FOR: Duration = Duration::from_secs(6);
@@ -477,10 +477,15 @@ fn ended_well(thread: &Value) -> bool {
 }
 
 fn set(core: &Core, id: &str, flag: Option<&str>) -> Result<()> {
+    set_one_of(core, id, &FLAGS, flag)
+}
+
+/// Makes `flag` the only one of `ours` on the thread.
+pub(crate) fn set_one_of(core: &Core, id: &str, ours: &[&str], flag: Option<&str>) -> Result<()> {
     let thread = {
         let mut store = core.state.store.lock();
         let mut thread = store.thread(id)?;
-        for own in FLAGS {
+        for &own in ours {
             let wanted = flag == Some(own);
             if thread.flags.contains(own) != wanted {
                 thread = store.set_flag(id, own, wanted)?;
@@ -546,7 +551,7 @@ fn withdraw(core: &Core, id: &str) -> Result<bool> {
 }
 
 /// The thread once its turn has ended: a request settles a moment before that.
-async fn idle(core: &Core, id: &str) -> Option<Thread> {
+pub(crate) async fn idle(core: &Core, id: &str) -> Option<Thread> {
     let started = tokio::time::Instant::now();
     while started.elapsed() < TURN_ENDS_WITHIN {
         let thread = core.state.store.lock().thread(id).ok()?;
@@ -745,7 +750,7 @@ pub(crate) struct Gate {
 
 impl Gate {
     /// `persona` names the development token to use.
-    async fn connect(persona: &str, patience: Duration) -> Result<Self> {
+    pub(crate) async fn connect(persona: &str, patience: Duration) -> Result<Self> {
         let set = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
         let url = set("EQUIVGATE_URL").unwrap_or_else(|| "http://127.0.0.1:7777".into());
         Self::open(url.trim_end_matches('/').to_owned(), set("EQUIVGATE_TOKEN"), persona, patience).await

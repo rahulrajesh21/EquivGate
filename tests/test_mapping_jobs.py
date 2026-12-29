@@ -78,7 +78,7 @@ def test_a_mapping_is_locked_and_then_tested(client: TestClient, folder: Path) -
     job = agent.result()
     assert job["status"] == "DONE" and job["mappings"] == sent and len(job["mapping_sha256"]) == 64
     by_name = {f["legacy"]: f["status"] for f in job["result"]["functions"]}
-    assert [by_name[m["legacy"]] for m in MAPPINGS if m["modern"]] == ["same"] * 8
+    assert [by_name[m["legacy"]] for m in MAPPINGS if m["modern"]] == ["same"] * 8 and job["outcome"] == "same"
     assert job["result"]["not_comparable"]["page_store.js:recordLedger"] == "The old function uses the database"
     again = agent.write(sent)
     assert again.status_code == 409 and "locked" in again.text and agent.open("new", QUOTA).status_code == 409
@@ -136,7 +136,7 @@ def test_a_mapping_that_does_not_fit_is_refused_and_nothing_is_tested(client: Te
     assert job["status"] == mappings.WAITING and job["result"] is None and job["mappings"] is None
     ended = agent.write([])
     assert ended.status_code == 409 and agent.write(good).status_code == 409
-    assert agent.result()["status"] == mappings.NOT_CHECKED
+    assert agent.result()["status"] == mappings.NOT_CHECKED and agent.result()["outcome"] is None
 
 
 @pytest.mark.parametrize("given, says", [({"reason": "two\nlines"}, "one line"), ({"reason": "\x1b[2J"}, "one line"), (7, "not one of")])
@@ -189,7 +189,7 @@ def test_the_agent_is_not_told_that_the_code_is_wrong(client: TestClient, folder
     assert (answer.status_code, answer.json()) == (said.status_code, said.json())
     assert client.get(f"/api/mappings/{wrong.id}", headers=wrong.auth).status_code == 403
     [bad] = [f for f in wrong.result()["result"]["functions"] if f["status"] == "different"]
-    assert bad["legacy"] == "quota.js:checkBlockQuota"
+    assert bad["legacy"] == "quota.js:checkBlockQuota" and wrong.result()["outcome"] == "different"
     assert all(f["status"] != "different" for f in right.result()["result"]["functions"])
 
 
