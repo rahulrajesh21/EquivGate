@@ -514,7 +514,7 @@ def decide_check_rule(
     payload: RuleDecisionRequest,
     claims: dict[str, Any] = Depends(require_scopes("compliance:approve")),
 ) -> dict[str, Any]:
-    """Open a window on this Mac that asks a person to approve or reject a rule, and wait for the answer. The request
+    """Open a window on this computer that asks a person to approve or reject a rule, and wait for the answer. The request
     cannot answer for them."""
     _require_dev("Deciding a rule on this computer")
     return _gate(CheckStore().decide_rule, check_id, payload.rule_id, payload.decision, claims.get("role"),

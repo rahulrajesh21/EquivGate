@@ -35,7 +35,8 @@ from scripts.check_functions import exit_status, failure, render  # noqa: E402
 
 FLAG, CONFIG = "equivgate-mapper", ".equivgate-mapping.json"  # as in the Pilot's src/mapper.rs
 DIST = ROOT_DIR / "integrations/river-pilot/equivgate-pilot/dist"
-PROGRAMS = (DIST / "EquivGate Pilot.app/Contents/MacOS/equivgate-pilot", DIST / "equivgate-pilot-daemon")
+PROGRAMS = (DIST / "EquivGate Pilot.app/Contents/MacOS/equivgate-pilot", DIST / "equivgate-pilot-linux/equivgate-pilot",
+            DIST / "equivgate-pilot-daemon")
 
 
 class Failed(RuntimeError):

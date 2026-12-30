@@ -79,7 +79,7 @@ export function TryApps({ check, apps, setApps }: { check: string; apps: Apps; s
       </div>
       {problem && <Problem text={problem} />}
       <p className="equivgate-quiet">
-        They run on this Mac with the code as it is now. Each has its own copy of the sample data, and your changes are
+        They run on this computer with the code as it is now. Each has its own copy of the sample data, and your changes are
         gone when they stop.
       </p>
     </section>

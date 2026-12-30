@@ -175,9 +175,9 @@ you: a rule to decide, and what differs (never a hidden case). Below are the cou
 of the folder, five until you ask for all (EquivGate sends the last 20).
 
 - **Try both apps** has two links, to the legacy and to the modernized web app. The first click starts both, each on a
-  free port of this Mac with its own copy of the sample data, and opens the one you clicked. The modernized one runs the
+  free port of this computer with its own copy of the sample data, and opens the one you clicked. The modernized one runs the
   folder's code as it is now, in the sandbox. They run until **Stop both**, until EquivGate stops, or until a fourth
-  folder's apps start; the addresses work on this Mac only. A project needs `server`, `port_env` and `db_env` under `web`
+  folder's apps start; the addresses work on this computer only. A project needs `server`, `port_env` and `db_env` under `web`
   or `app` in its `project.yaml`; the notes app and the Notion workspace have them.
 - **Check again** starts a new check, and the badge and the card follow. It is off while the agent works. It also works
   after you stopped an agent, when the thread has no badge, and for the first check of a folder (**Check now**). If
@@ -270,7 +270,7 @@ puts it right. On a Mac, `sh integrations/macos/service.sh install` keeps the se
 ### Approving a rule in the app
 
 The card for an undecided rule shows what the rule says. You choose **Approve the rule** or **Reject the rule**, can
-write your reason in "Answer or details…", and press Send. EquivGate then opens a small window of its own on your Mac
+write your reason in "Answer or details…", and press Send. EquivGate then opens a small window of its own on your computer
 with your reason filled in. The button you press there is the decision. The report behind the badge has the same two
 buttons, and there you can also change a decision. After either, EquivGate checks the code again.
 
@@ -280,18 +280,18 @@ buttons, and there you can also change a decision. After either, EquivGate check
 | Reject | must do what the old code did | EquivGate checks again. A faithful copy passes |
 | Not now, Cancel, or no answer in the window | stay held and are not judged | Nothing is decided. After Cancel or no answer the card comes back; after "Not now" it stays away until the code changes |
 
-**Why a second window.** Agents can answer cards through River Pilot's command line, and any program on the Mac can get a
+**Why a second window.** Agents can answer cards through River Pilot's command line, and any program on the computer can get a
 development token. So neither an answer nor a request decides a rule. The app also ignores an answer another thread
 gave for you, such as the Chief of Staff.
 
-**What is kept.** Your decision, your Mac user name, the reason and the time go into the ledger. It holds for one
+**What is kept.** Your decision, your user name, the reason and the time go into the ledger. It holds for one
 repository, with all its worktrees, and for the exact text of the rule: if the text changes, you are asked again.
 Resetting the demo clears it.
 
 **Limits**
 
-- An agent runs as your Mac user, so it could change EquivGate's files or database, or press the button if macOS gave it
-  Accessibility permission. For client work EquivGate belongs on a machine the agents cannot reach.
+- An agent runs as your user, so it could change EquivGate's files or database, or press the button: on a Mac only if you
+  gave it Accessibility permission, on Linux without any. For client work EquivGate belongs on a machine the agents cannot reach.
 - Your answer also reaches the agent at once. The card tells it to change nothing before EquivGate has checked again,
   but that is only text.
 - The decision is not used by a run or by the pull request check, which still reads `approved_rules`.

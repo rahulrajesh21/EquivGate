@@ -360,6 +360,6 @@ def test_the_window_decides_only_by_its_button(monkeypatch: pytest.MonkeyPatch) 
             ask_person.confirm("Approve?", "Approve")
     with ask_person._ONE_AT_A_TIME, pytest.raises(ask_person.NoAnswer, match="already asking"):
         ask_person.confirm("Approve?", "Approve")
-    monkeypatch.setattr(ask_person.sys, "platform", "linux")
-    with pytest.raises(ask_person.NoAnswer, match="on a Mac"):
+    monkeypatch.setattr(ask_person.sys, "platform", "win32")
+    with pytest.raises(ask_person.NoAnswer, match="on a Mac or on Linux"):
         ask_person.confirm("Approve?", "Approve")

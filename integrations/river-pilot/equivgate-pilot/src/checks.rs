@@ -445,7 +445,7 @@ fn path_of(check: &str) -> Result<String> {
 }
 
 /// What the window's report (desktop/CheckPanel.tsx) may ask EquivGate for: reading checks, running the old and the new
-/// web app to try them, what is kept of a mapping, and `rule`, which only makes EquivGate ask the person at this Mac in a window of its own.
+/// web app to try them, what is kept of a mapping, and `rule`, which only makes EquivGate ask the person at this computer in a window of its own.
 pub async fn for_window(method: &str, params: &Value) -> Result<Value> {
     let text = |name: &str| params[name].as_str().with_context(|| format!("{name} is missing"));
     let patience = Duration::from_secs(30);

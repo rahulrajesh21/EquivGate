@@ -342,7 +342,7 @@ it('never calls an unfinished, unknown or failed check a pass', async () => {
   }
   stored = new Error('EquivGate is not reachable: refused');
   await draw(thread('v', 'equivgate-pass'));
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('EquivGate is not running on this Mac');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('EquivGate is not running on this computer');
   expect(text()).not.toContain('behaves the same');
   stored = { '/work/app': [made('check-1')] };
   await wait(5_100);

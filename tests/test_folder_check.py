@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from control import folder_check as fc
-from engine.plugins import SystemRunError
+from engine.plugins import SystemRunError, _find_node
 from engine.project import ROOT_DIR, load_project
 from scripts import check_folder as cli
 from scripts.reset_demo import reset_demo_state
@@ -247,6 +247,7 @@ def test_what_cannot_be_read_is_named_and_never_left_out_quietly(port: Path, clo
 
 def test_a_broken_sandbox_is_not_blamed_on_the_code(port: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EQUIVGATE_SANDBOX", "docker")
+    monkeypatch.setenv("EQUIVGATE_NODE", _find_node() or "")
     monkeypatch.setenv("PATH", "/nonexistent")  # no docker command
     with pytest.raises(fc.FolderError, match="sandbox is not working"):
         fc.check_folder(port, "run.py:decide")
