@@ -277,7 +277,7 @@ function FolderReport({ thread, visible }: ExtensionPanelProps) {
       {unreachable && (
         <Problem text={unreachable}>
           {unreachable.startsWith('EquivGate is not reachable')
-            ? 'EquivGate is not running on this Mac, so there is no newer result to show. Trying again every few seconds.'
+            ? 'EquivGate is not running on this computer, so there is no newer result to show. Trying again every few seconds.'
             : 'EquivGate could not answer. Trying again every few seconds.'}
         </Problem>
       )}

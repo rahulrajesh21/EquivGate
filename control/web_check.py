@@ -219,6 +219,9 @@ class OldServer:
             raise CannotCompare(f"The old web server stopped during the check: {said}")
 
 
+CLOCK_STEP = 20_000_000  # nanoseconds; Linux notes when a file changed in steps of 1 to 10 milliseconds
+
+
 def _stat(path: Any) -> os.stat_result | None:
     try:
         return os.stat(path)
@@ -310,9 +313,12 @@ class _Reader:
         if db_path.is_symlink():  # the new code can write here; a link could lead to any database on this machine
             return "the database file was replaced by a link"
         # Most requests change nothing. When a file changed is kept by the system: unlike its time of writing, a program cannot set it.
+        now = time.time_ns()
         files = [(at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns) if at else None for at in map(_stat, (db_path, f"{db_path}-wal"))]
         if files[0] is None or files != self._read[0]:
-            self._read = files, self._rows(db_path)
+            # Linux keeps that time in steps: after a change just now, the next one can look the same, so it is read again.
+            settled = all(at is None or now - at[3] > CLOCK_STEP for at in files)
+            self._read = files if settled else None, self._rows(db_path)
         return self._read[1]
 
     def _rows(self, db_path: Path) -> Any:

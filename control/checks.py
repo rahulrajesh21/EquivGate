@@ -432,7 +432,7 @@ class CheckStore:
 
     def decide_rule(self, check_id: str, rule_id: str, decision: str, role: str | None,
                     reason: str = "") -> dict[str, Any]:
-        """Ask the person at this Mac to approve or reject a rule for the check's repository, and record the answer.
+        """Ask the person at this computer to approve or reject a rule for the check's repository, and record the answer.
 
         The caller only starts the question. The answer is the button pressed in the window (``ask_person``), so no
         token and no request can decide a rule."""

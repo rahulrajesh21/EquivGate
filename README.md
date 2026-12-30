@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/8a221977-717a-48ea-8366-74ff7e66493f
 
 ## Set up
 
-You need a Mac, [uv](https://docs.astral.sh/uv/), and Node.js 22.5 or newer. No account and no AI key.
+You need a Mac or Linux, [uv](https://docs.astral.sh/uv/), and Node.js 22.5 or newer. No account and no AI key. On Windows, use Ubuntu in WSL: [every step](guide/wsl.md).
 
 ```bash
 uv sync
@@ -127,7 +127,7 @@ flowchart LR
     Check --> Card["Badge and card"]
     Card -->|ship it, or not yet| You
     Card -->|send it back| Team
-    Card -->|approve or reject a rule| Window["EquivGate's own window<br/>on your Mac"]
+    Card -->|approve or reject a rule| Window["EquivGate's own window<br/>on your computer"]
     Window --> Check
 ```
 
@@ -137,7 +137,7 @@ flowchart LR
    ```
    `"entry"` and `"server"` can name the function to call and the server to start.
 2. Keep EquivGate running: see [Set up the server](#set-up-the-server).
-3. Build the app from a River Pilot checkout: `RIVER_PILOT_SRC=<checkout> sh integrations/river-pilot/equivgate-pilot/build-app.sh`.
+3. Build the app from a River Pilot checkout: `RIVER_PILOT_SRC=<checkout> sh integrations/river-pilot/equivgate-pilot/build-app.sh`. On Linux and in WSL it needs [some packages](guide/wsl.md) first.
 4. Install the `/migrate` skill once: `cp -R integrations/river-pilot/migrate ~/.agents/skills/`.
 5. Send `/migrate` to its Chief of Staff, with the app's folder. It reads the old app, asks you up to five questions, and writes a plan that waits for **Build**.
 
@@ -221,7 +221,7 @@ EquivGate Pilot and full runs need the server. `scripts/check_folder.py` does no
    ```bash
    sh integrations/macos/service.sh install
    ```
-   `restart` it after changing EquivGate's Python code or `.env`; `uninstall` removes it. To start it by hand instead, run `.venv/bin/python app.py`, not both.
+   `restart` it after changing EquivGate's Python code or `.env`; `uninstall` removes it. To start it by hand instead, and always on Linux, run `.venv/bin/python app.py`, not both.
 
 Some projects need more:
 
@@ -258,6 +258,7 @@ Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixture
 | [The project file](guide/project-file.md) | Every setting for web apps and for programs in any language |
 | [The activity log](guide/activity-log.md) | Recording, simulated people, privacy, sign-in, and what is not recorded |
 | [Mapping functions](guide/function-mapping.md) | Checking single functions of code whose author chose the names |
+| [Windows, with WSL](guide/wsl.md) | Installing, building and starting everything in Ubuntu, and what is different there |
 | [A full run](guide/full-run.md) | From the first line of code to a signed certificate |
 | [Settings and API](guide/reference.md) | Environment variables, commands and endpoints |
 | [River Pilot and EquivGate](guide/river-pilot-plan.md) | The design, the security set-up and the results of every trial |

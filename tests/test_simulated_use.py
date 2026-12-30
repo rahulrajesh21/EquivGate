@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import sqlite3
+import time
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -197,11 +198,16 @@ def test_one_early_difference_does_not_hide_the_others() -> None:
     assert seen.new(a, "the database cannot be read") and seen.new(a, "the database cannot be read") is None
 
 
-def test_rows_are_read_again_only_when_the_database_changed(trips) -> None:
+def test_rows_are_read_again_only_when_the_database_changed(trips, monkeypatch: pytest.MonkeyPatch) -> None:
     project = trips.load()
     reader = web_check._Reader(project, web_check.WebSpec.of(project))
+    time.sleep(2 * web_check.CLOCK_STEP / 1e9)
     first = reader.rows(trips.start)
     assert reader.rows(trips.start) is first
+    # As on Linux, where the time of a change is kept in steps.
+    stat, step = web_check._stat, web_check.CLOCK_STEP // 2
+    monkeypatch.setattr(web_check, "_stat", lambda path: (at := stat(path)) and SimpleNamespace(
+        st_ino=at.st_ino, st_size=at.st_size, st_mtime_ns=at.st_mtime_ns // step * step, st_ctime_ns=at.st_ctime_ns // step * step))
     for number in range(20):  # each change is seen, however soon it comes after the last
         with sqlite3.connect(trips.start) as db:
             db.execute("INSERT INTO trips (day) VALUES (?)", (str(number),))

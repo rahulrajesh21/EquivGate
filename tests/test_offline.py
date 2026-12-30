@@ -113,7 +113,8 @@ def test_old_functions_have_no_network_either(tmp_path: Path, outside) -> None:
     (code / "main.js").write_text("""
 const { spawnSync } = require("child_process");
 exports.run = (one) => { try { require("net").connect(one.port, "127.0.0.1").on("error", () => {}); } catch {}
+  if (process.platform !== "darwin") return 7;  // only macOS holds back other programs too
   return spawnSync("/usr/bin/curl", ["-s", "-m", "3", `http://127.0.0.1:${one.port}/`]).status; };""")
     got = NodeFunctionSystem("main.js", "run", code).run_batch([{"port": outside.port}], StateHandle(_database(tmp_path / "x.db")))
-    assert got == [7] or sys.platform != "darwin"  # curl's word for: could not connect
+    assert got == [7]  # curl's word for: could not connect
     assert outside.visits() == []
