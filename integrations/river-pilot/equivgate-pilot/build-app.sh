@@ -41,9 +41,9 @@ Linux)
         exit 1
     fi
     # One of River Pilot's crates takes about 5 GB to compile. Several at once fill the memory, and the system then
-    # stops programs or hardly moves: one job for every 4 GB.
+    # stops programs or hardly moves: one job for every 6 GB.
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
-        CARGO_BUILD_JOBS=$(awk -v cores="$(nproc)" '/^MemTotal/ { n = int($2 / 4000000); print (n < 1 ? 1 : (n > cores ? cores : n)) }' /proc/meminfo)
+        CARGO_BUILD_JOBS=$(awk -v cores="$(nproc)" '/^MemTotal/ { n = int($2 / 6000000); print (n < 1 ? 1 : (n > cores ? cores : n)) }' /proc/meminfo)
         export CARGO_BUILD_JOBS
         echo "Compiling with $CARGO_BUILD_JOBS at a time; set CARGO_BUILD_JOBS to change it"
     fi
@@ -57,8 +57,19 @@ esac
 WINDOW="$SRC/apps/desktop"
 OURS="$WINDOW/src/equivgate"
 OUR_TEST="$WINDOW/tests/equivgate-check-panel.test.tsx"
-git -C "$SRC" apply "$HERE/desktop.patch"
-trap 'git -C "$SRC" apply -R "$HERE/desktop.patch"; rm -rf "$OURS" "$OUR_TEST"' EXIT
+take_off() {
+    if git -C "$SRC" apply -R --check "$HERE/desktop.patch" 2>/dev/null; then git -C "$SRC" apply -R "$HERE/desktop.patch"; fi
+    rm -rf "$OURS" "$OUR_TEST"
+}
+take_off # what a build left that was killed
+trap take_off EXIT
+# Ubuntu's sh does not run the line above when a signal ends the script, such as Ctrl-C.
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+git -C "$SRC" apply "$HERE/desktop.patch" || {
+    echo "$SRC has other changes in apps/desktop. To drop them: git -C \"$SRC\" checkout -- apps/desktop" >&2
+    exit 1
+}
 mkdir -p "$OURS"
 cp "$HERE"/desktop/*.ts "$HERE"/desktop/*.tsx "$HERE"/desktop/*.css "$OURS/"
 mv "$OURS/CheckPanel.test.tsx" "$OUR_TEST"

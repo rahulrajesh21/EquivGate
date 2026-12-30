@@ -33,12 +33,14 @@ sudo apt install ./google-chrome-stable_current_amd64.deb
 
 ## 2. Set up EquivGate
 
+This also updates a folder `~/EquivGate` that you already have (then `git clone` first says that it exists), and keeps its `.env`:
+
 ```bash
-git clone https://github.com/rahulrajesh21/EquivGate.git ~/EquivGate
+git clone https://github.com/rahulrajesh21/EquivGate.git ~/EquivGate || git -C ~/EquivGate pull
 cd ~/EquivGate
 uv sync
-cp .env.example .env
-sed -i "s|^JWT_VERIFICATION_KEY=.*|JWT_VERIFICATION_KEY=$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(48))')|" .env
+[ -f .env ] || cp .env.example .env
+grep -q '^JWT_VERIFICATION_KEY=.' .env || sed -i "s|^JWT_VERIFICATION_KEY=.*|JWT_VERIFICATION_KEY=$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(48))')|" .env
 .venv/bin/python -m plugins.notion_workspace.fixtures.seed_data
 ```
 

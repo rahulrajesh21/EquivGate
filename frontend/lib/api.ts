@@ -158,7 +158,7 @@ export async function fetchChecks(token: string, limit = 30, folder?: string): P
   return (await requestJson<{ checks: FolderCheckSummary[] }>(`/api/checks?limit=${limit}${where}`, token)).checks;
 }
 
-/** Opens a window on this Mac that asks the person there, and waits for the answer. */
+/** Opens a window on this computer that asks the person there, and waits for the answer. */
 export async function decideRule(checkId: string, ruleId: string, decision: RuleDecision, officer: string): Promise<FolderCheck> {
   return requestJson<FolderCheck>(`/api/checks/${encodeURIComponent(checkId)}/rule`, officer, {
     method: "POST",

@@ -190,7 +190,7 @@ flowchart TB
 ```
 
 - **The two apps never meet.** Each has its own copy of the same database.
-- **The new code is not trusted.** It runs in a sandbox: no network, no other programs, and it cannot read the old code.
+- **The new code is not trusted.** On a Mac it runs in a sandbox: no network, no other programs, and it cannot read the old code. On Linux that needs the Docker sandbox: see [Limits](#limits).
 - **The old app is trusted, but cut off.** It may read its files, and it cannot reach other services, so a check sends no real message and charges no card. [Limits](#limits) says where this does not hold yet.
 - **EquivGate sends agents nothing.** What a check found reaches them only when a person chooses to send it back.
 
@@ -248,7 +248,8 @@ Make a project's sample data once with `.venv/bin/python -m plugins.NAME.fixture
 - **One window.** Pages are compared in one browser, at 1280 × 900 pixels, in the light colour scheme, and only where the steps lead.
 - **Web apps:** the old one in Node.js, the new one in Python, a SQLite database, and no planned rule changes.
 - **Other services** are not compared, for example a company's LDAP server or sending an e-mail. What the app records about them is.
-- **The network block** is complete on macOS. On Linux only Node.js apps are held back, and not the programs they start. Old *Python functions* run inside EquivGate and are not held back at all: do not check any that contact other services.
+- **On Linux the sandbox must be Docker.** The default one (`EQUIVGATE_SANDBOX=local`) keeps the new code from neither your files nor the network there. Set `EQUIVGATE_SANDBOX=docker`, or check only code you trust.
+- **The network block** for the old app is complete on macOS. On Linux only Node.js apps are held back, and not the programs they start. Old *Python functions* run inside EquivGate and are not held back at all: do not check any that contact other services.
 - **Agents run as you.** River Pilot's agents can run commands and open your files, so use it on the same computer as EquivGate for demo projects only.
 
 ## More documentation
